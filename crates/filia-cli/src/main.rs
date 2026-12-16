@@ -4,12 +4,17 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use filia_core::{ScanOptions, ScanReport};
 use std::io::Write;
-use std::path::PathBuf;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 
 mod progress;
 
 #[derive(Parser)]
-#[command(name = "filia", version, about = "Find duplicate files and folders")]
+#[command(
+    name = "filia",
+    version,
+    about = "Find duplicate files and folders (read-only: nothing is ever modified)"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -17,8 +22,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Scan folders for duplicates and write a JSON report.
+    /// Scan folders for duplicates and write a result file.
     Scan(ScanArgs),
+    /// Browse a result file in the web browser (local, read-only server).
+    Serve(ServeArgs),
+    /// Convert a result file to a self-contained HTML page or to JSON.
+    Export(ExportArgs),
 }
 
 #[derive(clap::Args)]
@@ -26,10 +35,10 @@ struct ScanArgs {
     /// Folders (or files) to scan.
     #[arg(required = true)]
     paths: Vec<PathBuf>,
-    /// Report file; `-` writes to stdout.
-    #[arg(short, long, default_value = "filia-report.json")]
+    /// Result file: `.filia` (SQLite, for `serve`/`export`), `.json`, or `-` for JSON on stdout.
+    #[arg(short, long, default_value = "filia-report.filia")]
     output: PathBuf,
-    /// Overwrite an existing report file.
+    /// Overwrite an existing result file.
     #[arg(long)]
     force: bool,
     /// Bytes hashed in the prefix stage (suffixes: K, KiB, M, MiB).
@@ -44,12 +53,46 @@ struct ScanArgs {
     /// Number of worker threads (default: number of CPUs).
     #[arg(long)]
     threads: Option<usize>,
-    /// Pretty-print the JSON report.
+    /// Pretty-print JSON output.
     #[arg(long)]
     pretty: bool,
     /// No progress and no summary on stderr.
     #[arg(short, long)]
     quiet: bool,
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// Result file written by `filia scan` (.filia).
+    report: PathBuf,
+    /// Port to listen on (0 = any free port).
+    #[arg(long, default_value_t = 0)]
+    port: u16,
+    /// Address to listen on. Anything but loopback exposes the report to the network.
+    #[arg(long, default_value = "127.0.0.1")]
+    bind: IpAddr,
+    /// Do not open the browser automatically.
+    #[arg(long)]
+    no_open: bool,
+}
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("format").required(true).multiple(true).args(["html", "json"])))]
+struct ExportArgs {
+    /// Result file written by `filia scan` (.filia).
+    report: PathBuf,
+    /// Write a single self-contained HTML page (opens offline, no server).
+    #[arg(long)]
+    html: Option<PathBuf>,
+    /// Write the complete report as JSON.
+    #[arg(long)]
+    json: Option<PathBuf>,
+    /// Pretty-print JSON.
+    #[arg(long)]
+    pretty: bool,
+    /// Overwrite existing output files.
+    #[arg(long)]
+    force: bool,
 }
 
 /// Accepts `51200`, `50K`, `50KiB`, `1M`, `1MiB` (binary units).
@@ -72,16 +115,54 @@ fn size_bytes(s: &str) -> Result<u64, String> {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Scan(args) => scan(args),
+        Command::Serve(args) => serve(args),
+        Command::Export(args) => export(args),
     }
+}
+
+fn is_json(p: &Path) -> bool {
+    p.as_os_str() == "-"
+        || p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+}
+
+/// Writes via a temp file next to `path` and renames it: never a half-written file.
+fn write_atomic(
+    path: &Path,
+    force: bool,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    refuse_overwrite(path, force)?;
+    let mut tmp_name = path
+        .file_name()
+        .context("output path has no file name")?
+        .to_os_string();
+    tmp_name.push(".partial");
+    let tmp = path.with_file_name(tmp_name);
+    {
+        let file = std::fs::File::create(&tmp)
+            .with_context(|| format!("cannot create {}", tmp.display()))?;
+        let mut w = std::io::BufWriter::new(file);
+        write(&mut w)?;
+        w.flush()?;
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
+}
+
+fn refuse_overwrite(path: &Path, force: bool) -> Result<()> {
+    if path.exists() && !force {
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn scan(a: ScanArgs) -> Result<()> {
     let to_stdout = a.output.as_os_str() == "-";
-    if !to_stdout && a.output.exists() && !a.force {
-        bail!(
-            "{} already exists (use --force to overwrite)",
-            a.output.display()
-        );
+    if !to_stdout {
+        refuse_overwrite(&a.output, a.force)?;
     }
     let opts = ScanOptions {
         prefix_size: a.prefix_size,
@@ -103,18 +184,11 @@ fn scan(a: ScanArgs) -> Result<()> {
     if to_stdout {
         let mut out = std::io::stdout().lock();
         write_json(&mut out, &report, a.pretty)?;
+    } else if is_json(&a.output) {
+        write_atomic(&a.output, a.force, |w| write_json(w, &report, a.pretty))?;
     } else {
-        // write to a temp file next to the target, then rename: no half-written reports
-        let tmp = a.output.with_extension("json.partial");
-        {
-            let mut f = std::io::BufWriter::new(
-                std::fs::File::create(&tmp)
-                    .with_context(|| format!("cannot create {}", tmp.display()))?,
-            );
-            write_json(&mut f, &report, a.pretty)?;
-            f.flush()?;
-        }
-        std::fs::rename(&tmp, &a.output)
+        refuse_overwrite(&a.output, a.force)?;
+        filia_store::write_report(&report, &a.output)
             .with_context(|| format!("cannot write {}", a.output.display()))?;
     }
     if !a.quiet {
@@ -123,7 +197,7 @@ fn scan(a: ScanArgs) -> Result<()> {
     Ok(())
 }
 
-fn write_json(w: &mut impl Write, r: &ScanReport, pretty: bool) -> Result<()> {
+fn write_json(w: &mut dyn Write, r: &impl serde::Serialize, pretty: bool) -> Result<()> {
     if pretty {
         serde_json::to_writer_pretty(&mut *w, r)?;
     } else {
@@ -131,6 +205,82 @@ fn write_json(w: &mut impl Write, r: &ScanReport, pretty: bool) -> Result<()> {
     }
     writeln!(w)?;
     Ok(())
+}
+
+fn open_store(p: &Path) -> Result<filia_store::Store> {
+    if is_json(p) {
+        bail!(
+            "{} is a JSON report; scan with `-o <name>.filia` to browse or export it",
+            p.display()
+        );
+    }
+    filia_store::Store::open(p).with_context(|| format!("cannot open {}", p.display()))
+}
+
+fn export(a: ExportArgs) -> Result<()> {
+    let store = open_store(&a.report)?;
+    if let Some(out) = &a.html {
+        let html = filia_web::export_html(&store.snapshot()?);
+        write_atomic(out, a.force, |w| Ok(w.write_all(html.as_bytes())?))?;
+        eprintln!(
+            "Wrote {} – open it in any browser, no server needed",
+            out.display()
+        );
+    }
+    if let Some(out) = &a.json {
+        let report = store.load_report()?;
+        write_atomic(out, a.force, |w| write_json(w, &report, a.pretty))?;
+        eprintln!("Wrote {}", out.display());
+    }
+    Ok(())
+}
+
+fn serve(a: ServeArgs) -> Result<()> {
+    open_store(&a.report)?; // early, clear error message
+    if !a.bind.is_loopback() {
+        eprintln!(
+            "WARNING: listening on {} makes the report (all scanned paths) reachable from the network.",
+            a.bind
+        );
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let opts = filia_web::ServeOptions {
+            bind: a.bind,
+            port: a.port,
+        };
+        let server = filia_web::Server::bind(&a.report, &opts).await?;
+        let url = server.login_url();
+        eprintln!("Serving {} (read-only)", a.report.display());
+        eprintln!("Open: {url}");
+        eprintln!("Press Ctrl+C to stop.");
+        if !a.no_open {
+            open_browser(&url);
+        }
+        server
+            .run(async {
+                tokio::signal::ctrl_c().await.ok();
+            })
+            .await?;
+        eprintln!("Stopped.");
+        Ok(())
+    })
+}
+
+/// Best effort; the URL is printed anyway. The URL only contains [a-z0-9:/.?=].
+fn open_browser(url: &str) {
+    let cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else if cfg!(windows) {
+        std::process::Command::new("explorer").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if cmd.is_err() {
+        eprintln!("(could not open a browser automatically)");
+    }
 }
 
 pub(crate) fn human(b: u64) -> String {
@@ -176,6 +326,9 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
     }
     if let Some(o) = out {
         eprintln!("Report written to {}", o.display());
+        if !is_json(o) {
+            eprintln!("Browse it with: filia serve {}", o.display());
+        }
     }
 }
 

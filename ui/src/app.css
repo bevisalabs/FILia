@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+/* manual theme toggle wins over the OS setting, both ways */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* Categorical identity colors (reference palette slots 1-4, fixed order).
+   Used only for dots/marks; text always uses text colors. */
+:root {
+  color-scheme: light;
+  --cat-1: #257de0; /* identical copy */
+  --cat-2: #f47230; /* truncated copy */
+  --cat-3: #00b894; /* complete version */
+  --cat-4: #f2a600; /* diverged version */
+  --critical: #dc3c3d;
+  --meter-track: #e8e8e8;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --cat-1: #338ced;
+    --cat-2: #e76624;
+    --cat-3: #00a888;
+    --cat-4: #d28e05;
+    --meter-track: #383838;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --cat-1: #338ced;
+  --cat-2: #e76624;
+  --cat-3: #00a888;
+  --cat-4: #d28e05;
+  --meter-track: #383838;
+}
+
+@media (forced-colors: active) {
+  .dot { forced-color-adjust: none; border: 1px solid CanvasText; }
+}

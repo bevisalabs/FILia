@@ -140,10 +140,12 @@ impl FolderScorer for DefaultScorer {
             if n == 0 {
                 String::new()
             } else {
-                format!(
-                    "; {} in the other folder are incomplete versions",
-                    plural(n, "file")
-                )
+                let verb = if n == 1 {
+                    "is an incomplete version"
+                } else {
+                    "are incomplete versions"
+                };
+                format!("; {} in the other folder {verb}", plural(n, "file"))
             }
         };
 

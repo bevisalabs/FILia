@@ -1,0 +1,92 @@
+/// Version of the SQLite layout; a reader refuses other versions.
+pub const SCHEMA_VERSION: u32 = 1;
+
+pub(crate) const DDL: &str = r#"
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
+CREATE TABLE folders (
+    id           INTEGER PRIMARY KEY,
+    path         BLOB    NOT NULL,
+    display      TEXT    NOT NULL,
+    file_count   INTEGER NOT NULL,
+    total_bytes  INTEGER NOT NULL,
+    newest_mtime INTEGER
+);
+
+CREATE TABLE files (
+    id            INTEGER PRIMARY KEY,
+    folder_id     INTEGER NOT NULL REFERENCES folders(id),
+    path          BLOB    NOT NULL,
+    display       TEXT    NOT NULL,
+    size          INTEGER NOT NULL,
+    mtime         INTEGER,
+    prefix_md5    TEXT,
+    full_md5      TEXT,
+    full_dup      INTEGER NOT NULL,
+    partial_dup   INTEGER NOT NULL,
+    truncated_of  INTEGER,
+    hardlink_of   INTEGER,
+    -- denormalized for fast UI queries
+    full_group    INTEGER,
+    partial_group INTEGER,
+    variant       INTEGER
+);
+CREATE INDEX files_folder ON files(folder_id);
+
+CREATE TABLE groups (
+    id                INTEGER PRIMARY KEY,
+    kind              TEXT    NOT NULL,
+    size              INTEGER,
+    prefix_md5        TEXT,
+    full_md5          TEXT,
+    reclaimable_bytes INTEGER NOT NULL,
+    member_count      INTEGER NOT NULL,
+    truncated_count   INTEGER NOT NULL,
+    first_path        TEXT    NOT NULL
+);
+CREATE INDEX groups_kind ON groups(kind, reclaimable_bytes);
+
+CREATE TABLE group_members (
+    group_id INTEGER NOT NULL,
+    file_id  INTEGER NOT NULL,
+    PRIMARY KEY (group_id, file_id)
+) WITHOUT ROWID;
+CREATE INDEX group_members_file ON group_members(file_id);
+
+CREATE TABLE variants (
+    group_id INTEGER NOT NULL,
+    idx      INTEGER NOT NULL,
+    size     INTEGER NOT NULL,
+    full_md5 TEXT    NOT NULL,
+    PRIMARY KEY (group_id, idx)
+) WITHOUT ROWID;
+
+CREATE TABLE variant_prefix_of (
+    group_id INTEGER NOT NULL,
+    shorter  INTEGER NOT NULL,
+    longer   INTEGER NOT NULL,
+    PRIMARY KEY (group_id, shorter, longer)
+) WITHOUT ROWID;
+
+CREATE TABLE folder_pairs (
+    id              INTEGER PRIMARY KEY,
+    a               INTEGER NOT NULL,
+    b               INTEGER NOT NULL,
+    relation        TEXT    NOT NULL,
+    common          INTEGER NOT NULL,
+    only_a          INTEGER NOT NULL,
+    only_b          INTEGER NOT NULL,
+    partial_only_a  INTEGER NOT NULL,
+    partial_only_b  INTEGER NOT NULL,
+    a_more_complete INTEGER NOT NULL,
+    b_more_complete INTEGER NOT NULL,
+    jaccard         REAL    NOT NULL,
+    keep            TEXT    NOT NULL,
+    keep_folder     INTEGER NOT NULL,
+    reason          TEXT    NOT NULL
+);
+
+CREATE TABLE empty_files (file_id INTEGER PRIMARY KEY);
+CREATE TABLE errors (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL, message TEXT NOT NULL);
+CREATE TABLE roots (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL);
+"#;

@@ -1,0 +1,29 @@
+[package]
+name = "filia-web"
+description = "Read-only local web server and offline HTML export for FILia reports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+filia-store.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+filia-core.workspace = true
+filia-testkit.workspace = true
+http-body-util.workspace = true
+tempfile.workspace = true
+tower.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true

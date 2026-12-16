@@ -1,0 +1,170 @@
+//! JSON shapes served to the web UI (and embedded in the HTML export).
+//! `ui/src/lib/types.ts` mirrors these types.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Overview {
+    pub tool_version: String,
+    pub hasher: String,
+    pub prefix_size: u64,
+    pub created_unix: u64,
+    pub roots: Vec<String>,
+    pub stats: filia_core::Stats,
+    /// Largest wins first.
+    pub top_groups: Vec<GroupRow>,
+    /// Folder pairs with the most files in common.
+    pub top_pairs: Vec<PairRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Page<T> {
+    pub total: u64,
+    pub offset: u64,
+    pub items: Vec<T>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupRow {
+    pub id: u64,
+    pub kind: String,
+    /// Common size (full, hardlink) or largest variant (partial).
+    pub size: u64,
+    pub member_count: u64,
+    pub reclaimable_bytes: u64,
+    /// Files that are proven truncated copies (partial groups).
+    pub truncated_count: u64,
+    pub first_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileRow {
+    pub id: u64,
+    pub path: String,
+    pub folder_id: u64,
+    pub size: u64,
+    pub mtime: Option<i64>,
+    pub full_md5: Option<String>,
+    pub full_dup: bool,
+    pub partial_dup: bool,
+    pub full_group: Option<u64>,
+    pub partial_group: Option<u64>,
+    pub variant: Option<u64>,
+    pub truncated_of: Option<u64>,
+    pub truncated_of_path: Option<String>,
+    pub hardlink_of: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VariantView {
+    pub idx: u64,
+    pub size: u64,
+    pub full_md5: String,
+    pub files: Vec<u64>,
+    /// Indices of longer variants this one is an exact beginning of.
+    pub prefix_of: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupDetail {
+    pub group: GroupRow,
+    pub members: Vec<FileRow>,
+    pub variants: Vec<VariantView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderRef {
+    pub id: u64,
+    pub path: String,
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub newest_mtime: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PairRow {
+    pub id: u64,
+    pub a: FolderRef,
+    pub b: FolderRef,
+    pub relation: String,
+    pub common: u64,
+    pub only_a: u64,
+    pub only_b: u64,
+    pub partial_only_a: u64,
+    pub partial_only_b: u64,
+    pub a_more_complete: u64,
+    pub b_more_complete: u64,
+    pub jaccard: f64,
+    pub keep: String,
+    pub keep_folder: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PairDetail {
+    pub pair: PairRow,
+    pub a_files: Vec<FileRow>,
+    pub b_files: Vec<FileRow>,
+    /// Set when a folder has more files than returned.
+    pub a_total: u64,
+    pub b_total: u64,
+    /// Variants of the partial groups the listed files belong to.
+    pub variants: BTreeMap<u64, Vec<VariantView>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IssueRow {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Issues {
+    pub errors_total: u64,
+    pub errors: Vec<IssueRow>,
+    pub empty_total: u64,
+    pub empty_files: Vec<String>,
+}
+
+/// Everything the UI needs, for the self-contained HTML export.
+#[derive(Debug, Clone, Serialize)]
+pub struct Snapshot {
+    pub overview: Overview,
+    pub groups: Vec<GroupDetail>,
+    pub pairs: Vec<PairRow>,
+    pub folder_files: BTreeMap<u64, Vec<FileRow>>,
+    pub issues: Issues,
+}
+
+fn default_limit() -> u64 {
+    100
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct GroupQuery {
+    /// `full`, `partial`, `hardlink`, or `truncated` (partial groups with truncated copies).
+    pub kind: Option<String>,
+    /// Substring of any member path (case-insensitive for ASCII).
+    pub q: Option<String>,
+    /// `reclaimable` (default), `size`, `members`, `path`.
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_limit")]
+    pub limit: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PairQuery {
+    /// `identical`, `contains`, `overlap`.
+    pub relation: Option<String>,
+    /// Substring of either folder path.
+    pub q: Option<String>,
+    /// `common` (default), `similarity`, `unique`, `path`.
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_limit")]
+    pub limit: u64,
+}

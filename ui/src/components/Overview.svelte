@@ -1,0 +1,82 @@
+<script lang="ts">
+  import { app } from "../lib/context";
+  import { bytes, date, num } from "../lib/format";
+  import { href } from "../lib/router.svelte";
+  import StatTile from "./StatTile.svelte";
+  import KindBadge from "./KindBadge.svelte";
+  import PathText from "./PathText.svelte";
+  import Meter from "./Meter.svelte";
+
+  const { overview: o, source } = app();
+  const s = o.stats;
+  const readShare = s.bytes_total ? s.bytes_hashed / s.bytes_total : 0;
+</script>
+
+<section class="space-y-8">
+  <div>
+    <h1 class="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">Scan overview</h1>
+    <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+      {o.roots.length === 1 ? "Root" : "Roots"}:
+      {#each o.roots as r, i (r)}<code class="font-mono text-zinc-800 dark:text-zinc-200">{r}</code>{i < o.roots.length - 1 ? ", " : ""}{/each}
+      · scanned {date(o.created_unix)} · {o.hasher.toUpperCase()} of first {bytes(o.prefix_size)}, full comparison on match
+      {#if source.mode === "export"}· read-only export{/if}
+    </p>
+  </div>
+
+  <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+    <StatTile label="Reclaimable" value={bytes(s.reclaimable_bytes)} hint="by removing identical copies" href={href("/groups", { kind: "full" })} />
+    <StatTile label="Identical groups" value={num(s.full_groups)} href={href("/groups", { kind: "full" })} />
+    <StatTile label="Partial groups" value={num(s.partial_groups)} hint="{num(s.truncated_files)} truncated copies" href={href("/groups", { kind: "partial" })} />
+    <StatTile label="Folder pairs" value={num(s.folder_pairs)} href={href("/folders")} />
+    <StatTile label="Files" value={num(s.files)} hint="in {num(s.folders)} folders" />
+    <StatTile label="Data" value={bytes(s.bytes_total)} hint="{bytes(s.bytes_hashed)} read ({Math.round(readShare * 100)} %)" />
+    <StatTile label="Hardlinks" value={num(s.hardlink_groups)} hint="groups, stored once" href={href("/groups", { kind: "hardlink" })} />
+    <StatTile label="Issues" value={num(s.errors + s.empty_files)} hint="{num(s.errors)} errors · {num(s.empty_files)} empty" href={href("/issues")} />
+  </div>
+
+  <div class="grid gap-6 lg:grid-cols-2">
+    <div>
+      <div class="mb-2 flex items-baseline justify-between">
+        <h2 class="text-sm font-semibold uppercase tracking-wide text-zinc-500">Largest identical groups</h2>
+        <a class="text-sm text-blue-700 hover:underline dark:text-blue-400" href={href("/groups", { kind: "full" })}>All →</a>
+      </div>
+      <ul class="divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+        {#each o.top_groups as g (g.id)}
+          <li>
+            <a class="flex items-center gap-3 px-4 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/60" href={href(`/groups/${g.id}`)}>
+              <KindBadge kind={g.kind} />
+              <span class="min-w-0 flex-1 truncate"><PathText path={g.first_path} /></span>
+              <span class="whitespace-nowrap text-sm tabular-nums text-zinc-600 dark:text-zinc-300">{g.member_count}× · {bytes(g.reclaimable_bytes)}</span>
+            </a>
+          </li>
+        {:else}
+          <li class="px-4 py-6 text-sm text-zinc-500">No identical files found.</li>
+        {/each}
+      </ul>
+    </div>
+    <div>
+      <div class="mb-2 flex items-baseline justify-between">
+        <h2 class="text-sm font-semibold uppercase tracking-wide text-zinc-500">Most overlapping folders</h2>
+        <a class="text-sm text-blue-700 hover:underline dark:text-blue-400" href={href("/folders")}>All →</a>
+      </div>
+      <ul class="divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+        {#each o.top_pairs as p (p.id)}
+          <li>
+            <a class="block px-4 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/60" href={href(`/folders/${p.id}`)}>
+              <div class="flex items-center justify-between gap-3">
+                <span class="min-w-0 truncate text-sm"><PathText path={p.a.path} /> ↔ <PathText path={p.b.path} /></span>
+                <Meter value={p.jaccard} />
+              </div>
+              <div class="mt-0.5 text-xs text-zinc-500">
+                {num(p.common)} {p.common === 1 ? "file" : "files"} in common{#if p.partial_only_a + p.partial_only_b > 0}
+                  · {num(Math.max(p.partial_only_a, p.partial_only_b))} in different versions{/if}
+              </div>
+            </a>
+          </li>
+        {:else}
+          <li class="px-4 py-6 text-sm text-zinc-500">No folders share files.</li>
+        {/each}
+      </ul>
+    </div>
+  </div>
+</section>

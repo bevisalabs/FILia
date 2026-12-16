@@ -14,6 +14,10 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 filia-core.workspace = true
+filia-store.workspace = true
+filia-web.workspace = true
+serde.workspace = true
+tokio.workspace = true
 indicatif.workspace = true
 serde_json.workspace = true
 

@@ -30,6 +30,20 @@ impl Digest {
         &self.bytes[..self.len as usize]
     }
 
+    /// Parses a hex string as produced by [`Digest::to_hex`].
+    pub fn from_hex(s: &str) -> Option<Self> {
+        if !s.len().is_multiple_of(2) || s.len() > MAX_DIGEST_LEN * 2 {
+            return None;
+        }
+        let mut b = [0u8; MAX_DIGEST_LEN];
+        for (i, pair) in s.as_bytes().chunks(2).enumerate() {
+            let hi = (pair[0] as char).to_digit(16)?;
+            let lo = (pair[1] as char).to_digit(16)?;
+            b[i] = (hi * 16 + lo) as u8;
+        }
+        Some(Self::from_slice(&b[..s.len() / 2]))
+    }
+
     pub fn to_hex(&self) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut s = String::with_capacity(self.len as usize * 2);
@@ -140,6 +154,9 @@ mod tests {
         let b = Digest::from_slice(&[0x01]);
         assert_eq!(a.to_hex(), "00ff");
         assert_eq!(a.as_bytes(), &[0x00, 0xff]);
+        assert_eq!(Digest::from_hex("00ff"), Some(a));
+        assert_eq!(Digest::from_hex("0g"), None);
+        assert_eq!(Digest::from_hex("abc"), None);
         assert_ne!(a, b);
     }
 }

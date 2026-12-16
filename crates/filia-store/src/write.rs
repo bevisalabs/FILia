@@ -1,0 +1,208 @@
+use crate::error::Result;
+use crate::paths::{display, to_bytes};
+use crate::schema::{DDL, SCHEMA_VERSION};
+use filia_core::{MatchKind, ScanReport, Side};
+use rusqlite::{Connection, params};
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Writes `report` to `path` as a new result file. The database is built in a
+/// temporary file next to `path` and renamed at the end, so a crash never
+/// leaves a half-written report behind.
+pub fn write_report(report: &ScanReport, path: &Path) -> Result<()> {
+    let tmp = path.with_extension("filia-partial");
+    if tmp.exists() {
+        std::fs::remove_file(&tmp)?;
+    }
+    {
+        let mut conn = Connection::open(&tmp)?;
+        // a fresh file that is renamed into place: no journal needed
+        conn.execute_batch(
+            "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA page_size = 8192;",
+        )?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(DDL)?;
+        insert(&tx, report)?;
+        tx.commit()?;
+        conn.execute_batch("ANALYZE; PRAGMA optimize;")?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let meta = [
+        ("schema_version", SCHEMA_VERSION.to_string()),
+        ("report_schema_version", r.schema_version.to_string()),
+        ("tool_version", r.tool_version.clone()),
+        ("hasher", r.hasher.clone()),
+        ("prefix_size", r.prefix_size.to_string()),
+        ("created_unix", created.to_string()),
+        (
+            "stats",
+            serde_json::to_string(&r.stats).expect("stats serialize"),
+        ),
+    ];
+    {
+        let mut st = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)")?;
+        for (k, v) in meta {
+            st.execute(params![k, v])?;
+        }
+        let mut st = tx.prepare("INSERT INTO roots (id, path, display) VALUES (?1, ?2, ?3)")?;
+        for (i, root) in r.roots.iter().enumerate() {
+            st.execute(params![i as i64, to_bytes(root), display(root)])?;
+        }
+    }
+
+    // per-file group membership (denormalized)
+    let mut full_group: HashMap<usize, usize> = HashMap::new();
+    let mut partial: HashMap<usize, (usize, usize)> = HashMap::new();
+    for g in &r.groups {
+        match g.kind {
+            MatchKind::Full => full_group.extend(g.members.iter().map(|&m| (m, g.id))),
+            MatchKind::Partial => {
+                for (vi, v) in g.variants.iter().enumerate() {
+                    partial.extend(v.files.iter().map(|&m| (m, (g.id, vi))));
+                }
+            }
+            MatchKind::Hardlink => {}
+        }
+    }
+
+    {
+        let mut st = tx.prepare(
+            "INSERT INTO folders (id, path, display, file_count, total_bytes, newest_mtime)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for f in &r.folders {
+            st.execute(params![
+                f.id as i64,
+                to_bytes(&f.path),
+                display(&f.path),
+                f.file_count as i64,
+                f.total_bytes as i64,
+                f.newest_mtime
+            ])?;
+        }
+    }
+    {
+        let mut st = tx.prepare(
+            "INSERT INTO files (id, folder_id, path, display, size, mtime, prefix_md5, full_md5,
+                full_dup, partial_dup, truncated_of, hardlink_of, full_group, partial_group, variant)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )?;
+        for f in &r.files {
+            let p = partial.get(&f.id);
+            st.execute(params![
+                f.id as i64,
+                f.folder as i64,
+                to_bytes(&f.path),
+                display(&f.path),
+                f.size as i64,
+                f.mtime,
+                f.prefix_digest.map(|d| d.to_hex()),
+                f.full_digest.map(|d| d.to_hex()),
+                f.full_dup,
+                f.partial_dup,
+                f.truncated_of.map(|x| x as i64),
+                f.hardlink_of.map(|x| x as i64),
+                full_group.get(&f.id).map(|&g| g as i64),
+                p.map(|&(g, _)| g as i64),
+                p.map(|&(_, v)| v as i64),
+            ])?;
+        }
+    }
+    {
+        let mut g_st = tx.prepare(
+            "INSERT INTO groups (id, kind, size, prefix_md5, full_md5, reclaimable_bytes, member_count,
+                truncated_count, first_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
+        let mut m_st =
+            tx.prepare("INSERT INTO group_members (group_id, file_id) VALUES (?1, ?2)")?;
+        let mut v_st = tx.prepare(
+            "INSERT INTO variants (group_id, idx, size, full_md5) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let mut p_st = tx.prepare(
+            "INSERT INTO variant_prefix_of (group_id, shorter, longer) VALUES (?1, ?2, ?3)",
+        )?;
+        for g in &r.groups {
+            let truncated: usize = g
+                .variants
+                .iter()
+                .filter(|v| v.is_truncated())
+                .map(|v| v.files.len())
+                .sum();
+            let first = g
+                .members
+                .first()
+                .map(|&m| display(&r.files[m].path))
+                .unwrap_or_default();
+            g_st.execute(params![
+                g.id as i64,
+                g.kind.as_str(),
+                g.size.map(|s| s as i64),
+                g.prefix_digest.map(|d| d.to_hex()),
+                g.full_digest.map(|d| d.to_hex()),
+                g.reclaimable_bytes as i64,
+                g.members.len() as i64,
+                truncated as i64,
+                first
+            ])?;
+            for &m in &g.members {
+                m_st.execute(params![g.id as i64, m as i64])?;
+            }
+            for (vi, v) in g.variants.iter().enumerate() {
+                v_st.execute(params![
+                    g.id as i64,
+                    vi as i64,
+                    v.size as i64,
+                    v.full_digest.to_hex()
+                ])?;
+                for &l in &v.prefix_of {
+                    p_st.execute(params![g.id as i64, vi as i64, l as i64])?;
+                }
+            }
+        }
+    }
+    {
+        let mut st = tx.prepare(
+            "INSERT INTO folder_pairs (id, a, b, relation, common, only_a, only_b, partial_only_a,
+                partial_only_b, a_more_complete, b_more_complete, jaccard, keep, keep_folder, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )?;
+        for (i, p) in r.folder_pairs.iter().enumerate() {
+            st.execute(params![
+                i as i64,
+                p.a as i64,
+                p.b as i64,
+                p.relation.as_str(),
+                p.common as i64,
+                p.only_a as i64,
+                p.only_b as i64,
+                p.partial_only_a as i64,
+                p.partial_only_b as i64,
+                p.a_more_complete as i64,
+                p.b_more_complete as i64,
+                p.jaccard,
+                if p.keep == Side::A { "A" } else { "B" },
+                p.keep_folder as i64,
+                p.reason
+            ])?;
+        }
+        let mut st = tx.prepare("INSERT INTO empty_files (file_id) VALUES (?1)")?;
+        for &f in &r.empty_files {
+            st.execute(params![f as i64])?;
+        }
+        let mut st =
+            tx.prepare("INSERT INTO errors (path, display, message) VALUES (?1, ?2, ?3)")?;
+        for e in &r.errors {
+            st.execute(params![to_bytes(&e.path), display(&e.path), e.message])?;
+        }
+    }
+    Ok(())
+}

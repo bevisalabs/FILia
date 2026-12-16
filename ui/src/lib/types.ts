@@ -1,0 +1,146 @@
+// Mirrors crates/filia-store/src/view.rs
+
+export interface Stats {
+  files: number;
+  folders: number;
+  bytes_total: number;
+  bytes_hashed: number;
+  prefix_hashed_files: number;
+  full_hashed_files: number;
+  empty_files: number;
+  full_groups: number;
+  partial_groups: number;
+  hardlink_groups: number;
+  reclaimable_bytes: number;
+  truncated_files: number;
+  folder_pairs: number;
+  errors: number;
+}
+
+export type Kind = "full" | "partial" | "hardlink";
+
+export interface GroupRow {
+  id: number;
+  kind: Kind;
+  size: number;
+  member_count: number;
+  reclaimable_bytes: number;
+  truncated_count: number;
+  first_path: string;
+}
+
+export interface FileRow {
+  id: number;
+  path: string;
+  folder_id: number;
+  size: number;
+  mtime: number | null;
+  full_md5: string | null;
+  full_dup: boolean;
+  partial_dup: boolean;
+  full_group: number | null;
+  partial_group: number | null;
+  variant: number | null;
+  truncated_of: number | null;
+  truncated_of_path: string | null;
+  hardlink_of: number | null;
+}
+
+export interface VariantView {
+  idx: number;
+  size: number;
+  full_md5: string;
+  files: number[];
+  prefix_of: number[];
+}
+
+export interface GroupDetail {
+  group: GroupRow;
+  members: FileRow[];
+  variants: VariantView[];
+}
+
+export interface FolderRef {
+  id: number;
+  path: string;
+  file_count: number;
+  total_bytes: number;
+  newest_mtime: number | null;
+}
+
+export type Relation = "identical" | "a_contains_b" | "b_contains_a" | "overlap";
+
+export interface PairRow {
+  id: number;
+  a: FolderRef;
+  b: FolderRef;
+  relation: Relation;
+  common: number;
+  only_a: number;
+  only_b: number;
+  partial_only_a: number;
+  partial_only_b: number;
+  a_more_complete: number;
+  b_more_complete: number;
+  jaccard: number;
+  keep: "A" | "B";
+  keep_folder: number;
+  reason: string;
+}
+
+export interface PairDetail {
+  pair: PairRow;
+  a_files: FileRow[];
+  b_files: FileRow[];
+  a_total: number;
+  b_total: number;
+  variants: Record<string, VariantView[]>;
+}
+
+export interface Issues {
+  errors_total: number;
+  errors: { path: string; message: string }[];
+  empty_total: number;
+  empty_files: string[];
+}
+
+export interface Overview {
+  tool_version: string;
+  hasher: string;
+  prefix_size: number;
+  created_unix: number;
+  roots: string[];
+  stats: Stats;
+  top_groups: GroupRow[];
+  top_pairs: PairRow[];
+}
+
+export interface Page<T> {
+  total: number;
+  offset: number;
+  items: T[];
+}
+
+export interface Snapshot {
+  overview: Overview;
+  groups: GroupDetail[];
+  pairs: PairRow[];
+  folder_files: Record<string, FileRow[]>;
+  issues: Issues;
+}
+
+export interface GroupQuery {
+  kind?: string;
+  q?: string;
+  sort?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface PairQuery {
+  relation?: string;
+  q?: string;
+  sort?: string;
+  offset?: number;
+  limit?: number;
+}

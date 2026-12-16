@@ -175,3 +175,124 @@ fn invalid_input_fails_cleanly() {
     let o = scan_to(t.root(), &t.path("r.json"), &["--prefix-size", "0"]);
     assert!(!o.status.success());
 }
+
+#[test]
+fn filia_result_file_exports_to_identical_json_and_to_html() {
+    let lib = generate_library(8, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.filia");
+    let json_direct = dir.path().join("direct.json");
+    assert!(scan_to(lib.tree.root(), &db, &["-q"]).status.success());
+    assert!(
+        scan_to(lib.tree.root(), &json_direct, &["-q"])
+            .status
+            .success()
+    );
+
+    let json_export = dir.path().join("exported.json");
+    let html = dir.path().join("report.html");
+    let o = filia()
+        .arg("export")
+        .arg(&db)
+        .arg("--json")
+        .arg(&json_export)
+        .arg("--html")
+        .arg(&html)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        read_report(&json_export),
+        read_report(&json_direct),
+        "JSON via SQLite equals direct JSON"
+    );
+    let page = std::fs::read_to_string(&html).unwrap();
+    assert!(page.contains("id=\"filia-data\""));
+    assert!(page.contains("connect-src 'none'"));
+
+    // no overwrite without --force; exporting a JSON report is refused clearly
+    let o = filia()
+        .arg("export")
+        .arg(&db)
+        .arg("--html")
+        .arg(&html)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let o = filia()
+        .arg("export")
+        .arg(&json_direct)
+        .arg("--html")
+        .arg(dir.path().join("x.html"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("JSON report"));
+    // a format is required
+    assert!(
+        !filia()
+            .arg("export")
+            .arg(&db)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn serve_prints_a_login_url_and_answers_requests() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let lib = generate_library(9, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.filia");
+    assert!(scan_to(lib.tree.root(), &db, &["-q"]).status.success());
+
+    let mut child = filia()
+        .arg("serve")
+        .arg(&db)
+        .arg("--no-open")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let url = loop {
+        let l = lines.next().expect("serve exited early").unwrap();
+        if let Some(u) = l.strip_prefix("Open: ") {
+            break u.to_string();
+        }
+    };
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    assert!(host.starts_with("127.0.0.1:"));
+
+    let request = |path: &str, cookie: Option<&str>| -> String {
+        let mut s = std::net::TcpStream::connect(host).unwrap();
+        let cookie = cookie
+            .map(|c| format!("Cookie: {c}\r\n"))
+            .unwrap_or_default();
+        write!(
+            s,
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{cookie}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let login = request(path, None);
+    assert!(login.starts_with("HTTP/1.1 303"), "{login}");
+    let cookie = login
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_string();
+    let api = request("api/overview", Some(&cookie));
+    assert!(api.starts_with("HTTP/1.1 200"), "{api}");
+    assert!(api.contains("\"stats\""));
+    assert!(request("api/overview", None).starts_with("HTTP/1.1 401"));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

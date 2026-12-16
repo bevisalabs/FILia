@@ -1,0 +1,649 @@
+use crate::error::{Error, Result};
+use crate::paths::from_bytes;
+use crate::schema::SCHEMA_VERSION;
+use crate::view::*;
+use filia_core::{
+    Digest, DupGroup, FileEntry, Folder, FolderPair, FolderRelation, MatchKind, ScanIssue,
+    ScanReport, Side, Stats, Variant,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+const MAX_LIMIT: u64 = 500;
+/// Files listed per side in a folder comparison.
+const MAX_PAIR_FILES: u64 = 10_000;
+
+/// A result file opened read-only.
+pub struct Store {
+    conn: Connection,
+}
+
+const FILE_COLS: &str = "f.id, f.display, f.folder_id, f.size, f.mtime, f.full_md5, f.full_dup,
+    f.partial_dup, f.full_group, f.partial_group, f.variant, f.truncated_of, t.display, f.hardlink_of";
+const FILE_FROM: &str = "files f LEFT JOIN files t ON t.id = f.truncated_of";
+
+const GROUP_COLS: &str = "g.id, g.kind,
+    COALESCE(g.size, (SELECT MAX(v.size) FROM variants v WHERE v.group_id = g.id), 0),
+    g.member_count, g.reclaimable_bytes, g.truncated_count, g.first_path";
+
+const PAIR_COLS: &str = "p.id,
+    fa.id, fa.display, fa.file_count, fa.total_bytes, fa.newest_mtime,
+    fb.id, fb.display, fb.file_count, fb.total_bytes, fb.newest_mtime,
+    p.relation, p.common, p.only_a, p.only_b, p.partial_only_a, p.partial_only_b,
+    p.a_more_complete, p.b_more_complete, p.jaccard, p.keep, p.keep_folder, p.reason";
+const PAIR_FROM: &str =
+    "folder_pairs p JOIN folders fa ON fa.id = p.a JOIN folders fb ON fb.id = p.b";
+
+fn u(row: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
+    row.get::<_, i64>(i).map(|v| v as u64)
+}
+fn ou(row: &Row<'_>, i: usize) -> rusqlite::Result<Option<u64>> {
+    row.get::<_, Option<i64>>(i).map(|v| v.map(|x| x as u64))
+}
+
+fn file_row(r: &Row<'_>) -> rusqlite::Result<FileRow> {
+    Ok(FileRow {
+        id: u(r, 0)?,
+        path: r.get(1)?,
+        folder_id: u(r, 2)?,
+        size: u(r, 3)?,
+        mtime: r.get(4)?,
+        full_md5: r.get(5)?,
+        full_dup: r.get(6)?,
+        partial_dup: r.get(7)?,
+        full_group: ou(r, 8)?,
+        partial_group: ou(r, 9)?,
+        variant: ou(r, 10)?,
+        truncated_of: ou(r, 11)?,
+        truncated_of_path: r.get(12)?,
+        hardlink_of: ou(r, 13)?,
+    })
+}
+
+fn group_row(r: &Row<'_>) -> rusqlite::Result<GroupRow> {
+    Ok(GroupRow {
+        id: u(r, 0)?,
+        kind: r.get(1)?,
+        size: u(r, 2)?,
+        member_count: u(r, 3)?,
+        reclaimable_bytes: u(r, 4)?,
+        truncated_count: u(r, 5)?,
+        first_path: r.get(6)?,
+    })
+}
+
+fn pair_row(r: &Row<'_>) -> rusqlite::Result<PairRow> {
+    let folder = |o: usize| -> rusqlite::Result<FolderRef> {
+        Ok(FolderRef {
+            id: u(r, o)?,
+            path: r.get(o + 1)?,
+            file_count: u(r, o + 2)?,
+            total_bytes: u(r, o + 3)?,
+            newest_mtime: r.get(o + 4)?,
+        })
+    };
+    Ok(PairRow {
+        id: u(r, 0)?,
+        a: folder(1)?,
+        b: folder(6)?,
+        relation: r.get(11)?,
+        common: u(r, 12)?,
+        only_a: u(r, 13)?,
+        only_b: u(r, 14)?,
+        partial_only_a: u(r, 15)?,
+        partial_only_b: u(r, 16)?,
+        a_more_complete: u(r, 17)?,
+        b_more_complete: u(r, 18)?,
+        jaccard: r.get(19)?,
+        keep: r.get(20)?,
+        keep_folder: u(r, 21)?,
+        reason: r.get(22)?,
+    })
+}
+
+/// `LIKE` pattern for a user-supplied substring, with wildcards escaped.
+fn like_pattern(q: &Option<String>) -> Option<String> {
+    let q = q.as_deref()?.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let mut p = String::with_capacity(q.len() + 2);
+    p.push('%');
+    for c in q.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            p.push('\\');
+        }
+        p.push(c);
+    }
+    p.push('%');
+    Some(p)
+}
+
+fn clamp_limit(l: u64) -> i64 {
+    l.clamp(1, MAX_LIMIT) as i64
+}
+
+impl Store {
+    /// Opens a result file read-only and checks its schema version.
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch("PRAGMA query_only = 1;")?;
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if found.as_deref() != Some(&SCHEMA_VERSION.to_string()) {
+            return Err(Error::Schema {
+                found,
+                expected: SCHEMA_VERSION,
+            });
+        }
+        Ok(Self { conn })
+    }
+
+    fn meta(&self, key: &str) -> Result<String> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::Corrupt(format!("meta key {key} missing")))
+    }
+
+    fn meta_u64(&self, key: &str) -> Result<u64> {
+        self.meta(key)?
+            .parse()
+            .map_err(|_| Error::Corrupt(format!("meta key {key} invalid")))
+    }
+
+    pub fn stats(&self) -> Result<Stats> {
+        serde_json::from_str(&self.meta("stats")?).map_err(|e| Error::Corrupt(e.to_string()))
+    }
+
+    fn roots_display(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT display FROM roots ORDER BY id")?;
+        let v = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn overview(&self) -> Result<Overview> {
+        let top_groups = self
+            .groups(&GroupQuery {
+                kind: Some("full".into()),
+                limit: 10,
+                ..Default::default()
+            })?
+            .items;
+        let top_pairs = self
+            .pairs(&PairQuery {
+                limit: 10,
+                ..Default::default()
+            })?
+            .items;
+        Ok(Overview {
+            tool_version: self.meta("tool_version")?,
+            hasher: self.meta("hasher")?,
+            prefix_size: self.meta_u64("prefix_size")?,
+            created_unix: self.meta_u64("created_unix")?,
+            roots: self.roots_display()?,
+            stats: self.stats()?,
+            top_groups,
+            top_pairs,
+        })
+    }
+
+    pub fn groups(&self, q: &GroupQuery) -> Result<Page<GroupRow>> {
+        let (kind, truncated_only) = match q.kind.as_deref().filter(|k| !k.is_empty()) {
+            None => (None, false),
+            Some("truncated") => (Some("partial"), true),
+            Some(k) => match MatchKind::parse(k) {
+                Some(k) => (Some(k.as_str()), false),
+                None => return Err(Error::InvalidQuery(format!("unknown kind {k:?}"))),
+            },
+        };
+        let order = match q.sort.as_deref().unwrap_or("reclaimable") {
+            "reclaimable" => "g.reclaimable_bytes DESC, 3 DESC",
+            "size" => "3 DESC",
+            "members" => "g.member_count DESC, 3 DESC",
+            "path" => "g.first_path ASC",
+            s => return Err(Error::InvalidQuery(format!("unknown sort {s:?}"))),
+        };
+        let filter = "(?1 IS NULL OR g.kind = ?1)
+            AND (?2 = 0 OR g.truncated_count > 0)
+            AND (?3 IS NULL OR EXISTS (SELECT 1 FROM group_members m JOIN files f ON f.id = m.file_id
+                 WHERE m.group_id = g.id AND f.display LIKE ?3 ESCAPE '\\'))";
+        let pattern = like_pattern(&q.q);
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM groups g WHERE {filter}"),
+            params![kind, truncated_only, pattern],
+            |r| r.get(0),
+        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {GROUP_COLS} FROM groups g WHERE {filter} ORDER BY {order}, g.id LIMIT ?4 OFFSET ?5"
+        ))?;
+        let items = st
+            .query_map(
+                params![
+                    kind,
+                    truncated_only,
+                    pattern,
+                    clamp_limit(q.limit),
+                    q.offset as i64
+                ],
+                group_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Page {
+            total: total as u64,
+            offset: q.offset,
+            items,
+        })
+    }
+
+    fn variants(&self, group: u64) -> Result<Vec<VariantView>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT idx, size, full_md5 FROM variants WHERE group_id = ?1 ORDER BY idx")?;
+        let mut vs: Vec<VariantView> = st
+            .query_map([group as i64], |r| {
+                Ok(VariantView {
+                    idx: u(r, 0)?,
+                    size: u(r, 1)?,
+                    full_md5: r.get(2)?,
+                    files: vec![],
+                    prefix_of: vec![],
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut st = self
+            .conn
+            .prepare("SELECT variant, id FROM files WHERE partial_group = ?1 ORDER BY id")?;
+        for row in st.query_map([group as i64], |r| Ok((u(r, 0)?, u(r, 1)?)))? {
+            let (v, f) = row?;
+            if let Some(vv) = vs.get_mut(v as usize) {
+                vv.files.push(f);
+            }
+        }
+        let mut st = self
+            .conn
+            .prepare("SELECT shorter, longer FROM variant_prefix_of WHERE group_id = ?1 ORDER BY shorter, longer")?;
+        for row in st.query_map([group as i64], |r| Ok((u(r, 0)?, u(r, 1)?)))? {
+            let (s, l) = row?;
+            if let Some(vv) = vs.get_mut(s as usize) {
+                vv.prefix_of.push(l);
+            }
+        }
+        Ok(vs)
+    }
+
+    pub fn group(&self, id: u64) -> Result<Option<GroupDetail>> {
+        let Some(group) = self
+            .conn
+            .query_row(
+                &format!("SELECT {GROUP_COLS} FROM groups g WHERE g.id = ?1"),
+                [id as i64],
+                group_row,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {FILE_COLS} FROM {FILE_FROM}
+             WHERE f.id IN (SELECT file_id FROM group_members WHERE group_id = ?1) ORDER BY f.display"
+        ))?;
+        let members = st
+            .query_map([id as i64], file_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        let variants = if group.kind == "partial" {
+            self.variants(id)?
+        } else {
+            vec![]
+        };
+        Ok(Some(GroupDetail {
+            group,
+            members,
+            variants,
+        }))
+    }
+
+    pub fn pairs(&self, q: &PairQuery) -> Result<Page<PairRow>> {
+        let relations: Vec<&str> = match q.relation.as_deref().filter(|r| !r.is_empty()) {
+            None => vec![],
+            Some("contains") => vec!["a_contains_b", "b_contains_a"],
+            Some(r) => match FolderRelation::parse(r) {
+                Some(r) => vec![r.as_str()],
+                None => return Err(Error::InvalidQuery(format!("unknown relation {r:?}"))),
+            },
+        };
+        let order = match q.sort.as_deref().unwrap_or("common") {
+            "common" => "p.common DESC, p.jaccard DESC",
+            "similarity" => "p.jaccard DESC, p.common DESC",
+            "unique" => "(p.only_a + p.only_b) DESC",
+            "path" => "fa.display ASC, fb.display ASC",
+            s => return Err(Error::InvalidQuery(format!("unknown sort {s:?}"))),
+        };
+        let filter = "(?1 = 0 OR p.relation IN (?2, ?3))
+            AND (?4 IS NULL OR fa.display LIKE ?4 ESCAPE '\\' OR fb.display LIKE ?4 ESCAPE '\\')";
+        let r1 = relations.first().copied().unwrap_or("");
+        let r2 = relations.get(1).copied().unwrap_or(r1);
+        let pattern = like_pattern(&q.q);
+        let has_rel = !relations.is_empty();
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM {PAIR_FROM} WHERE {filter}"),
+            params![has_rel, r1, r2, pattern],
+            |r| r.get(0),
+        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {PAIR_COLS} FROM {PAIR_FROM} WHERE {filter} ORDER BY {order}, p.id LIMIT ?5 OFFSET ?6"
+        ))?;
+        let items = st
+            .query_map(
+                params![
+                    has_rel,
+                    r1,
+                    r2,
+                    pattern,
+                    clamp_limit(q.limit),
+                    q.offset as i64
+                ],
+                pair_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Page {
+            total: total as u64,
+            offset: q.offset,
+            items,
+        })
+    }
+
+    fn folder_files(&self, folder: u64, limit: u64) -> Result<Vec<FileRow>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {FILE_COLS} FROM {FILE_FROM} WHERE f.folder_id = ?1 ORDER BY f.display LIMIT ?2"
+        ))?;
+        let v = st
+            .query_map(params![folder as i64, limit as i64], file_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    fn variants_for(&self, files: &[&FileRow]) -> Result<BTreeMap<u64, Vec<VariantView>>> {
+        let groups: BTreeSet<u64> = files.iter().filter_map(|f| f.partial_group).collect();
+        groups
+            .into_iter()
+            .map(|g| Ok((g, self.variants(g)?)))
+            .collect()
+    }
+
+    pub fn pair(&self, id: u64) -> Result<Option<PairDetail>> {
+        let Some(pair) = self
+            .conn
+            .query_row(
+                &format!("SELECT {PAIR_COLS} FROM {PAIR_FROM} WHERE p.id = ?1"),
+                [id as i64],
+                pair_row,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let a_files = self.folder_files(pair.a.id, MAX_PAIR_FILES)?;
+        let b_files = self.folder_files(pair.b.id, MAX_PAIR_FILES)?;
+        let variants = self.variants_for(&a_files.iter().chain(&b_files).collect::<Vec<_>>())?;
+        Ok(Some(PairDetail {
+            a_total: pair.a.file_count,
+            b_total: pair.b.file_count,
+            pair,
+            a_files,
+            b_files,
+            variants,
+        }))
+    }
+
+    pub fn issues(&self, limit: u64) -> Result<Issues> {
+        let count = |t: &str| -> Result<u64> {
+            Ok(self
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| u(r, 0))?)
+        };
+        let mut st = self
+            .conn
+            .prepare("SELECT display, message FROM errors ORDER BY display LIMIT ?1")?;
+        let errors = st
+            .query_map([limit as i64], |r| {
+                Ok(IssueRow {
+                    path: r.get(0)?,
+                    message: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut st = self.conn.prepare(
+            "SELECT f.display FROM empty_files e JOIN files f ON f.id = e.file_id ORDER BY f.display LIMIT ?1",
+        )?;
+        let empty_files = st
+            .query_map([limit as i64], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Issues {
+            errors_total: count("errors")?,
+            errors,
+            empty_total: count("empty_files")?,
+            empty_files,
+        })
+    }
+
+    /// All data the UI needs, for the self-contained HTML export: every group
+    /// and folder pair, and the files of every folder that is part of a pair.
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let ids: Vec<u64> = {
+            let mut st = self.conn.prepare("SELECT id FROM groups ORDER BY id")?;
+            st.query_map([], |r| u(r, 0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let groups = ids
+            .into_iter()
+            .filter_map(|id| self.group(id).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {PAIR_COLS} FROM {PAIR_FROM} ORDER BY p.id"
+        ))?;
+        let pairs: Vec<PairRow> = st
+            .query_map([], pair_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        let folders: BTreeSet<u64> = pairs.iter().flat_map(|p| [p.a.id, p.b.id]).collect();
+        let folder_files = folders
+            .into_iter()
+            .map(|f| Ok((f, self.folder_files(f, u64::MAX >> 1)?)))
+            .collect::<Result<_>>()?;
+        Ok(Snapshot {
+            overview: self.overview()?,
+            groups,
+            pairs,
+            folder_files,
+            issues: self.issues(10_000)?,
+        })
+    }
+
+    /// Loads the complete report back (e.g. for JSON export).
+    pub fn load_report(&self) -> Result<ScanReport> {
+        let corrupt = |what: &str| Error::Corrupt(what.to_string());
+        let digest = |s: Option<String>| -> Result<Option<Digest>> {
+            s.map(|s| Digest::from_hex(&s).ok_or_else(|| corrupt("digest")))
+                .transpose()
+        };
+        let mut roots = Vec::new();
+        let mut st = self.conn.prepare("SELECT path FROM roots ORDER BY id")?;
+        for r in st.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+            roots.push(from_bytes(&r?));
+        }
+
+        let mut folders = Vec::new();
+        let mut st = self.conn.prepare(
+            "SELECT id, path, file_count, total_bytes, newest_mtime FROM folders ORDER BY id",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            folders.push(Folder {
+                id: u(r, 0)? as usize,
+                path: from_bytes(&r.get::<_, Vec<u8>>(1)?),
+                file_count: u(r, 2)?,
+                total_bytes: u(r, 3)?,
+                newest_mtime: r.get(4)?,
+            });
+        }
+
+        let mut files = Vec::new();
+        let mut st = self.conn.prepare(
+            "SELECT id, path, size, mtime, folder_id, prefix_md5, full_md5, full_dup, partial_dup,
+                    truncated_of, hardlink_of FROM files ORDER BY id",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            files.push(FileEntry {
+                id: u(r, 0)? as usize,
+                path: from_bytes(&r.get::<_, Vec<u8>>(1)?),
+                size: u(r, 2)?,
+                mtime: r.get(3)?,
+                folder: u(r, 4)? as usize,
+                prefix_digest: digest(r.get(5)?)?,
+                full_digest: digest(r.get(6)?)?,
+                full_dup: r.get(7)?,
+                partial_dup: r.get(8)?,
+                truncated_of: ou(r, 9)?.map(|x| x as usize),
+                hardlink_of: ou(r, 10)?.map(|x| x as usize),
+            });
+        }
+
+        let mut groups = Vec::new();
+        let mut st = self.conn.prepare(
+            "SELECT id, kind, size, prefix_md5, full_md5, reclaimable_bytes FROM groups ORDER BY id",
+        )?;
+        let mut m_st = self
+            .conn
+            .prepare("SELECT file_id FROM group_members WHERE group_id = ?1 ORDER BY file_id")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let id = u(r, 0)?;
+            let kind =
+                MatchKind::parse(&r.get::<_, String>(1)?).ok_or_else(|| corrupt("group kind"))?;
+            let members = m_st
+                .query_map([id as i64], |r| u(r, 0).map(|x| x as usize))?
+                .collect::<rusqlite::Result<_>>()?;
+            let variants = if kind == MatchKind::Partial {
+                self.variants(id)?
+                    .into_iter()
+                    .map(|v| {
+                        Ok(Variant {
+                            size: v.size,
+                            full_digest: Digest::from_hex(&v.full_md5)
+                                .ok_or_else(|| corrupt("digest"))?,
+                            files: v.files.into_iter().map(|f| f as usize).collect(),
+                            prefix_of: v.prefix_of.into_iter().map(|l| l as usize).collect(),
+                        })
+                    })
+                    .collect::<Result<_>>()?
+            } else {
+                vec![]
+            };
+            groups.push(DupGroup {
+                id: id as usize,
+                kind,
+                size: ou(r, 2)?,
+                prefix_digest: digest(r.get(3)?)?,
+                full_digest: digest(r.get(4)?)?,
+                members,
+                reclaimable_bytes: u(r, 5)?,
+                variants,
+            });
+        }
+
+        let mut folder_pairs = Vec::new();
+        let mut st = self.conn.prepare(
+            "SELECT a, b, relation, common, only_a, only_b, partial_only_a, partial_only_b,
+                    a_more_complete, b_more_complete, jaccard, keep, keep_folder, reason
+             FROM folder_pairs ORDER BY id",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            folder_pairs.push(FolderPair {
+                a: u(r, 0)? as usize,
+                b: u(r, 1)? as usize,
+                relation: FolderRelation::parse(&r.get::<_, String>(2)?)
+                    .ok_or_else(|| corrupt("relation"))?,
+                common: u(r, 3)?,
+                only_a: u(r, 4)?,
+                only_b: u(r, 5)?,
+                partial_only_a: u(r, 6)?,
+                partial_only_b: u(r, 7)?,
+                a_more_complete: u(r, 8)?,
+                b_more_complete: u(r, 9)?,
+                jaccard: r.get(10)?,
+                keep: if r.get::<_, String>(11)? == "A" {
+                    Side::A
+                } else {
+                    Side::B
+                },
+                keep_folder: u(r, 12)? as usize,
+                reason: r.get(13)?,
+            });
+        }
+
+        let mut st = self
+            .conn
+            .prepare("SELECT file_id FROM empty_files ORDER BY file_id")?;
+        let empty_files = st
+            .query_map([], |r| u(r, 0).map(|x| x as usize))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut st = self
+            .conn
+            .prepare("SELECT path, message FROM errors ORDER BY id")?;
+        let errors = st
+            .query_map([], |r| {
+                Ok(ScanIssue {
+                    path: from_bytes(&r.get::<_, Vec<u8>>(0)?),
+                    message: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+
+        Ok(ScanReport {
+            schema_version: self
+                .meta("report_schema_version")?
+                .parse()
+                .map_err(|_| corrupt("schema"))?,
+            tool_version: self.meta("tool_version")?,
+            hasher: self.meta("hasher")?,
+            prefix_size: self.meta_u64("prefix_size")?,
+            roots,
+            files,
+            folders,
+            groups,
+            folder_pairs,
+            empty_files,
+            errors,
+            stats: self.stats()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::like_pattern;
+
+    #[test]
+    fn like_wildcards_are_escaped() {
+        assert_eq!(
+            like_pattern(&Some("50%_off\\x".into())).unwrap(),
+            "%50\\%\\_off\\\\x%"
+        );
+        assert_eq!(like_pattern(&Some("  ".into())), None);
+        assert_eq!(like_pattern(&None), None);
+    }
+}

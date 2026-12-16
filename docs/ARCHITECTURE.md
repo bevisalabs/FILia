@@ -10,7 +10,7 @@ modifies files. File actions are out of scope for now.
 **Targets:** Linux (required), macOS and Windows. Sizing target: about 300,000 files
 and 1 TB per scan, reading at full speed (no I/O throttling).
 
-Status: **M1 implemented** (core pipeline, folder analysis, JSON report, CLI with progress bars, test suite). M2+ proposed. Library versions were checked on 2026-12-16.
+Status: **M1–M3 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
 
 ---
 
@@ -75,16 +75,23 @@ filia/
 │   │   ├── model.rs           #   FileEntry, DupGroup, Variant, FolderPair        [M1]
 │   │   └── progress.rs        #   progress events (no UI dependency)              [M1]
 │   ├── filia-testkit/         # realistic test data generators + byte-wise oracle [M1]
-│   ├── filia-store/           # SQLite schema + migrations, read/write API, exports
-│   ├── filia-web/             # axum server, REST API, auth token, embedded assets
-│   └── filia-cli/             # clap commands: scan [M1], serve, export, verify; progress bars
-├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4
-│   ├── src/lib/api.ts         #   one data-source interface: HTTP API or inlined JSON
-│   ├── src/routes/...         #   Overview, File groups, Folder pairs
-│   └── dist/                  #   build output, embedded by filia-web (not committed)
-├── docs/
-└── xtask/                     # `cargo xtask dist`: builds the UI, then the release binary
+│   ├── filia-store/           # SQLite result file                                 [M2]
+│   │   ├── schema.rs          #   DDL + schema version
+│   │   ├── write.rs           #   ScanReport -> .filia (temp file + rename)
+│   │   ├── read.rs            #   Store: read-only, paged queries, snapshot
+│   │   └── view.rs            #   JSON shapes shared by the API and the HTML export
+│   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
+│   └── filia-cli/             # clap commands: scan, serve, export; progress bars
+├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
+│   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
+│   ├── src/components/        #   Overview, Groups, GroupDetail, Pairs, PairDetail, Issues
+│   ├── e2e/                   #   Playwright tests against `serve` and the export
+│   └── dist/index.html        #   single-file build, committed, embedded via include_str!
+└── docs/
 ```
+
+`ui/dist/index.html` is committed so that `cargo build` needs no Node. CI rebuilds it
+and fails if the committed file is out of date (the build is deterministic).
 
 `filia-core` does no I/O apart from reading the scanned files. It has no knowledge
 of SQLite, HTTP, or the terminal. That keeps it testable, and other front-ends
@@ -177,46 +184,71 @@ see why a folder was chosen.
 
 ---
 
-## 6. Result file: `report.filia` (SQLite)
+## 6. Result file: `report.filia` (SQLite)  [M2]
 
 Why SQLite (`rusqlite` with the `bundled` feature, so there is no system dependency):
 * Handles millions of rows. The UI pages through results and does not load them all at once.
-* One portable file. Easy to query with other tools, and easy to migrate.
+* One portable file. Easy to query with other tools.
 
-Tables (schema version stored in `meta`):
+Tables (`meta.schema_version`, currently 1; a file with another version is refused):
 
 ```
-meta(key, value)                        -- schema_version, tool version, scan args, timestamps, roots
-files(id, path BLOB, size, mtime, dev, inode, prefix_md5, full_md5, folder_id)
-folders(id, path BLOB, parent_id, file_count, total_bytes)
-files(... , truncated_of)
-dup_groups(id, kind, prefix_md5, full_md5, size, reclaimable_bytes)
-dup_members(group_id, file_id, variant)
-variants(group_id, idx, size, full_md5) ; variant_prefix_of(group_id, shorter_idx, longer_idx)
-folder_pairs(id, a_id, b_id, relation, jaccard, common, only_a, only_b, partial_only_a, partial_only_b, a_more_complete, b_more_complete, keep_folder, reason)
+meta(key, value)              -- schema_version, tool_version, hasher, prefix_size, created_unix, stats (JSON)
+roots(id, path BLOB, display)
+folders(id, path BLOB, display)
+files(id, path BLOB, display, size, mtime, folder_id, prefix_md5, full_md5,
+      full_dup, partial_dup, truncated_of, hardlink_of,
+      full_group, partial_group, variant)          -- group ids denormalized for fast filters
+groups(id, kind, size, prefix_md5, full_md5, reclaimable_bytes,
+       member_count, truncated_count, first_path)  -- summary columns for sorting/paging
+group_members(group_id, file_id)
+variants(group_id, idx, size, full_md5) ; variant_prefix_of(group_id, shorter, longer)
+folder_pairs(id, a, b, relation, common, only_a, only_b, partial_only_a, partial_only_b,
+             a_more_complete, b_more_complete, jaccard, keep, keep_folder, reason)
+empty_files(...) ; errors(path BLOB, display, message)
 ```
 
-Paths are stored as raw bytes (`OsStr`), so file names that are not valid UTF-8 are
-kept exactly. The UI shows them with a lossy conversion.
+* **Writing:** one transaction into `<out>.filia-partial` (journal off, then `ANALYZE`),
+  then an atomic rename. An interrupted scan never leaves a half-written report.
+* **Reading:** `Store::open` opens read-only with `query_only`, checks the schema
+  version, and offers paged queries (`groups`, `pairs`, …) with whitelisted sort keys,
+  escaped `LIKE` search and a clamped page size (≤ 500). `load_report` reconstructs the
+  full `ScanReport`; a test checks the round trip is exact.
+* **Paths** are stored as raw bytes (Unix: `OsStr` bytes, Windows: UTF-16LE), so names
+  that are not valid UTF-8 are kept exactly; a lossy `display` column is for the UI.
 
-M1 writes the same model as JSON (`filia scan -o report.json`). Exports: `filia export --format json|csv|html`.
+`filia scan -o x.json` (or `-o -`) still writes the JSON model; `filia export` turns a
+`.filia` file into JSON or a single offline HTML page.
 
 ---
 
-## 7. Web UI
+## 7. Web UI  [M3]
 
-**Stack:** Svelte 5 + TypeScript + Vite + Tailwind CSS 4, with `@tanstack/svelte-virtual`
-for virtualized lists.
-Svelte compiles to small vanilla JS (tens of KB), with no runtime framework and
-no CDN. It suits a lightweight, fast, offline bundle. Fonts come from the system font stack.
+**Stack:** Svelte 5 (runes) + TypeScript + Vite + Tailwind CSS 4, built by
+`vite-plugin-singlefile` into **one** `index.html` (≈120 KB, ≈38 KB gzipped) with all JS and
+CSS inlined. No CDN, no web fonts (system font stack), no runtime dependencies.
 
-Views:
-1. **Overview:** scanned roots, file count, number of duplicate groups, reclaimable space, largest wins first.
-2. **File groups:** a virtualized table with filters (Full / Partial / truncated / diverged / Hardlink, size, path, extension). Expand a partial group to see its variants and which ones are truncated copies of which.
-3. **Folder pairs:** side-by-side comparison of A and B: common files, only in A, only in B, truncated and diverged versions. The suggestion and its reason are highlighted.
+The same page runs in two modes behind one `DataSource` interface:
+* **`filia serve report.filia`:** `ApiSource` calls the local JSON API, which pages through SQLite.
+  Suited for any report size.
+* **`filia export report.filia --html report.html`:** the server inserts a snapshot of the
+  report as `<script type="application/json">` into the page; `LocalSource` answers the
+  same queries in memory, with the same filters and sort orders. The file opens from disk
+  with no server, e.g. to archive or mail it.
 
-Additional details: light and dark themes, keyboard navigation, URL-addressable state
-(filters live in the query string), and a "read-only" badge when the page was opened from a static export.
+Views (all state is in the URL hash, so every view can be bookmarked):
+1. **Overview:** roots, files scanned, reclaimable space, identical / partial groups,
+   truncated copies, folder pairs, the largest groups and the most similar folders.
+2. **Duplicates:** paged table, filter (All / Identical / Partial / Truncated / Hardlinks),
+   search and sort. A group shows its files; a partial group shows its **variants**
+   (truncated copy of version N / complete version / diverged).
+3. **Folders:** folder pairs with relation, similarity and the keep suggestion with its
+   reason. A pair opens a side-by-side comparison; each file is marked identical,
+   truncated, complete, diverged or only-here. Option: hide identical files.
+4. **Issues:** unreadable files and files that changed during the scan.
+
+Light and dark themes (follows the OS, with a toggle), keyboard-accessible controls,
+forced-colors support. Status colors are always paired with a text label.
 
 ---
 
@@ -234,11 +266,19 @@ Additional details: light and dark themes, keyboard navigation, URL-addressable 
 
 **Web server**
 * Binds to `127.0.0.1` only, on a random port by default. A non-loopback bind needs `--bind` plus a warning.
-* A random **session token** (256 bit) is passed in the opened URL. The API requires it as a header (`Authorization`) or a SameSite=Strict cookie. This blocks CSRF from other browser tabs.
-* A **Host header check** prevents DNS-rebinding attacks.
-* Strict **CSP** (`default-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'`), plus `X-Content-Type-Options` and `Referrer-Policy`, via `tower-http`.
-* **Read-only API:** GET endpoints only. They query the report and never touch the scanned files.
-* Svelte escapes all output by default, and `{@html}` is forbidden by a lint rule, so file names can't inject markup.
+* A random **session token** (256 bit, OS random source) is in the URL printed and opened by
+  `filia serve`. `/auth?token=…` swaps it for an `HttpOnly; SameSite=Strict` cookie and
+  redirects, so the token leaves the address bar. The page and the API require the cookie,
+  compared in constant time. Other sites and tabs can't use it (CSRF).
+* A **Host header allowlist** (`127.0.0.1:port`, `localhost:port`, the bind address) blocks DNS rebinding.
+* Strict **CSP**: `default-src 'none'`, scripts allowed only by the SHA-256 hashes of the
+  page's own inline scripts (computed at startup), `connect-src 'self'`, `form-action 'none'`,
+  `frame-ancestors 'none'`. Plus `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
+  `Cache-Control: no-store` and COOP/CORP `same-origin`.
+* **Read-only API:** GET only. It opens the report read-only and never touches the scanned files.
+* The **HTML export** carries its own `<meta>` CSP with `connect-src 'none'`: the page can't
+  send data anywhere. The embedded JSON escapes `<`, so file names can't close the script tag.
+* Svelte escapes all output; the UI uses no `{@html}`, so file names can't inject markup.
 
 **Supply chain**
 * `Cargo.lock` and `package-lock.json` are committed. CI runs `cargo deny` (advisories, licenses, sources) and `cargo audit`.
@@ -253,21 +293,22 @@ Additional details: light and dark themes, keyboard navigation, URL-addressable 
 | `ContentHasher` | Hash algorithm | md5 (default), blake3, xxh3, SHA-256 |
 | Pipeline stage | Additional matching step after stage 2 | Perceptual image hashing (similar photos), audio fingerprinting |
 | `FolderScorer` | Folder suggestion strategy | "prefer newest", "prefer path under /archive" |
-| `ReportSink` / exporters | Output formats | JSON, CSV, HTML, future formats |
+| `DataSource` (UI) | Where the UI gets its data | HTTP API, embedded snapshot |
+| `Store` queries / exporters | Output formats | `.filia` (SQLite), JSON, HTML; CSV planned |
 | `meta.schema_version` + migrations | Forward-compatible result files | |
 | `Progress` trait | Progress events, independent of the front-end | CLI bars [M1], a web live view of a running scan, a future TUI |
 
 ---
 
-## 10. CLI sketch
+## 10. CLI
 
 ```
-filia scan <PATH>... [-o report.json|-] [--force] [--prefix-size 50KiB] [--min-size N]
-           [--follow-symlinks] [--threads N] [--pretty] [-q]                       # M1
-           [--exclude GLOB]... [--verify] [--hash md5|blake3|xxh3] [--no-cache]    # planned
-filia serve  report.filia [--port N] [--no-open]
-filia export report.filia --format html|json|csv -o out.html
-filia verify report.filia          # re-check that the report still matches the disk
+filia scan <PATH>... [-o report.filia|report.json|-] [--force] [--prefix-size 50KiB]
+           [--min-size N] [--follow-symlinks] [--threads N] [--pretty] [-q]
+filia serve  report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
+filia export report.filia [--html out.html] [--json out.json [--pretty]] [--force]
+
+planned: scan --exclude GLOB --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
 ```
 
 ---
@@ -283,9 +324,9 @@ filia verify report.filia          # re-check that the report still matches the 
 | blake3 / xxhash-rust | 1.8.9 / 0.8.21 | Optional hashers |
 | rayon | 1.12.0 | Parallel hashing |
 | jwalk / ignore | 0.9.0 / 0.4.35 | Parallel walk, ignore files |
-| rusqlite (bundled) | 0.44.0 | Result file and cache |
-| axum / tokio / tower-http | 0.8.9 / 1.54.2 / 0.7.1 | Local web server, security headers |
-| rust-embed | 8.14.0 | UI assets embedded in the binary |
+| rusqlite (bundled) | 0.44.0 | Result file |
+| axum / tokio / tower | 0.8.9 / 1.54.2 / 0.5.3 | Local web server (UI page embedded with `include_str!`) |
+| getrandom / sha2 / base64 | 0.4.4 / 0.11.3 / 0.23.1 | Session token, CSP script hashes |
 | serde / serde_json | 1.0.230 / 1.0.157 | API and exports |
 | indicatif | 0.18.6 | Progress bars |
 | same-file / dunce | 1.0.6 / 1.0.5 | Windows hardlink identity, non-verbatim Windows paths |
@@ -298,9 +339,10 @@ filia verify report.filia          # re-check that the report still matches the 
 | svelte | 5.61.1 |
 | @sveltejs/vite-plugin-svelte | 7.3.3 |
 | vite | 8.4.4 |
-| typescript | 7.0.2 |
+| typescript | 6.0.3 (7.0 is not yet supported by svelte-check 4.8) |
 | tailwindcss | 4.3.5 |
-| @tanstack/svelte-virtual | 3.14.2 |
+| svelte-check | 4.8.1 |
+| @playwright/test | 1.63.0 (e2e tests only) |
 | vite-plugin-singlefile | 2.3.4 |
 
 Renovate or Dependabot keeps these current, and CI gates updates with `cargo deny`.
@@ -309,20 +351,24 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 
 ## 12. Build, test, and delivery
 
-* `cargo xtask dist` runs `npm ci && npm run build` in `ui/`, then `cargo build --release`
-  with the assets embedded. The result is a single binary per platform (Linux musl, macOS, Windows).
-* Tests (M1, see README): seeded generators of realistic files and trees; a brute-force oracle that
-  compares bytes directly; randomized trees around the 50 KiB boundary; CLI end-to-end tests; an opt-in
-  scale test (`tests/scale.rs`). Planned: Playwright smoke tests for the UI.
-* CI runs fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows. Planned: cargo-deny and the UI build.
+* `cargo build --release` produces the single `filia` binary with the UI inside; Node is
+  only needed to change the UI (`cd ui && npm ci --ignore-scripts && npm run build`).
+* Tests (see README): seeded generators of realistic files and trees; a brute-force oracle that
+  compares bytes directly; randomized trees around the 50 KiB boundary; store round-trip and
+  query tests; web security tests; CLI end-to-end tests; Playwright tests that run the same
+  UI checks against `filia serve` and the exported HTML; an opt-in scale test.
+* CI: fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows; a UI job runs
+  svelte-check, rebuilds the bundle, checks the committed copy is current, and runs Playwright.
+  Planned: cargo-deny.
 
 ---
 
 ## 13. Implementation milestones
 
 1. **M1 – Core (done):** walk, prefix and full comparison with truncation proof, folder analysis and suggestions, JSON report, CLI with progress, test suite.
-2. **M2 – Store:** SQLite report, incremental cache, `--exclude` / `.filiaignore`, `--verify`.
-3. **M3 – Web UI (read-only):** `filia serve`, overview, groups, folder comparison, static HTML export.
+2. **M2 – Store (done):** SQLite result file, read-only paged queries, JSON export.
+   Still planned: incremental cache, `--exclude` / `.filiaignore`, `--verify`.
+3. **M3 – Web UI (done):** `filia serve`, overview, duplicates, folder comparison, issues, offline HTML export.
 4. **M4 – Extras:** recursive folder trees, more hashers, similar-image stage.
 
 Out of scope for now: deleting, moving or linking files.

@@ -25,3 +25,25 @@ jobs:
         run: cargo test --release -p filia-core --test generated_library randomized
         env:
           FILIA_FUZZ_SEEDS: "300"
+
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build
+      - name: Embedded UI bundle is up to date
+        run: git diff --exit-code -- dist/index.html
+      - run: cargo build -p filia-cli
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test

@@ -18,19 +18,37 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## Status
 
-Milestone 1 is implemented: the core pipeline, folder analysis, and a CLI with
-progress bars that writes a JSON report. The SQLite report and the read-only web UI
-come next.
+Milestones 1–3 are implemented: the scan pipeline, folder analysis, the SQLite
+result file, a read-only web UI and an offline HTML export.
 
 ## Usage
 
 ```sh
-cargo build --release
-./target/release/filia scan ~/Pictures /mnt/backup -o report.json --pretty
+cargo build --release            # one binary, the web UI is built in; no Node needed
+filia scan ~/Pictures /mnt/backup -o photos.filia
+filia serve photos.filia         # opens the result in your browser (local only)
+filia export photos.filia --html photos.html   # one offline page, opens without a server
+filia export photos.filia --json photos.json --pretty
 ```
 
-Options: `--prefix-size 50KiB`, `--follow-symlinks`, `--min-size 1KiB`,
-`--threads N`, `--force`, `-o -` (write to stdout), `-q`.
+Scan options: `--prefix-size 50KiB`, `--follow-symlinks`, `--min-size 1KiB`,
+`--threads N`, `--force`, `-q`. `-o x.json` or `-o -` writes JSON instead of a `.filia` file.
+
+`filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
+`--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
+
+## Changing the UI
+
+The UI lives in `ui/` (Svelte 5, TypeScript, Vite, Tailwind). Its build output
+`ui/dist/index.html` is committed and embedded into the binary.
+
+```sh
+cd ui && npm ci --ignore-scripts
+npm run dev       # http://127.0.0.1:5173; run `filia serve REPORT --port 7777 --no-open`
+                  # and open its login URL once first
+npm run check     # type check
+npm run build     # rebuild dist/index.html, then rebuild the Rust binary
+```
 
 ## Tests
 
@@ -38,6 +56,7 @@ Options: `--prefix-size 50KiB`, `--follow-symlinks`, `--min-size 1KiB`,
 cargo test                                   # whole suite, about 2 s
 FILIA_FUZZ_SEEDS=500 cargo test --release randomized   # longer randomized run
 FILIA_SCALE_FILES=100000 cargo test --release --test scale -- --ignored --nocapture  # throughput
+cargo build -p filia-cli && (cd ui && npx playwright test)   # UI tests in a real browser
 ```
 
 The tests generate realistic file trees in temporary directories
@@ -66,4 +85,7 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/folder_analysis.rs` | Superset, identical, overlap, truncated-copy and edited-copy folders; keep suggestions and their reasons |
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
-| `filia-cli/tests/cli.rs` | Runs the real binary: JSON report, options, stdout output, overwrite protection, error handling |
+| `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
+| `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, export page |
+| `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, options, overwrite protection, error handling |
+| `ui/e2e/ui.spec.ts` | Generates a library, scans it, and runs the same checks in Chromium against `filia serve` and the exported HTML: lists match the SQL results, filters, partial-match variants, the folder suggestion, dark mode, no console errors or CSP violations |

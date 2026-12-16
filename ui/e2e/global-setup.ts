@@ -1,0 +1,57 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { GROUP_QUERIES, PAIR_QUERIES, STATE_FILE, type State } from "./state";
+
+const repo = resolve(import.meta.dirname, "..", "..");
+
+function filiaBin(): string {
+  if (process.env.FILIA_BIN) return process.env.FILIA_BIN;
+  const exe = process.platform === "win32" ? "filia.exe" : "filia";
+  // the most recently built profile, so a stale release build never shadows a fresh debug one
+  const found = ["release", "debug"].map((m) => join(repo, "target", m, exe)).filter((p) => existsSync(p));
+  found.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  if (found[0]) return found[0];
+  throw new Error("build the CLI first: cargo build -p filia-cli (or set FILIA_BIN)");
+}
+
+export default async function setup() {
+  const bin = filiaBin();
+  const dir = mkdtempSync(join(tmpdir(), "filia-e2e-"));
+  const lib = join(dir, "library");
+  const root = execFileSync("cargo", ["run", "-q", "-p", "filia-testkit", "--example", "make_library", "--", lib, "3", "2"], { cwd: repo, encoding: "utf8" }).trim();
+  const db = join(dir, "r.filia");
+  const exportFile = join(dir, "report.html");
+  execFileSync(bin, ["scan", root, "-o", db, "-q"]);
+  execFileSync(bin, ["export", db, "--html", exportFile]);
+
+  const child = spawn(bin, ["serve", db, "--no-open"], { stdio: ["ignore", "ignore", "pipe"], detached: false });
+  const loginUrl = await new Promise<string>((ok, fail) => {
+    let buf = "";
+    child.stderr!.on("data", (d: Buffer) => {
+      buf += d.toString();
+      const m = /Open: (\S+)/.exec(buf);
+      if (m?.[1]) ok(m[1]);
+    });
+    child.on("exit", (c) => fail(new Error(`filia serve exited (${c}): ${buf}`)));
+  });
+  const origin = new URL(loginUrl).origin;
+
+  // reference results straight from the server API (SQL)
+  const login = await fetch(loginUrl, { redirect: "manual" });
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+  const api = async (path: string) => {
+    const r = await fetch(`${origin}/api/${path}`, { headers: { cookie } });
+    if (!r.ok) throw new Error(`${path}: ${r.status}`);
+    return r.json();
+  };
+  const groupLists: Record<string, string[]> = {};
+  for (const q of GROUP_QUERIES) groupLists[q] = (await api(`groups?${q}&limit=20`)).items.map((g: { first_path: string }) => g.first_path);
+  const pairLists: Record<string, string[]> = {};
+  for (const q of PAIR_QUERIES) pairLists[q] = (await api(`pairs?${q}&limit=20`)).items.map((p: { a: { path: string }; b: { path: string } }) => `${p.a.path}|${p.b.path}`);
+
+  const state: State = { dir, root, loginUrl, origin, exportFile, pid: child.pid!, groupLists, pairLists };
+  writeFileSync(STATE_FILE, JSON.stringify(state));
+  child.unref();
+}

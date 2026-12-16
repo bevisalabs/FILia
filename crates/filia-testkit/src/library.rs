@@ -36,9 +36,13 @@ fn expect(keep: &str, other: &str, relation: &'static str, why: &'static str) ->
 
 /// Generates the library. `scale` (≥1) multiplies the number of files.
 pub fn generate_library(seed: u64, scale: usize) -> Library {
+    generate_library_in(Tree::new(), seed, scale)
+}
+
+/// Like [`generate_library`], in a given tree (e.g. [`Tree::persistent`]).
+pub fn generate_library_in(t: Tree, seed: u64, scale: usize) -> Library {
     let scale = scale.max(1);
     let mut rng = Rng::new(seed);
-    let t = Tree::new();
     let mut folders = Vec::new();
 
     // --- Photos: an exact folder copy and a partial backup ---------------------

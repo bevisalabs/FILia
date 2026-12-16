@@ -2,7 +2,7 @@
 
 use crate::hash::Digest;
 use crate::util::{ser_path, ser_paths};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub type FileId = usize;
@@ -59,6 +59,21 @@ pub enum MatchKind {
     Hardlink,
 }
 
+impl MatchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::Hardlink => "hardlink",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Full, Self::Partial, Self::Hardlink]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DupGroup {
     pub id: GroupId,
@@ -106,6 +121,27 @@ pub enum FolderRelation {
     Overlap,
 }
 
+impl FolderRelation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Identical => "identical",
+            Self::AContainsB => "a_contains_b",
+            Self::BContainsA => "b_contains_a",
+            Self::Overlap => "overlap",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            Self::Identical,
+            Self::AContainsB,
+            Self::BContainsA,
+            Self::Overlap,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Side {
     A,
@@ -143,7 +179,7 @@ pub struct ScanIssue {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stats {
     pub files: u64,
     pub folders: u64,

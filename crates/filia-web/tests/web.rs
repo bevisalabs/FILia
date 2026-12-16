@@ -1,0 +1,291 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use filia_core::ScanOptions;
+use filia_store::{Store, write_report};
+use filia_testkit::{Tree, generate_library};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const HOST: &str = "127.0.0.1:4321";
+
+struct Fixture {
+    _lib: filia_testkit::Library,
+    _dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let lib = generate_library(21, 1);
+    let r = filia_core::scan(&[lib.tree.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    Fixture {
+        _lib: lib,
+        _dir: dir,
+        path,
+    }
+}
+
+fn app(f: &Fixture) -> Router {
+    filia_web::server::router(
+        Store::open(&f.path).unwrap(),
+        TOKEN.into(),
+        vec![HOST.into()],
+    )
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    host: Option<&str>,
+    cookie: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(h) = host {
+        b = b.header(header::HOST, h);
+    }
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    let res = app
+        .clone()
+        .oneshot(b.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    (
+        parts.status,
+        parts.headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+fn session() -> String {
+    format!("other=1; filia_session={TOKEN}")
+}
+
+#[tokio::test]
+async fn index_is_served_with_strict_headers() {
+    let f = fixture();
+    let (s, h, body) = send(&app(&f), "GET", "/", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body.contains("<div id=\"app\">"));
+    let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(csp.contains("default-src 'none'"), "{csp}");
+    assert!(csp.contains("script-src 'sha256-"), "{csp}");
+    let script_src = csp
+        .split(';')
+        .find(|d| d.trim().starts_with("script-src"))
+        .unwrap();
+    assert!(
+        !script_src.contains("unsafe"),
+        "no unsafe-inline/eval for scripts: {script_src}"
+    );
+    assert!(csp.contains("frame-ancestors 'none'"));
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    // nothing is loaded from elsewhere
+    assert!(!body.contains("src=\"http") && !body.contains("href=\"http"));
+}
+
+#[tokio::test]
+async fn api_requires_the_session_cookie() {
+    let f = fixture();
+    let app = app(&f);
+    assert_eq!(
+        send(&app, "GET", "/api/overview", Some(HOST), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong = format!("filia_session={}", "f".repeat(64));
+    assert_eq!(
+        send(&app, "GET", "/api/overview", Some(HOST), Some(&wrong))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (s, h, body) = send(&app, "GET", "/api/overview", Some(HOST), Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json")
+    );
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(v["stats"]["files"].as_u64().unwrap() > 10);
+}
+
+#[tokio::test]
+async fn auth_sets_a_strict_http_only_cookie() {
+    let f = fixture();
+    let app = app(&f);
+    let (s, _, _) = send(&app, "GET", "/auth?token=nope", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, h, _) = send(
+        &app,
+        "GET",
+        &format!("/auth?token={TOKEN}"),
+        Some(HOST),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert_eq!(h[header::LOCATION], "/");
+    let c = h[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        c.contains("HttpOnly") && c.contains("SameSite=Strict") && c.starts_with("filia_session="),
+        "{c}"
+    );
+}
+
+#[tokio::test]
+async fn foreign_host_headers_are_rejected() {
+    let f = fixture();
+    let app = app(&f);
+    for host in [Some("evil.example:4321"), Some("127.0.0.1:9999"), None] {
+        let (s, _, _) = send(&app, "GET", "/api/overview", host, Some(&session())).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{host:?}");
+        assert_eq!(
+            send(&app, "GET", "/", host, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_reads_are_possible() {
+    let f = fixture();
+    let app = app(&f);
+    for m in ["POST", "PUT", "DELETE", "PATCH"] {
+        let (s, _, _) = send(&app, m, "/api/groups", Some(HOST), Some(&session())).await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{m}");
+    }
+}
+
+#[tokio::test]
+async fn query_endpoints_and_errors() {
+    let f = fixture();
+    let app = app(&f);
+    let c = session();
+    let get = |uri: &'static str| {
+        let (app, c) = (app.clone(), c.clone());
+        async move { send(&app, "GET", uri, Some(HOST), Some(&c)).await }
+    };
+    let (s, _, b) = get("/api/groups?kind=partial&sort=size&limit=5").await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert!(
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["kind"] == "partial")
+    );
+    let first = v["items"][0]["id"].as_u64().unwrap();
+
+    let (s, _, b) = send(
+        &app,
+        "GET",
+        &format!("/api/groups/{first}"),
+        Some(HOST),
+        Some(&c),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(b.contains("\"variants\""));
+
+    assert_eq!(
+        get("/api/groups?sort=evil").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        get("/api/groups?limit=abc").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(get("/api/groups/abc").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get("/api/groups/999999").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/api/pairs?relation=contains").await.0, StatusCode::OK);
+    assert_eq!(get("/api/pairs/0").await.0, StatusCode::OK);
+    assert_eq!(get("/api/pairs/999999").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/api/issues").await.0, StatusCode::OK);
+    assert_eq!(get("/api/nothing").await.0, StatusCode::NOT_FOUND);
+}
+
+#[cfg(unix)]
+#[test]
+fn export_is_self_contained_and_escapes_file_names() {
+    let t = Tree::new();
+    // names that would break out of a <script> element if not escaped
+    let evil = "x<!--<script>alert(1)<script>.txt";
+    t.write(format!("a/{evil}"), b"same content");
+    t.write(format!("b/{evil}"), b"same content");
+    let r = filia_core::scan(&[t.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    let html = filia_web::export_html(&Store::open(&path).unwrap().snapshot().unwrap());
+
+    assert!(
+        !html.contains("<script>alert"),
+        "file name must not appear as markup"
+    );
+    let start = html
+        .find("<script id=\"filia-data\" type=\"application/json\">")
+        .unwrap();
+    let body_start = start + html[start..].find('>').unwrap() + 1;
+    let body = &html[body_start..body_start + html[body_start..].find("</script>").unwrap()];
+    assert!(!body.contains('<'), "no raw '<' inside the data script");
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert!(
+        v["groups"][0]["members"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with(evil)
+    );
+
+    let csp_start = html.find("Content-Security-Policy").unwrap();
+    let csp = &html[csp_start..csp_start + html[csp_start..].find("/>").unwrap()];
+    assert!(
+        csp.contains("connect-src 'none'"),
+        "export never touches the network: {csp}"
+    );
+    assert!(!html.contains("src=\"http"));
+}
+
+#[tokio::test]
+async fn real_server_binds_to_loopback_and_shuts_down() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let f = fixture();
+    let server = filia_web::Server::bind(&f.path, &filia_web::ServeOptions::default())
+        .await
+        .unwrap();
+    let addr = server.addr();
+    assert!(addr.ip().is_loopback());
+    let url = server.login_url();
+    assert!(url.starts_with(&format!("http://{addr}/auth?token=")));
+    assert_eq!(url.rsplit('=').next().unwrap().len(), 64);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(server.run(async {
+        rx.await.ok();
+    }));
+
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!("GET /api/overview HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+
+    tx.send(()).unwrap();
+    handle.await.unwrap().unwrap();
+}

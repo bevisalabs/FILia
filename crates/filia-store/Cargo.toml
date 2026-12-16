@@ -1,0 +1,21 @@
+[package]
+name = "filia-store"
+description = "SQLite result file of FILia: writing, paged queries, round trip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+filia-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+filia-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

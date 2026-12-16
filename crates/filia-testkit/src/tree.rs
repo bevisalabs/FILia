@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub struct Tree {
-    _dir: tempfile::TempDir,
+    /// `None` for a persistent tree (see [`Tree::persistent`]).
+    _dir: Option<tempfile::TempDir>,
     root: PathBuf,
 }
 
@@ -23,7 +24,24 @@ impl Tree {
         // the scanner canonicalizes roots (e.g. /var → /private/var on macOS,
         // 8.3 short names on Windows) the same way
         let root = dunce::canonicalize(dir.path()).expect("canonicalize");
-        Self { _dir: dir, root }
+        Self {
+            _dir: Some(dir),
+            root,
+        }
+    }
+
+    /// A tree in an existing, empty directory that is kept after the tree is dropped.
+    pub fn persistent(dir: &Path) -> Self {
+        fs::create_dir_all(dir).expect("mkdir");
+        assert!(
+            fs::read_dir(dir).expect("read_dir").next().is_none(),
+            "{} is not empty",
+            dir.display()
+        );
+        Self {
+            _dir: None,
+            root: dunce::canonicalize(dir).expect("canonicalize"),
+        }
     }
 
     pub fn root(&self) -> &Path {
