@@ -26,6 +26,7 @@ Status: **M1–M3 implemented** (core pipeline, folder analysis, SQLite result f
 | Rust | Everything except the UI is Rust. The UI is compiled to static files and embedded in the binary |
 | Offline, ready to use | One static binary with all UI assets embedded. No CDN, no web fonts, no network calls |
 | Easy to extend | A Cargo workspace with small crates, trait-based extension points, and a versioned result schema |
+| Rescan after changes on disk | `filia scan --update previous.filia` reuses every result that is still valid. It reads only new and changed files, and finds moved, renamed and removed files (section 6.1, planned) |
 | Secure | Read-only by design, localhost only, a session token, strict CSP, `forbid(unsafe_code)` |
 
 ---
@@ -154,7 +155,7 @@ Every file is prefix-hashed, so any folder that holds a duplicate has all of its
   * Data without duplicates costs about 15 GB of reads, not 1 TB.
 * The CLI shows live progress per phase: files, bytes, throughput and ETA.
 * Memory: about 300 B per file (path, metadata, digests, kept hash state), so about 100 MB for 300k files.
-* Planned: an **incremental cache** (keyed by dev, inode, size and mtime) so a rescan reads only files that changed.
+* Planned: **rescan after changes** (section 6.1) reads only new and changed files and recognizes moved ones.
 
 ---
 
@@ -219,6 +220,85 @@ empty_files(...) ; errors(path BLOB, display, message)
 
 `filia scan -o x.json` (or `-o -`) still writes the JSON model; `filia export` turns a
 `.filia` file into JSON or a single offline HTML page.
+
+---
+
+### 6.1 Rescan after changes on disk  (planned, M4)
+
+**Requirement:** after files were added, edited, moved, renamed or deleted, a new scan
+must be possible in the most efficient way. Files whose results are still valid are not
+read again, and the new report says what changed since the previous scan.
+
+```
+filia scan <PATH>... --update previous.filia -o current.filia   # previous.filia is left untouched
+filia scan <PATH>... --update previous.filia --rehash           # ignore reuse, read everything again
+```
+
+**Step 1 – walk (metadata only).** Always needed, because this is how changes are
+seen. No file content is read. For 300k files this takes seconds on an SSD and a few
+minutes on an HDD.
+
+**Step 2 – match every file against the previous scan.** Cheapest rule first:
+
+| Case | How it is recognized | Content read | Results reused |
+|---|---|---|---|
+| **Unchanged** | same path, size and mtime (plus inode and ctime on Unix, file index on Windows) | none | prefix + full digest |
+| **Moved / renamed, same volume** | new path, but the same (device, inode) / file index, size and mtime as a file that disappeared | none | prefix + full digest |
+| **Moved to another volume** (copy + delete keeps mtime, e.g. `mv` across disks) | new path, same size and mtime as a file that disappeared, **and the same 50 KiB prefix MD5** | ≤ 50 KiB | prefix + full digest |
+| **Modified** | same path, size or mtime differs | as a new file | none |
+| **New** | no match | as in a normal scan (≤ 50 KiB, full only if the prefix matches another file) | none |
+| **Removed** | in the previous scan, no match now | none | – |
+
+**The 50 KiB prefix as move indicator.** The prefix MD5 identifies a moved file well,
+and it costs only one small read. It is not proof on its own: many files share their
+first 50 KiB (PDFs with the same embedded font, a log that kept growing, a document
+edited near the end). That is exactly the "diverged" case FILia reports. A prefix match
+is therefore combined with **size and mtime**, and only then the old full digest is
+reused. If several vanished files fit one new file and their full digests differ, nothing
+is reused and the file is read like a new one.
+
+**Step 3 – full comparison only where needed.** Prefix groups are rebuilt from the
+digests, both reused and new. Only files without a valid full digest are read in full,
+and only if their prefix group has more than one member. A group that is unchanged costs
+nothing. If a new, shorter file joins a group, the truncation check needs the longer
+files' digests **at the shorter file's length**. Those files are read only up to that
+length, not completely.
+
+**Step 4 – groups and folder analysis** are recomputed in memory from all digests. This
+is cheap, takes no I/O, and gives exactly the result a fresh scan would give.
+
+**Change report.** The new report keeps the counts and lists of unchanged, new,
+modified, moved (old path → new path) and removed files, plus a reference to the
+previous report. The UI gets a "Changes since previous scan" view. In it, duplicates that
+were resolved or newly appeared are visible, as are folders whose suggestion changed.
+
+**Correctness guards**
+* **Same settings:** reuse requires the same hasher and prefix size as the previous scan.
+  Otherwise FILia falls back to a full scan and says so. Files outside the new roots are dropped; new roots are scanned normally.
+* **Racy timestamps:** a file whose mtime falls within the timestamp resolution of the
+  previous scan's start time may have changed unnoticed during that scan. Such files are read
+  again. This is the same rule git uses. FAT has a 2 s resolution and is handled the same way.
+* **Edited with the mtime restored:** some tools write a file and then reset its mtime. On
+  Unix, the ctime check catches this for unchanged paths, because ctime can't be set by user
+  programs. For moves, and on Windows, such a change is not detected. `--rehash` covers it,
+  and `--verify` re-checks full matches byte by byte.
+* **Files that change during the rescan** are reported as errors, as in a normal scan.
+
+**Cost example:** 300k files / 1 TB, of which 3,000 are new or modified and 1,000 moved
+between disks. The rescan costs the walk, about 200 MB of prefix reads, and full reads
+only in the prefix groups that the new and modified files join. A fresh scan reads at
+least about 15 GB.
+
+**Storage:** schema version 2 adds `dev`, `inode` (Windows: volume serial + file index),
+`ctime` and the scan start time to `files` and `meta`, plus a `changes` table. Version 1
+reports stay readable. They can serve as `--update` input with path + size + mtime matching
+and the prefix rule; same-volume moves are then also found through the prefix rule.
+
+**Tests:** generate a library and scan it. Then apply realistic changes: rename, move
+within a volume, move with copy + delete, edit inside and after the first 50 KiB, a same-size
+edit, truncate, delete, add copies. Rescan with `--update`. The result must equal a fresh
+scan of the changed tree (checked against the byte-wise oracle). The change list must match
+the changes applied. The I/O counters must show that unchanged files were not read.
 
 ---
 
@@ -308,7 +388,8 @@ filia scan <PATH>... [-o report.filia|report.json|-] [--force] [--prefix-size 50
 filia serve  report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
 filia export report.filia [--html out.html] [--json out.json [--pretty]] [--force]
 
-planned: scan --exclude GLOB --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
+planned: scan --update previous.filia [--rehash] (section 6.1)
+         scan --exclude GLOB --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
 ```
 
 ---
@@ -367,9 +448,10 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 
 1. **M1 – Core (done):** walk, prefix and full comparison with truncation proof, folder analysis and suggestions, JSON report, CLI with progress, test suite.
 2. **M2 – Store (done):** SQLite result file, read-only paged queries, JSON export.
-   Still planned: incremental cache, `--exclude` / `.filiaignore`, `--verify`.
+   Still planned: `--exclude` / `.filiaignore`, `--verify`.
 3. **M3 – Web UI (done):** `filia serve`, overview, duplicates, folder comparison, issues, offline HTML export.
-4. **M4 – Extras:** recursive folder trees, more hashers, similar-image stage.
+4. **M4 – Rescan:** `scan --update` with reuse of unchanged and moved files, a change report and a "changes since previous scan" view (section 6.1).
+5. **M5 – Extras:** recursive folder trees, more hashers, similar-image stage.
 
 Out of scope for now: deleting, moving or linking files.
 
@@ -381,3 +463,6 @@ Out of scope for now: deleting, moving or linking files.
 2. **No file actions.** FILia is identification only.
 3. **Platforms:** Linux is required. macOS and Windows are supported (CI on all three).
 4. **Scale:** about 300k files and 1 TB, reading at full speed with no throttling.
+5. **Rescan after changes** must be possible in the most efficient way (section 6.1). Unchanged
+   files are reused without reading. Moved files are recognized by inode, or by size + mtime +
+   the 50 KiB prefix MD5. Removed files are reported.

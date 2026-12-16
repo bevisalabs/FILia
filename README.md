@@ -20,6 +20,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 Milestones 1–3 are implemented: the scan pipeline, folder analysis, the SQLite
 result file, a read-only web UI and an offline HTML export.
+Next (M4): rescanning after changes on disk. `filia scan --update previous.filia` will read
+only new and changed files, and it will recognize moved, renamed and removed files. See
+[section 6.1 of the architecture](docs/ARCHITECTURE.md#61-rescan-after-changes-on-disk--planned-m4).
 
 ## Usage
 
