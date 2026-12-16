@@ -17,7 +17,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use filia_store::Store;
-use filia_store::view::{GroupQuery, PairQuery};
+use filia_store::view::{ChangeQuery, GroupQuery, PairQuery};
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -142,6 +142,7 @@ pub fn router(store: Store, token: String, hosts: Vec<String>) -> Router {
         .route("/pairs", get(pairs))
         .route("/pairs/{id}", get(pair))
         .route("/issues", get(issues))
+        .route("/changes", get(changes))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -291,4 +292,8 @@ async fn pair(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<u64>) -> Res
 
 async fn issues(State(st): State<Arc<AppState>>) -> Response {
     query(st, |s| s.issues(10_000).map(Some)).await
+}
+
+async fn changes(State(st): State<Arc<AppState>>, Query(q): Query<ChangeQuery>) -> Response {
+    query(st, move |s| s.changes(&q).map(Some)).await
 }

@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GROUP_QUERIES, PAIR_QUERIES, STATE_FILE, type State } from "./state";
@@ -23,7 +23,16 @@ export default async function setup() {
   const root = execFileSync("cargo", ["run", "-q", "-p", "filia-testkit", "--example", "make_library", "--", lib, "3", "2"], { cwd: repo, encoding: "utf8" }).trim();
   const db = join(dir, "r.filia");
   const exportFile = join(dir, "report.html");
-  execFileSync(bin, ["scan", root, "-o", db, "-q"]);
+  // a first scan, then changes on disk, then a rescan: the UI shows the rescan
+  const first = join(dir, "first.filia");
+  execFileSync(bin, ["scan", root, "-o", first, "-q"]);
+  const p = (rel: string) => join(root, ...rel.split("/"));
+  renameSync(p("Documents/Letters/letter-000.txt"), p("Documents/Letters/letter-renamed.txt"));
+  rmSync(p("Documents/Letters/letter-001.txt"));
+  writeFileSync(p("Desktop/new-note.txt"), "a note written after the first scan");
+  appendFileSync(p("Projects/app/logs/error.log"), "\nERROR after the first scan\n");
+  writeFileSync(p("Desktop/scratch.tmp"), "excluded");
+  execFileSync(bin, ["scan", root, "--update", first, "--exclude", "*.tmp", "-o", db, "-q"]);
   execFileSync(bin, ["export", db, "--html", exportFile]);
 
   const child = spawn(bin, ["serve", db, "--no-open"], { stdio: ["ignore", "ignore", "pipe"], detached: false });

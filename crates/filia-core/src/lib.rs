@@ -14,6 +14,7 @@
 //! This crate knows nothing about terminals, databases or HTTP.
 
 pub mod error;
+pub mod exclude;
 pub mod folder;
 pub mod hash;
 pub mod model;
@@ -27,4 +28,4 @@ pub use folder::{DefaultScorer, FolderScorer, Suggestion};
 pub use hash::{ContentHasher, Digest, Md5Hasher};
 pub use model::*;
 pub use progress::{Event, NoProgress, Phase, Progress};
-pub use scan::{DEFAULT_PREFIX_SIZE, ScanOptions, scan, scan_with};
+pub use scan::{DEFAULT_PREFIX_SIZE, ScanOptions, rescan, rescan_with, scan, scan_with};

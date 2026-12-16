@@ -96,3 +96,38 @@ test("server: the API refuses requests without the session", async ({ page, stat
   await page.goto(`${state.origin}/`);
   await expect(page.getByRole("alert")).toContainText("session required");
 });
+
+test("rescan: overview summarizes the changes and the exclude pattern", async ({ page, open }) => {
+  await open("/");
+  const sum = page.getByTestId("changes-summary");
+  await expect(sum).toContainText("Changes since the previous scan");
+  for (const [n, label] of [["1", "New"], ["1", "Modified"], ["1", "Moved"], ["1", "Removed"]]) {
+    await expect(sum.getByRole("link", { name: `${n} ${label}` })).toBeVisible();
+  }
+  await expect(page.getByTestId("excluded")).toContainText("Excluded 1 file or folder by *.tmp");
+  await sum.getByRole("link", { name: "1 Moved" }).click();
+  await expect(page).toHaveURL(/#\/changes\?kind=moved/);
+});
+
+test("rescan: the changes page lists and filters every change", async ({ page, open }) => {
+  await open("/changes");
+  await expect(page.getByRole("link", { name: "Changes", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("change-total")).toHaveText("4 changes");
+  const rows = page.getByTestId("change");
+  await expect(rows).toHaveCount(4);
+  const moved = page.locator("[data-testid=change][data-kind=moved]");
+  await expect(moved).toContainText("letter-renamed.txt");
+  await expect(moved).toContainText("from");
+  await expect(moved).toContainText("letter-000.txt");
+  await expect(page.locator("[data-kind=removed]")).toContainText("letter-001.txt");
+  await expect(page.locator("[data-kind=new]")).toContainText("new-note.txt");
+  await expect(page.locator("[data-kind=modified]")).toContainText("error.log");
+
+  await page.getByRole("radio", { name: "Removed" }).click();
+  await expect(page).toHaveURL(/kind=removed/);
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("radio", { name: "All" }).click();
+  await page.getByRole("searchbox").fill("letter-000");
+  await expect(page.getByTestId("change-total")).toHaveText("1 changes");
+  await expect(rows.first()).toHaveAttribute("data-kind", "moved");
+});

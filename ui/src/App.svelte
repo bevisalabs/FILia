@@ -6,6 +6,7 @@
   import type { Overview as OverviewData } from "./lib/types";
   import GroupDetail from "./components/GroupDetail.svelte";
   import Groups from "./components/Groups.svelte";
+  import Changes from "./components/Changes.svelte";
   import Issues from "./components/Issues.svelte";
   import Loading from "./components/Loading.svelte";
   import Overview from "./components/Overview.svelte";
@@ -21,12 +22,14 @@
   setApp(ctx);
   source.overview().then((o) => { ctx.overview = o; overview = o; }, (e) => (error = e));
 
-  const nav = [
+  const nav = $derived([
     { path: "/", label: "Overview" },
     { path: "/groups", label: "Duplicates" },
     { path: "/folders", label: "Folders" },
+    // only for a rescan (scan --update)
+    ...(overview?.changes ? [{ path: "/changes", label: "Changes" }] : []),
     { path: "/issues", label: "Issues" },
-  ];
+  ]);
   const section = $derived("/" + (route.path.split("/")[1] ?? ""));
   const detailId = $derived(Number(route.path.split("/")[2]));
 
@@ -75,6 +78,8 @@
       <PairDetail id={detailId} />
     {:else if section === "/folders"}
       <Pairs />
+    {:else if section === "/changes"}
+      <Changes />
     {:else if section === "/issues"}
       <Issues />
     {:else}

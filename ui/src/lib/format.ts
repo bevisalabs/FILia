@@ -16,6 +16,11 @@ export function date(unix: number | null): string {
   return new Date(unix * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+/** Nanoseconds since the Unix epoch, as a local date and time. */
+export function dateNs(ns: number | null): string {
+  return ns === null ? "–" : date(Math.floor(ns / 1e9));
+}
+
 export const pct = (x: number) => `${Math.round(x * 100)} %`;
 
 /** Splits a path into directory and file name (either separator). */

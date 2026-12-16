@@ -1,10 +1,10 @@
 use crate::error::{Error, Result};
 use crate::paths::from_bytes;
-use crate::schema::SCHEMA_VERSION;
+use crate::schema::{MIN_READ_VERSION, SCHEMA_VERSION};
 use crate::view::*;
 use filia_core::{
-    Digest, DupGroup, FileEntry, Folder, FolderPair, FolderRelation, MatchKind, ScanIssue,
-    ScanReport, Side, Stats, Variant,
+    Change, Changes, Digest, DupGroup, FileEntry, Folder, FolderPair, FolderRelation, MatchKind,
+    Move, MoveKind, Removed, ScanIssue, ScanReport, Side, Stats, Variant,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,7 @@ const MAX_PAIR_FILES: u64 = 10_000;
 /// A result file opened read-only.
 pub struct Store {
     conn: Connection,
+    version: u32,
 }
 
 const FILE_COLS: &str = "f.id, f.display, f.folder_id, f.size, f.mtime, f.full_md5, f.full_dup,
@@ -140,13 +141,131 @@ impl Store {
             )
             .optional()
             .unwrap_or(None);
-        if found.as_deref() != Some(&SCHEMA_VERSION.to_string()) {
+        let version = found
+            .as_deref()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v| (MIN_READ_VERSION..=SCHEMA_VERSION).contains(v));
+        let Some(version) = version else {
             return Err(Error::Schema {
                 found,
                 expected: SCHEMA_VERSION,
             });
+        };
+        Ok(Self { conn, version })
+    }
+
+    /// Layout version of the opened file.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    fn meta_opt(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    fn json_meta<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        self.meta_opt(key)?
+            .map(|v| serde_json::from_str(&v).map_err(|e| Error::Corrupt(format!("{key}: {e}"))))
+            .transpose()
+    }
+
+    fn display_list(&self, table: &str) -> Result<Vec<String>> {
+        if self.version < 2 && table != "roots" {
+            return Ok(Vec::new());
         }
-        Ok(Self { conn })
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT display FROM {table} ORDER BY id"))?;
+        let v = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    fn path_list(&self, table: &str) -> Result<Vec<std::path::PathBuf>> {
+        if self.version < 2 && table != "roots" {
+            return Ok(Vec::new());
+        }
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT path FROM {table} ORDER BY id"))?;
+        let v = st
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+            .map(|b| b.map(|b| from_bytes(&b)))
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Change counts of a rescan.
+    pub fn change_summary(&self) -> Result<Option<ChangeSummary>> {
+        self.json_meta("changes")
+    }
+
+    /// New, modified, moved and removed files of a rescan, sorted by path.
+    pub fn changes(&self, q: &ChangeQuery) -> Result<Page<ChangeRow>> {
+        let kind = q.kind.as_deref().filter(|k| !k.is_empty());
+        if let Some(k) = kind
+            && !["new", "modified", "moved", "removed"].contains(&k)
+        {
+            return Err(Error::InvalidQuery(format!("unknown change kind {k:?}")));
+        }
+        if self.version < 2 {
+            return Ok(Page {
+                total: 0,
+                offset: q.offset,
+                items: vec![],
+            });
+        }
+        let like = like_pattern(&q.q);
+        let from = "(SELECT f.change AS kind, f.display AS path, m.from_display AS from_path,
+                    m.how AS how, f.size AS size, f.id AS file_id
+                FROM files f LEFT JOIN moves m ON m.file_id = f.id
+                WHERE f.change IN ('new', 'modified', 'moved')
+             UNION ALL
+             SELECT 'removed', display, NULL, NULL, size, NULL FROM removed)
+             WHERE (?1 IS NULL OR kind = ?1)
+               AND (?2 IS NULL OR path LIKE ?2 ESCAPE '\\' OR from_path LIKE ?2 ESCAPE '\\')";
+        let total: u64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM {from}"),
+            params![kind, like],
+            |r| u(r, 0),
+        )?;
+        let limit = q.limit.min(MAX_LIMIT);
+        let mut st = self.conn.prepare(&format!(
+            "SELECT kind, path, from_path, how, size, file_id FROM {from}
+             ORDER BY path, kind LIMIT ?3 OFFSET ?4"
+        ))?;
+        let items = st
+            .query_map(
+                params![kind, like, limit as i64, q.offset as i64],
+                change_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Page {
+            total,
+            offset: q.offset,
+            items,
+        })
+    }
+
+    fn all_changes(&self) -> Result<Vec<ChangeRow>> {
+        let mut out = Vec::new();
+        let mut q = ChangeQuery {
+            limit: MAX_LIMIT,
+            ..Default::default()
+        };
+        loop {
+            let page = self.changes(&q)?;
+            let n = page.items.len() as u64;
+            out.extend(page.items);
+            q.offset += n;
+            if n == 0 || q.offset >= page.total {
+                return Ok(out);
+            }
+        }
     }
 
     fn meta(&self, key: &str) -> Result<String> {
@@ -194,7 +313,10 @@ impl Store {
             prefix_size: self.meta_u64("prefix_size")?,
             created_unix: self.meta_u64("created_unix")?,
             roots: self.roots_display()?,
+            exclude: self.json_meta("exclude")?.unwrap_or_default(),
+            ignore_files: self.display_list("ignore_files")?,
             stats: self.stats()?,
+            changes: self.change_summary()?,
             top_groups,
             top_pairs,
         })
@@ -468,6 +590,7 @@ impl Store {
             pairs,
             folder_files,
             issues: self.issues(10_000)?,
+            changes: self.all_changes()?,
         })
     }
 
@@ -499,14 +622,45 @@ impl Store {
             });
         }
 
+        let mut checkpoints: BTreeMap<usize, Vec<(u64, Digest)>> = BTreeMap::new();
+        if self.version >= 2 {
+            let mut st = self.conn.prepare(
+                "SELECT file_id, offset, digest FROM checkpoints ORDER BY file_id, offset",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                let d = digest(r.get(2)?)?.ok_or_else(|| corrupt("checkpoint"))?;
+                checkpoints
+                    .entry(u(r, 0)? as usize)
+                    .or_default()
+                    .push((u(r, 1)?, d));
+            }
+        }
+        let ext = if self.version >= 2 {
+            "mtime_ns, ctime_ns, dev, ino, change"
+        } else {
+            "NULL, NULL, NULL, NULL, NULL"
+        };
         let mut files = Vec::new();
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT id, path, size, mtime, folder_id, prefix_md5, full_md5, full_dup, partial_dup,
-                    truncated_of, hardlink_of FROM files ORDER BY id",
-        )?;
+                    truncated_of, hardlink_of, {ext} FROM files ORDER BY id"
+        ))?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
+            let id = u(r, 0)? as usize;
+            let dev: Option<i64> = r.get(13)?;
+            let ino: Option<i64> = r.get(14)?;
+            let change = r
+                .get::<_, Option<String>>(15)?
+                .map(|c| Change::parse(&c).ok_or_else(|| corrupt("change")))
+                .transpose()?;
             files.push(FileEntry {
+                mtime_ns: r.get(11)?,
+                ctime_ns: r.get(12)?,
+                inode: dev.zip(ino).map(|(d, i)| (d as u64, i as u64)),
+                checkpoints: checkpoints.remove(&id).unwrap_or_default(),
+                change,
                 id: u(r, 0)? as usize,
                 path: from_bytes(&r.get::<_, Vec<u8>>(1)?),
                 size: u(r, 2)?,
@@ -520,6 +674,7 @@ impl Store {
                 hardlink_of: ou(r, 10)?.map(|x| x as usize),
             });
         }
+        let changes = self.load_changes()?;
 
         let mut groups = Vec::new();
         let mut st = self.conn.prepare(
@@ -621,7 +776,13 @@ impl Store {
             tool_version: self.meta("tool_version")?,
             hasher: self.meta("hasher")?,
             prefix_size: self.meta_u64("prefix_size")?,
+            started_ns: self
+                .meta_opt("started_ns")?
+                .map(|v| v.parse().map_err(|_| corrupt("started_ns")))
+                .transpose()?,
             roots,
+            exclude: self.json_meta("exclude")?.unwrap_or_default(),
+            ignore_files: self.path_list("ignore_files")?,
             files,
             folders,
             groups,
@@ -629,8 +790,60 @@ impl Store {
             empty_files,
             errors,
             stats: self.stats()?,
+            changes,
         })
     }
+
+    fn load_changes(&self) -> Result<Option<Changes>> {
+        let Some(sum) = self.change_summary()? else {
+            return Ok(None);
+        };
+        let corrupt = |what: &str| Error::Corrupt(what.to_string());
+        let mut st = self
+            .conn
+            .prepare("SELECT file_id, from_path, how FROM moves ORDER BY file_id")?;
+        let mut rows = st.query([])?;
+        let mut moved = Vec::new();
+        while let Some(r) = rows.next()? {
+            moved.push(Move {
+                file: u(r, 0)? as usize,
+                from: from_bytes(&r.get::<_, Vec<u8>>(1)?),
+                how: MoveKind::parse(&r.get::<_, String>(2)?).ok_or_else(|| corrupt("move"))?,
+            });
+        }
+        let mut st = self
+            .conn
+            .prepare("SELECT path, size FROM removed ORDER BY id")?;
+        let removed = st
+            .query_map([], |r| {
+                Ok(Removed {
+                    path: from_bytes(&r.get::<_, Vec<u8>>(0)?),
+                    size: u(r, 1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(Changes {
+            fallback: sum.fallback,
+            previous_started_ns: sum.previous_started_ns,
+            unchanged: sum.unchanged,
+            modified: sum.modified,
+            new: sum.new,
+            moved,
+            removed,
+            dropped: sum.dropped,
+        }))
+    }
+}
+
+fn change_row(r: &Row<'_>) -> rusqlite::Result<ChangeRow> {
+    Ok(ChangeRow {
+        kind: r.get(0)?,
+        path: r.get(1)?,
+        from: r.get(2)?,
+        how: r.get(3)?,
+        size: u(r, 4)?,
+        file_id: ou(r, 5)?,
+    })
 }
 
 #[cfg(test)]

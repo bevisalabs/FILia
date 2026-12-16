@@ -42,7 +42,7 @@ fn scan_writes_a_complete_report() {
     assert!(stderr.contains("Report written to"), "{stderr}");
 
     let r = read_report(&out);
-    assert_eq!(r["schema_version"], 1);
+    assert_eq!(r["schema_version"], 2);
     assert_eq!(r["hasher"], "md5");
     assert_eq!(r["prefix_size"], 51200);
     for key in [
@@ -159,7 +159,7 @@ fn existing_report_is_not_overwritten_without_force() {
 
     let o = scan_to(t.root(), &out, &["--force", "-q"]);
     assert!(o.status.success());
-    assert_eq!(read_report(&out)["schema_version"], 1);
+    assert_eq!(read_report(&out)["schema_version"], 2);
 }
 
 #[test]
@@ -201,9 +201,14 @@ fn filia_result_file_exports_to_identical_json_and_to_html() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // two separate scans: only their start times differ
+    let without_start = |mut v: serde_json::Value| {
+        v["started_ns"] = serde_json::Value::Null;
+        v
+    };
     assert_eq!(
-        read_report(&json_export),
-        read_report(&json_direct),
+        without_start(read_report(&json_export)),
+        without_start(read_report(&json_direct)),
         "JSON via SQLite equals direct JSON"
     );
     let page = std::fs::read_to_string(&html).unwrap();
@@ -295,4 +300,140 @@ fn serve_prints_a_login_url_and_answers_requests() {
 
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn update_rescans_with_the_previous_folders_and_excludes() {
+    let lib = generate_library(31, 1);
+    let t = &lib.tree;
+    t.age_all(std::time::Duration::from_secs(3600));
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.filia");
+    let o = scan_to(t.root(), &first, &["-q", "--exclude", "*.log"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+
+    t.rename("Downloads/setup (1).exe", "Downloads/setup-renamed.exe");
+    t.remove("Desktop/todo.txt");
+    t.write("Desktop/new.txt", b"new");
+
+    // no paths: same roots and exclude patterns as the previous scan
+    let second = dir.path().join("second.json");
+    let o = filia()
+        .args(["scan", "--update"])
+        .arg(&first)
+        .arg("-o")
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("Changes since the previous scan:")
+            && err.contains("1 new, 1 moved, 1 removed"),
+        "{err}"
+    );
+    assert!(err.contains("reused without reading them"), "{err}");
+    let r = read_report(&second);
+    assert_eq!(r["exclude"], serde_json::json!(["*.log"]));
+    assert!(
+        r["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["path"].as_str().unwrap().ends_with(".log"))
+    );
+    let c = &r["changes"];
+    assert_eq!(
+        c["moved"][0]["how"],
+        if cfg!(unix) { "same_volume" } else { "content" }
+    );
+    assert!(
+        c["removed"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("todo.txt")
+    );
+    assert_eq!(c["fallback"], Value::Null);
+
+    // --rehash reads everything, the result is the same
+    let third = dir.path().join("third.json");
+    let o = filia()
+        .args(["scan", "--rehash", "-q", "--update"])
+        .arg(&first)
+        .arg("-o")
+        .arg(&third)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let r3 = read_report(&third);
+    assert_eq!(r3["groups"], r["groups"]);
+    assert_eq!(r3["stats"]["reused_files"], 0);
+}
+
+#[test]
+fn update_refuses_json_baselines_and_rehash_needs_update() {
+    let t = Tree::new();
+    t.write("a.txt", b"x");
+    let dir = tempfile::tempdir().unwrap();
+    let json = dir.path().join("r.json");
+    assert!(scan_to(t.root(), &json, &["-q"]).status.success());
+    let o = filia()
+        .args(["scan", "--update"])
+        .arg(&json)
+        .arg("-o")
+        .arg(dir.path().join("x.filia"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("JSON report"), "{}", stderr(&o));
+
+    let o = filia()
+        .arg("scan")
+        .arg(t.root())
+        .arg("--rehash")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--update"), "{}", stderr(&o));
+}
+
+#[test]
+fn exclude_from_file_and_invalid_patterns() {
+    let t = Tree::new();
+    t.write("keep/a.bin", b"same");
+    t.write("cache/a.bin", b"same");
+    t.write("x.tmp", b"same");
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("exclude.txt");
+    std::fs::write(&list, "# caches\ncache\n*.tmp\n").unwrap();
+    let out = dir.path().join("r.json");
+    let o = filia()
+        .arg("scan")
+        .arg(t.root())
+        .arg("--exclude-from")
+        .arg(&list)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Excluded 2 files/folders"),
+        "{}",
+        stderr(&o)
+    );
+    let r = read_report(&out);
+    assert_eq!(r["files"].as_array().unwrap().len(), 1);
+
+    let o = scan_to(
+        t.root(),
+        &dir.path().join("bad.json"),
+        &["--exclude", "a[b"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("a[b"), "{}", stderr(&o));
 }

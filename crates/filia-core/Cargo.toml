@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 dunce.workspace = true
+globset.workspace = true
 jwalk.workspace = true
 md-5.workspace = true
 rayon.workspace = true

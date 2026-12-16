@@ -302,3 +302,124 @@ fn opened_store_is_read_only() {
         "reading never modifies the file"
     );
 }
+
+/// A rescan report with changes, checkpoints and exclude patterns survives the
+/// result file, and a rescan from the stored file reuses its results.
+#[test]
+fn rescan_report_round_trips_and_serves_as_baseline() {
+    use filia_store::view::ChangeQuery;
+    use std::time::Duration;
+
+    let lib = generate_library(21, 1);
+    let t = &lib.tree;
+    t.write(".filiaignore", b"Projects\n");
+    t.age_all(Duration::from_secs(3600));
+    let o = ScanOptions {
+        exclude: vec!["*.log".into()],
+        ..Default::default()
+    };
+    let first = filia_core::scan(&[t.root().to_path_buf()], &o).unwrap();
+    let (_d1, _p1, store1) = stored(&first);
+    let base = store1.load_report().unwrap();
+
+    t.rename("Downloads/setup (1).exe", "Downloads/renamed.exe");
+    t.move_by_copy("Documents/Contracts/terms.pdf", "Archive/terms.pdf");
+    t.remove("Desktop/todo.txt");
+    t.write("Desktop/new.txt", b"new");
+    t.write("Documents/Finance/notes.txt", b"edited");
+    let re = filia_core::rescan(&[t.root().to_path_buf()], &o, &base).unwrap();
+    assert!(re.stats.reused_files > 0);
+    assert!(re.files.iter().any(|f| !f.checkpoints.is_empty()));
+
+    let (_d2, _p2, store) = stored(&re);
+    assert_eq!(store.version(), filia_store::SCHEMA_VERSION);
+    let back = store.load_report().unwrap();
+    assert_eq!(
+        serde_json::to_value(&re).unwrap(),
+        serde_json::to_value(&back).unwrap()
+    );
+
+    let ov = store.overview().unwrap();
+    assert_eq!(ov.exclude, vec!["*.log"]);
+    assert_eq!(ov.ignore_files.len(), 1);
+    let c = ov.changes.unwrap();
+    assert_eq!((c.moved, c.removed, c.new, c.modified), (2, 1, 1, 1));
+    assert_eq!(c.fallback, None);
+
+    let all = store
+        .changes(&ChangeQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(all.total, 5);
+    let kinds: Vec<&str> = all.items.iter().map(|r| r.kind.as_str()).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "moved").count(), 2);
+    let moved = store
+        .changes(&ChangeQuery {
+            kind: Some("moved".into()),
+            q: Some("terms".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(moved.total, 1);
+    let m = &moved.items[0];
+    assert!(m.path.ends_with("terms.pdf") && m.from.as_deref().unwrap().contains("Contracts"));
+    assert_eq!(m.how.as_deref(), Some("content"));
+    assert!(
+        store
+            .changes(&ChangeQuery {
+                kind: Some("bogus".into()),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert_eq!(store.snapshot().unwrap().changes.len(), 5);
+
+    // the stored rescan is itself a valid baseline: nothing changed since
+    let again = filia_core::rescan(&[t.root().to_path_buf()], &o, &back).unwrap();
+    let ch = again.changes.unwrap();
+    assert_eq!(
+        (ch.new, ch.modified, ch.moved.len(), ch.removed.len()),
+        (0, 0, 0, 0)
+    );
+}
+
+/// Result files of schema 1 (before rescans existed) can still be browsed and
+/// classify changes, but their results are not reused.
+#[test]
+fn schema_1_files_are_still_readable() {
+    let lib = generate_library(22, 1);
+    let r = scan(&lib.tree);
+    let (_d, path, store) = stored(&r);
+    drop(store);
+    {
+        // downgrade the file to the old layout
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "UPDATE meta SET value = '1' WHERE key = 'schema_version';
+             DELETE FROM meta WHERE key IN ('started_ns', 'exclude', 'changes');
+             DROP TABLE checkpoints; DROP TABLE moves; DROP TABLE removed; DROP TABLE ignore_files;
+             ALTER TABLE files DROP COLUMN mtime_ns; ALTER TABLE files DROP COLUMN ctime_ns;
+             ALTER TABLE files DROP COLUMN dev; ALTER TABLE files DROP COLUMN ino;
+             DROP INDEX files_change; ALTER TABLE files DROP COLUMN change;",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.version(), 1);
+    assert!(store.overview().unwrap().changes.is_none());
+    assert_eq!(store.snapshot().unwrap().groups.len(), r.groups.len());
+    let old = store.load_report().unwrap();
+    assert_eq!(old.started_ns, None);
+    let re = filia_core::rescan(
+        &[lib.tree.root().to_path_buf()],
+        &ScanOptions::default(),
+        &old,
+    )
+    .unwrap();
+    let c = re.changes.unwrap();
+    assert!(c.fallback.unwrap().contains("older"));
+    assert_eq!(re.stats.reused_files, 0);
+}

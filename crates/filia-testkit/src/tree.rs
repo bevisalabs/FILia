@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 pub struct Tree {
     /// `None` for a persistent tree (see [`Tree::persistent`]).
@@ -145,6 +146,63 @@ impl Tree {
         to
     }
 
+    pub fn remove(&self, rel: impl AsRef<Path>) {
+        fs::remove_file(self.path(rel)).expect("remove");
+    }
+
+    pub fn remove_dir(&self, rel: impl AsRef<Path>) {
+        fs::remove_dir_all(self.path(rel)).expect("remove_dir");
+    }
+
+    /// Rename / move within the volume: same inode, same timestamps.
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> PathBuf {
+        let to = self.path(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(self.path(from), &to).expect("rename");
+        to
+    }
+
+    /// Move the way `mv` does it across volumes: copy (new inode), keep the
+    /// modification time, delete the original.
+    pub fn move_by_copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> PathBuf {
+        let from = self.path(from);
+        let mtime = fs::metadata(&from).unwrap().modified().unwrap();
+        let to = self.path(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(&from, &to).expect("copy");
+        set_mtime(&to, mtime);
+        fs::remove_file(&from).unwrap();
+        to
+    }
+
+    pub fn mtime(&self, rel: impl AsRef<Path>) -> SystemTime {
+        fs::metadata(self.path(rel)).unwrap().modified().unwrap()
+    }
+
+    pub fn set_mtime(&self, rel: impl AsRef<Path>, t: SystemTime) {
+        set_mtime(&self.path(rel), t);
+    }
+
+    /// Moves the modification time of every file `by` into the past, so a
+    /// following scan does not treat them as possibly changed during the scan.
+    pub fn age_all(&self, by: Duration) {
+        for p in walk(&self.root) {
+            let t = fs::metadata(&p).unwrap().modified().unwrap();
+            set_mtime(&p, t - by);
+        }
+    }
+
+    /// Overwrites `rel` in place, keeping its size, then gives it its old mtime
+    /// back, like a tool that restores timestamps after editing.
+    pub fn edit_keeping_mtime(&self, rel: impl AsRef<Path>, offset: usize) {
+        let p = self.path(rel);
+        let mtime = fs::metadata(&p).unwrap().modified().unwrap();
+        let mut data = fs::read(&p).unwrap();
+        data[offset] ^= 0x5A;
+        fs::write(&p, &data).unwrap();
+        set_mtime(&p, mtime);
+    }
+
     #[cfg(unix)]
     pub fn symlink(&self, target: impl AsRef<Path>, link: impl AsRef<Path>) -> PathBuf {
         let link = self.path(link);
@@ -152,6 +210,14 @@ impl Tree {
         std::os::unix::fs::symlink(self.path(target), &link).expect("symlink");
         link
     }
+}
+
+fn set_mtime(p: &Path, t: SystemTime) {
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(p)
+        .expect("open for mtime");
+    f.set_modified(t).expect("set mtime");
 }
 
 /// All regular files below `dir` (no symlinks followed), sorted.

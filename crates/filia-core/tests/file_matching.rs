@@ -433,9 +433,13 @@ fn results_are_deterministic_across_runs_and_thread_counts() {
         threads: Some(8),
         ..Default::default()
     };
-    let a = serde_json::to_string(&scan_opts(&lib.tree, &one)).unwrap();
-    let b = serde_json::to_string(&scan_opts(&lib.tree, &many)).unwrap();
-    let c = serde_json::to_string(&scan_opts(&lib.tree, &many)).unwrap();
+    // everything but the start time must be identical
+    let run = |o: &ScanOptions| {
+        let mut r = scan_opts(&lib.tree, o);
+        r.started_ns = None;
+        serde_json::to_string(&r).unwrap()
+    };
+    let (a, b, c) = (run(&one), run(&many), run(&many));
     assert_eq!(a, b);
     assert_eq!(b, c);
 }

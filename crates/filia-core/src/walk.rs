@@ -1,26 +1,37 @@
-//! Stage 0: walk the scan roots and collect metadata. Reads no file content.
+//! Stage 0: walk the scan roots and collect metadata. Reads no file content
+//! (apart from the small `.filiaignore` file at the top of each root).
 
 use crate::error::{Error, Result};
+use crate::exclude::{self, Excluder, IGNORE_FILE};
 use crate::model::ScanIssue;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WalkOptions {
     pub follow_symlinks: bool,
     /// Files smaller than this are ignored entirely.
     pub min_size: u64,
     /// `None`: rayon default pool.
     pub threads: Option<usize>,
+    /// Exclude patterns for every root (see [`crate::exclude`]).
+    pub exclude: Vec<String>,
+    /// Also read `<root>/.filiaignore`.
+    pub ignore_files: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct RawFile {
     pub path: PathBuf,
     pub size: u64,
-    pub mtime: Option<i64>,
-    /// `(device, inode)` on Unix, used to detect hardlinks.
+    /// Modification time, nanoseconds since the Unix epoch.
+    pub mtime_ns: Option<i64>,
+    /// Status change time (Unix only), nanoseconds since the Unix epoch.
+    pub ctime_ns: Option<i64>,
+    /// `(device, inode)` on Unix, used to detect hardlinks and moves.
     pub inode: Option<(u64, u64)>,
 }
 
@@ -29,6 +40,51 @@ pub struct WalkOutput {
     /// Sorted by path, no duplicates.
     pub files: Vec<RawFile>,
     pub errors: Vec<ScanIssue>,
+    /// `.filiaignore` files that were applied.
+    pub ignore_files: Vec<PathBuf>,
+    /// Files and folders skipped by exclude patterns (a folder counts once).
+    pub excluded: u64,
+}
+
+/// Exclude rules of each root, as used by the walk; also answers whether a path
+/// of an earlier scan is excluded now.
+#[derive(Debug, Clone)]
+pub struct RootRules {
+    pub roots: Vec<(PathBuf, Arc<Excluder>)>,
+    pub ignore_files: Vec<PathBuf>,
+}
+
+impl RootRules {
+    pub fn new(roots: &[PathBuf], opts: &WalkOptions) -> Result<Self> {
+        let mut out = Vec::with_capacity(roots.len());
+        let mut ignore_files = Vec::new();
+        for root in roots {
+            let mut patterns = opts.exclude.clone();
+            if opts.ignore_files
+                && let Some(p) = exclude::read_ignore_file(root)?
+            {
+                ignore_files.push(root.join(IGNORE_FILE));
+                patterns.extend(p);
+            }
+            out.push((root.clone(), Arc::new(Excluder::new(&patterns)?)));
+        }
+        Ok(Self {
+            roots: out,
+            ignore_files,
+        })
+    }
+
+    /// Whether `path` lies inside one of the roots and is not excluded there.
+    pub fn covers(&self, path: &Path) -> bool {
+        self.roots.iter().any(|(root, ex)| {
+            path.strip_prefix(root)
+                .is_ok_and(|rel| !rel.as_os_str().is_empty() && !excluded(ex, rel))
+        })
+    }
+}
+
+fn excluded(ex: &Excluder, rel: &Path) -> bool {
+    rel == Path::new(IGNORE_FILE) || ex.excludes(rel)
 }
 
 /// Canonicalizes the roots, drops roots nested inside other roots and sorts them.
@@ -59,20 +115,44 @@ pub fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
 }
 
 /// Walks already normalized roots; `on_file` is called for every file found.
-pub fn walk(roots: &[PathBuf], opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOutput {
-    let mut out = WalkOutput::default();
-    for root in roots {
+pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOutput {
+    let mut out = WalkOutput {
+        ignore_files: rules.ignore_files.clone(),
+        ..WalkOutput::default()
+    };
+    let excluded_count = Arc::new(AtomicU64::new(0));
+    for (root, ex) in &rules.roots {
         let parallelism = match opts.threads {
             Some(n) => jwalk::Parallelism::RayonNewPool(n.max(1)),
             None => jwalk::Parallelism::RayonDefaultPool {
                 busy_timeout: std::time::Duration::from_secs(1),
             },
         };
-        let walker = jwalk::WalkDir::new(root)
+        let mut walker = jwalk::WalkDir::new(root)
             .sort(true)
             .skip_hidden(false)
             .follow_links(opts.follow_symlinks)
             .parallelism(parallelism);
+        {
+            // excluded entries are dropped before jwalk descends into them
+            let (root, ex, count) = (root.clone(), Arc::clone(ex), Arc::clone(&excluded_count));
+            walker = walker.process_read_dir(move |_depth, dir, _state, children| {
+                let Ok(base) = dir.strip_prefix(&root) else {
+                    return;
+                };
+                children.retain(|c| match c {
+                    Ok(e) => {
+                        let rel = base.join(&e.file_name);
+                        let skip = rel == Path::new(IGNORE_FILE) || ex.matches_entry(&rel);
+                        if skip {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }
+                        !skip
+                    }
+                    Err(_) => true,
+                });
+            });
+        }
         for entry in walker {
             let entry = match entry {
                 Ok(e) => e,
@@ -107,21 +187,24 @@ pub fn walk(roots: &[PathBuf], opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOu
             }
         }
     }
+    out.excluded = excluded_count.load(Ordering::Relaxed);
     out.files.sort_by(|a, b| a.path.cmp(&b.path));
     out.files.dedup_by(|a, b| a.path == b.path);
     out
 }
 
+/// Nanoseconds since the Unix epoch (`None` before 1970 or beyond 2262).
+pub fn unix_nanos(t: SystemTime) -> Option<i64> {
+    let d = t.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(d.as_nanos()).ok()
+}
+
 fn raw_file(path: PathBuf, md: &Metadata) -> RawFile {
-    let mtime = md
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64);
     RawFile {
         path,
         size: md.len(),
-        mtime,
+        mtime_ns: md.modified().ok().and_then(unix_nanos),
+        ctime_ns: ctime_of(md),
         inode: inode_of(md),
     }
 }
@@ -134,5 +217,18 @@ fn inode_of(md: &Metadata) -> Option<(u64, u64)> {
 
 #[cfg(not(unix))]
 fn inode_of(_md: &Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(unix)]
+fn ctime_of(md: &Metadata) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    md.ctime()
+        .checked_mul(1_000_000_000)?
+        .checked_add(md.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn ctime_of(_md: &Metadata) -> Option<i64> {
     None
 }

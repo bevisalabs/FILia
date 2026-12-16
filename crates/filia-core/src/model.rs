@@ -10,7 +10,7 @@ pub type FolderId = usize;
 pub type GroupId = usize;
 
 /// Version of the report layout; bump on incompatible changes.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FileEntry {
@@ -20,6 +20,16 @@ pub struct FileEntry {
     pub size: u64,
     /// Modification time, seconds since the Unix epoch.
     pub mtime: Option<i64>,
+    /// Modification time in nanoseconds; used to recognize unchanged files on a rescan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtime_ns: Option<i64>,
+    /// Status change time in nanoseconds (Unix only); changes on every write,
+    /// even if a program restores the mtime afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ctime_ns: Option<i64>,
+    /// `(device, inode)` (Unix only); recognizes moves within a volume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inode: Option<(u64, u64)>,
     pub folder: FolderId,
     /// MD5 (or configured hasher) of the first `prefix_size` bytes.
     pub prefix_digest: Option<Digest>,
@@ -35,6 +45,105 @@ pub struct FileEntry {
     pub truncated_of: Option<FileId>,
     /// Set when this path is a hardlink of an earlier file (same inode).
     pub hardlink_of: Option<FileId>,
+    /// Digests of the first `k` bytes for the sizes `k` of shorter files that
+    /// share this file's prefix. They prove truncated copies and are kept so a
+    /// rescan does not have to read the file again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checkpoints: Vec<(u64, Digest)>,
+    /// How the file changed since the previous scan (`None` without `--update`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
+}
+
+/// Classification of a file relative to the previous scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// Same path, size and timestamps: results reused, nothing read.
+    Unchanged,
+    /// New path that matches a file that disappeared (see [`Move`]).
+    Moved,
+    /// Same path, but size or timestamps differ: read again.
+    Modified,
+    /// No counterpart in the previous scan.
+    New,
+}
+
+impl Change {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged",
+            Self::Moved => "moved",
+            Self::Modified => "modified",
+            Self::New => "new",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Unchanged, Self::Moved, Self::Modified, Self::New]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
+/// How a moved file was recognized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveKind {
+    /// Same device and inode (a rename or move within one volume); nothing read.
+    SameVolume,
+    /// Same size, mtime and prefix digest as a file that disappeared (e.g. a
+    /// move to another volume); only the prefix was read.
+    Content,
+}
+
+impl MoveKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SameVolume => "same_volume",
+            Self::Content => "content",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::SameVolume, Self::Content]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Move {
+    pub file: FileId,
+    #[serde(serialize_with = "ser_path")]
+    pub from: PathBuf,
+    pub how: MoveKind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Removed {
+    #[serde(serialize_with = "ser_path")]
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+/// What changed since the previous scan (`scan --update`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Changes {
+    /// Why results of the previous scan could not be reused (different hash
+    /// algorithm, prefix size or result format). Changes are still classified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+    /// Start of the previous scan, nanoseconds since the Unix epoch.
+    pub previous_started_ns: Option<i64>,
+    pub unchanged: u64,
+    pub modified: u64,
+    pub new: u64,
+    /// Files of the previous scan found under a new path. Sorted by `file`.
+    pub moved: Vec<Move>,
+    /// Files of the previous scan that are gone. Sorted by path.
+    pub removed: Vec<Removed>,
+    /// Files of the previous scan that are outside the current roots or
+    /// excluded now; they are neither removed nor compared.
+    pub dropped: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,6 +306,12 @@ pub struct Stats {
     pub truncated_files: u64,
     pub folder_pairs: u64,
     pub errors: u64,
+    /// Files and folders skipped by exclude patterns (a folder counts once).
+    #[serde(default)]
+    pub excluded: u64,
+    /// Files whose digests were taken from the previous scan instead of being read.
+    #[serde(default)]
+    pub reused_files: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -205,8 +320,15 @@ pub struct ScanReport {
     pub tool_version: String,
     pub hasher: String,
     pub prefix_size: u64,
+    /// When the scan started, nanoseconds since the Unix epoch.
+    pub started_ns: Option<i64>,
     #[serde(serialize_with = "ser_paths")]
     pub roots: Vec<PathBuf>,
+    /// Exclude patterns given on the command line.
+    pub exclude: Vec<String>,
+    /// `.filiaignore` files that were applied.
+    #[serde(serialize_with = "ser_paths")]
+    pub ignore_files: Vec<PathBuf>,
     pub files: Vec<FileEntry>,
     pub folders: Vec<Folder>,
     pub groups: Vec<DupGroup>,
@@ -214,6 +336,9 @@ pub struct ScanReport {
     pub empty_files: Vec<FileId>,
     pub errors: Vec<ScanIssue>,
     pub stats: Stats,
+    /// Set by `scan --update`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
 }
 
 impl ScanReport {

@@ -32,18 +32,37 @@ enum Command {
 
 #[derive(clap::Args)]
 struct ScanArgs {
-    /// Folders (or files) to scan.
-    #[arg(required = true)]
+    /// Folders to scan. With --update and no paths, the folders of the previous scan.
+    #[arg(required_unless_present = "update")]
     paths: Vec<PathBuf>,
+    /// Rescan after changes on disk: reuse the results of this earlier .filia file for
+    /// unchanged and moved files, read only new and changed ones, and report what changed.
+    #[arg(long, value_name = "PREVIOUS.filia")]
+    update: Option<PathBuf>,
+    /// With --update: still classify changes, but read every file again.
+    #[arg(long, requires = "update")]
+    rehash: bool,
+    /// Skip files and folders matching PATTERN (repeatable). Without `/` it matches a
+    /// name at any depth (`node_modules`, `*.tmp`); with `/` a path relative to the
+    /// scan root (`Photos/cache`, `backup/**/*.bak`).
+    #[arg(short = 'x', long, value_name = "PATTERN")]
+    exclude: Vec<String>,
+    /// Read exclude patterns from FILE, one per line, `#` for comments (repeatable).
+    #[arg(long, value_name = "FILE")]
+    exclude_from: Vec<PathBuf>,
+    /// Do not apply the `.filiaignore` file at the top of each scan root.
+    #[arg(long)]
+    no_ignore_file: bool,
     /// Result file: `.filia` (SQLite, for `serve`/`export`), `.json`, or `-` for JSON on stdout.
     #[arg(short, long, default_value = "filia-report.filia")]
     output: PathBuf,
     /// Overwrite an existing result file.
     #[arg(long)]
     force: bool,
-    /// Bytes hashed in the prefix stage (suffixes: K, KiB, M, MiB).
-    #[arg(long, default_value = "50KiB", value_parser = size_bytes)]
-    prefix_size: u64,
+    /// Bytes hashed in the prefix stage (suffixes: K, KiB, M, MiB). Default 50KiB,
+    /// or that of the previous scan with --update.
+    #[arg(long, value_parser = size_bytes)]
+    prefix_size: Option<u64>,
     /// Follow symbolic links (off by default).
     #[arg(long)]
     follow_symlinks: bool,
@@ -164,21 +183,50 @@ fn scan(a: ScanArgs) -> Result<()> {
     if !to_stdout {
         refuse_overwrite(&a.output, a.force)?;
     }
+    let previous = match &a.update {
+        Some(p) => Some(
+            open_store(p)?
+                .load_report()
+                .with_context(|| format!("cannot read {}", p.display()))?,
+        ),
+        None => None,
+    };
+    let mut exclude = a.exclude.clone();
+    for f in &a.exclude_from {
+        let text =
+            std::fs::read_to_string(f).with_context(|| format!("cannot read {}", f.display()))?;
+        exclude.extend(text.lines().map(str::to_string));
+    }
+    // a rescan without paths repeats the previous scan: same folders, same excludes
+    let paths = match (&previous, a.paths.is_empty()) {
+        (Some(prev), true) => {
+            if exclude.is_empty() {
+                exclude = prev.exclude.clone();
+            }
+            prev.roots.clone()
+        }
+        _ => a.paths.clone(),
+    };
     let opts = ScanOptions {
-        prefix_size: a.prefix_size,
+        prefix_size: a
+            .prefix_size
+            .or(previous.as_ref().map(|p| p.prefix_size))
+            .unwrap_or(filia_core::DEFAULT_PREFIX_SIZE),
         follow_symlinks: a.follow_symlinks,
         min_size: a.min_size,
         threads: a.threads,
+        exclude,
+        ignore_files: !a.no_ignore_file,
+        rehash: a.rehash,
     };
     let bars = progress::Bars::new(a.quiet);
-    let report = filia_core::scan_with(
-        &a.paths,
-        &opts,
-        &filia_core::Md5Hasher,
-        &filia_core::DefaultScorer::default(),
-        &bars,
-    )
+    let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
+    let report = match &previous {
+        Some(prev) => filia_core::rescan_with(&paths, &opts, prev, &hasher, &scorer, &bars),
+        None => filia_core::scan_with(&paths, &opts, &hasher, &scorer, &bars),
+    }
     .context("scan failed")?;
+    drop(previous);
     bars.finish();
 
     if to_stdout {
@@ -306,6 +354,35 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
         s.folders,
         human(s.bytes_total)
     );
+    if s.excluded > 0 || !r.ignore_files.is_empty() {
+        eprintln!(
+            "Excluded {} files/folders by {} pattern(s){}",
+            s.excluded,
+            r.exclude.len(),
+            if r.ignore_files.is_empty() {
+                String::new()
+            } else {
+                format!(" and {} .filiaignore file(s)", r.ignore_files.len())
+            }
+        );
+    }
+    if let Some(c) = &r.changes {
+        eprintln!(
+            "Changes since the previous scan: {} unchanged, {} modified, {} new, {} moved, {} removed",
+            c.unchanged,
+            c.modified,
+            c.new,
+            c.moved.len(),
+            c.removed.len()
+        );
+        match &c.fallback {
+            Some(why) => eprintln!("  Nothing reused: {why}; every file was read again."),
+            None => eprintln!(
+                "  Results of {} files reused without reading them",
+                s.reused_files
+            ),
+        }
+    }
     eprintln!("Read {} for hashing", human(s.bytes_hashed));
     eprintln!(
         "Full duplicates: {} groups, {} reclaimable | partial matches: {} groups | hardlinks: {}",

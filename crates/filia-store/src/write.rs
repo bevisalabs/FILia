@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::paths::{display, to_bytes};
 use crate::schema::{DDL, SCHEMA_VERSION};
+use crate::view::ChangeSummary;
 use filia_core::{MatchKind, ScanReport, Side};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
@@ -47,7 +48,21 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             "stats",
             serde_json::to_string(&r.stats).expect("stats serialize"),
         ),
+        (
+            "exclude",
+            serde_json::to_string(&r.exclude).expect("exclude serialize"),
+        ),
     ];
+    let mut meta = meta.to_vec();
+    if let Some(s) = r.started_ns {
+        meta.push(("started_ns", s.to_string()));
+    }
+    if let Some(c) = &r.changes {
+        meta.push((
+            "changes",
+            serde_json::to_string(&ChangeSummary::of(c)).expect("changes serialize"),
+        ));
+    }
     {
         let mut st = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)")?;
         for (k, v) in meta {
@@ -56,6 +71,11 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
         let mut st = tx.prepare("INSERT INTO roots (id, path, display) VALUES (?1, ?2, ?3)")?;
         for (i, root) in r.roots.iter().enumerate() {
             st.execute(params![i as i64, to_bytes(root), display(root)])?;
+        }
+        let mut st =
+            tx.prepare("INSERT INTO ignore_files (id, path, display) VALUES (?1, ?2, ?3)")?;
+        for (i, p) in r.ignore_files.iter().enumerate() {
+            st.execute(params![i as i64, to_bytes(p), display(p)])?;
         }
     }
 
@@ -93,10 +113,17 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
     {
         let mut st = tx.prepare(
             "INSERT INTO files (id, folder_id, path, display, size, mtime, prefix_md5, full_md5,
-                full_dup, partial_dup, truncated_of, hardlink_of, full_group, partial_group, variant)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                full_dup, partial_dup, truncated_of, hardlink_of, full_group, partial_group, variant,
+                mtime_ns, ctime_ns, dev, ino, change)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19, ?20)",
         )?;
+        let mut cp_st =
+            tx.prepare("INSERT INTO checkpoints (file_id, offset, digest) VALUES (?1, ?2, ?3)")?;
         for f in &r.files {
+            for (o, d) in &f.checkpoints {
+                cp_st.execute(params![f.id as i64, *o as i64, d.to_hex()])?;
+            }
             let p = partial.get(&f.id);
             st.execute(params![
                 f.id as i64,
@@ -114,6 +141,11 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
                 full_group.get(&f.id).map(|&g| g as i64),
                 p.map(|&(g, _)| g as i64),
                 p.map(|&(_, v)| v as i64),
+                f.mtime_ns,
+                f.ctime_ns,
+                f.inode.map(|(d, _)| d as i64),
+                f.inode.map(|(_, i)| i as i64),
+                f.change.map(|c| c.as_str()),
             ])?;
         }
     }
@@ -202,6 +234,24 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             tx.prepare("INSERT INTO errors (path, display, message) VALUES (?1, ?2, ?3)")?;
         for e in &r.errors {
             st.execute(params![to_bytes(&e.path), display(&e.path), e.message])?;
+        }
+        if let Some(c) = &r.changes {
+            let mut st = tx.prepare(
+                "INSERT INTO moves (file_id, from_path, from_display, how) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for m in &c.moved {
+                st.execute(params![
+                    m.file as i64,
+                    to_bytes(&m.from),
+                    display(&m.from),
+                    m.how.as_str()
+                ])?;
+            }
+            let mut st =
+                tx.prepare("INSERT INTO removed (path, display, size) VALUES (?1, ?2, ?3)")?;
+            for x in &c.removed {
+                st.execute(params![to_bytes(&x.path), display(&x.path), x.size as i64])?;
+            }
         }
     }
     Ok(())

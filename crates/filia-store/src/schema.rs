@@ -1,5 +1,8 @@
-/// Version of the SQLite layout; a reader refuses other versions.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Version of the SQLite layout written by this FILia.
+pub const SCHEMA_VERSION: u32 = 2;
+/// Oldest layout this FILia can still read (version 1 lacks the rescan data:
+/// it can be browsed, and serves `--update` only to classify changes).
+pub const MIN_READ_VERSION: u32 = 1;
 
 pub(crate) const DDL: &str = r#"
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -26,12 +29,35 @@ CREATE TABLE files (
     partial_dup   INTEGER NOT NULL,
     truncated_of  INTEGER,
     hardlink_of   INTEGER,
+    -- for rescans (schema 2)
+    mtime_ns      INTEGER,
+    ctime_ns      INTEGER,
+    dev           INTEGER,
+    ino           INTEGER,
+    change        TEXT,
     -- denormalized for fast UI queries
     full_group    INTEGER,
     partial_group INTEGER,
     variant       INTEGER
 );
 CREATE INDEX files_folder ON files(folder_id);
+CREATE INDEX files_change ON files(change) WHERE change IS NOT NULL;
+
+CREATE TABLE checkpoints (
+    file_id INTEGER NOT NULL,
+    offset  INTEGER NOT NULL,
+    digest  TEXT    NOT NULL,
+    PRIMARY KEY (file_id, offset)
+) WITHOUT ROWID;
+
+CREATE TABLE moves (
+    file_id      INTEGER PRIMARY KEY,
+    from_path    BLOB    NOT NULL,
+    from_display TEXT    NOT NULL,
+    how          TEXT    NOT NULL
+);
+CREATE TABLE removed (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE ignore_files (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL);
 
 CREATE TABLE groups (
     id                INTEGER PRIMARY KEY,

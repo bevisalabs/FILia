@@ -214,6 +214,13 @@ async fn query_endpoints_and_errors() {
     assert_eq!(get("/api/pairs/0").await.0, StatusCode::OK);
     assert_eq!(get("/api/pairs/999999").await.0, StatusCode::NOT_FOUND);
     assert_eq!(get("/api/issues").await.0, StatusCode::OK);
+    let (s, _, b) = get("/api/changes?kind=moved&q=x").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(b.contains("\"total\":0"), "not a rescan: no changes");
+    assert_eq!(
+        get("/api/changes?kind=evil").await.0,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(get("/api/nothing").await.0, StatusCode::NOT_FOUND);
 }
 

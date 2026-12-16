@@ -5,7 +5,7 @@ use crate::folder::{self, DefaultScorer, FolderScorer};
 use crate::hash::{ContentHasher, Digest, Md5Hasher};
 use crate::model::*;
 use crate::progress::{Event, NoProgress, Phase, Progress};
-use crate::walk::{self, WalkOptions};
+use crate::walk::{self, RootRules, WalkOptions};
 use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,6 +19,10 @@ pub const DEFAULT_PREFIX_SIZE: u64 = 50 * 1024;
 const MAX_PREFIX_SIZE: u64 = 64 * 1024 * 1024;
 /// Read buffer per worker thread for full hashing.
 const READ_BUF: usize = 2 * 1024 * 1024;
+/// A file whose mtime is this close to (or after) the start of the previous
+/// scan may have changed unnoticed during it; it is read again. Covers the
+/// 2 s timestamp resolution of FAT.
+const RACY_WINDOW_NS: i64 = 2_000_000_000;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -29,6 +33,12 @@ pub struct ScanOptions {
     pub min_size: u64,
     /// Worker threads; `None` = number of CPUs.
     pub threads: Option<usize>,
+    /// Exclude patterns (see [`crate::exclude`]).
+    pub exclude: Vec<String>,
+    /// Apply `.filiaignore` at the top of each scan root.
+    pub ignore_files: bool,
+    /// Rescan only: classify changes but read every file again (`--rehash`).
+    pub rehash: bool,
 }
 
 impl Default for ScanOptions {
@@ -38,6 +48,9 @@ impl Default for ScanOptions {
             follow_symlinks: false,
             min_size: 0,
             threads: None,
+            exclude: Vec::new(),
+            ignore_files: true,
+            rehash: false,
         }
     }
 }
@@ -66,12 +79,68 @@ where
     S: FolderScorer + ?Sized,
     P: Progress + ?Sized,
 {
+    run(roots, opts, None, hasher, scorer, progress)
+}
+
+/// Rescans after changes on disk, reusing the results of `previous` for every
+/// file that is unchanged or was moved. The result equals a fresh scan; its
+/// `changes` field says what changed.
+pub fn rescan(roots: &[PathBuf], opts: &ScanOptions, previous: &ScanReport) -> Result<ScanReport> {
+    rescan_with(
+        roots,
+        opts,
+        previous,
+        &Md5Hasher,
+        &DefaultScorer::default(),
+        &NoProgress,
+    )
+}
+
+/// [`rescan`] with a custom hasher, folder scorer and progress sink.
+pub fn rescan_with<H, S, P>(
+    roots: &[PathBuf],
+    opts: &ScanOptions,
+    previous: &ScanReport,
+    hasher: &H,
+    scorer: &S,
+    progress: &P,
+) -> Result<ScanReport>
+where
+    H: ContentHasher,
+    S: FolderScorer + ?Sized,
+    P: Progress + ?Sized,
+{
+    run(roots, opts, Some(previous), hasher, scorer, progress)
+}
+
+fn run<H, S, P>(
+    roots: &[PathBuf],
+    opts: &ScanOptions,
+    previous: Option<&ScanReport>,
+    hasher: &H,
+    scorer: &S,
+    progress: &P,
+) -> Result<ScanReport>
+where
+    H: ContentHasher,
+    S: FolderScorer + ?Sized,
+    P: Progress + ?Sized,
+{
     if opts.prefix_size == 0 || opts.prefix_size > MAX_PREFIX_SIZE {
         return Err(Error::InvalidOption(format!(
             "prefix size must be between 1 and {MAX_PREFIX_SIZE} bytes"
         )));
     }
+    let started_ns = walk::unix_nanos(std::time::SystemTime::now());
     let roots = walk::normalize_roots(roots)?;
+    let walk_opts = WalkOptions {
+        follow_symlinks: opts.follow_symlinks,
+        min_size: opts.min_size,
+        threads: opts.threads,
+        exclude: opts.exclude.clone(),
+        ignore_files: opts.ignore_files,
+    };
+    let rules = RootRules::new(&roots, &walk_opts)?;
     let mut pool = rayon::ThreadPoolBuilder::new();
     if let Some(n) = opts.threads {
         pool = pool.num_threads(n.max(1));
@@ -83,23 +152,19 @@ where
         total: 0,
         total_bytes: 0,
     });
-    let walked = walk::walk(
-        &roots,
-        &WalkOptions {
-            follow_symlinks: opts.follow_symlinks,
-            min_size: opts.min_size,
-            threads: opts.threads,
-        },
-        &|| {
-            progress.event(Event::Advanced {
-                phase: Phase::Walk,
-                bytes: 0,
-            })
-        },
-    );
+    let walked = walk::walk(&rules, &walk_opts, &|| {
+        progress.event(Event::Advanced {
+            phase: Phase::Walk,
+            bytes: 0,
+        })
+    });
     progress.event(Event::PhaseFinished { phase: Phase::Walk });
 
-    pool.install(|| Engine::new(hasher, progress, opts, walked).run(scorer, roots))
+    pool.install(|| {
+        let mut engine = Engine::new(hasher, progress, opts, walked);
+        engine.started_ns = started_ns;
+        engine.run(scorer, roots, previous, &rules)
+    })
 }
 
 struct Engine<'a, H: ContentHasher, P: ?Sized> {
@@ -110,14 +175,27 @@ struct Engine<'a, H: ContentHasher, P: ?Sized> {
     folders: Vec<Folder>,
     /// Hash state after the prefix, kept for files longer than the prefix.
     states: Vec<Option<H::State>>,
-    /// Digests of the first `k` bytes, for the sizes `k` of other members of
-    /// the file's prefix group (used to prove truncated copies).
-    checkpoints: HashMap<FileId, Vec<(u64, Digest)>>,
     failed: Vec<bool>,
     errors: Vec<ScanIssue>,
     bytes_hashed: AtomicU64,
     prefix_hashed: u64,
     full_hashed: u64,
+    reused: u64,
+    started_ns: Option<i64>,
+    ignore_files: Vec<PathBuf>,
+    excluded: u64,
+}
+
+/// A read of one file in the full-comparison stage.
+struct FullJob<S> {
+    id: FileId,
+    /// Offsets at which to take a digest (ascending).
+    checkpoints: Vec<u64>,
+    /// Hash state after the prefix, if the prefix was just read.
+    state: Option<S>,
+    /// The whole file (`true`), or only up to the last checkpoint because the
+    /// full digest is known from the previous scan.
+    full: bool,
 }
 
 struct PrefixOut<S> {
@@ -126,8 +204,28 @@ struct PrefixOut<S> {
 }
 
 struct FullOut {
-    digest: Digest,
+    digest: Option<Digest>,
     checkpoints: Vec<(u64, Digest)>,
+}
+
+/// Matching of the current files against the previous scan.
+struct Baseline<'p> {
+    prev: &'p ScanReport,
+    /// Digests may be reused (same hasher and prefix size, timestamps known).
+    reuse: bool,
+    /// Files with an mtime at or after this may have changed unnoticed.
+    racy_from: i64,
+    fallback: Option<String>,
+}
+
+impl Baseline<'_> {
+    fn fallback(&self) -> Option<String> {
+        self.fallback.clone()
+    }
+
+    fn racy(&self, old: &FileEntry) -> bool {
+        old.mtime_ns.is_none_or(|m| m >= self.racy_from)
+    }
 }
 
 impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
@@ -159,10 +257,11 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         let mut files = Vec::with_capacity(walked.files.len());
         for (id, raw) in walked.files.into_iter().enumerate() {
             let folder = folder_id[&parent_of(&raw.path)];
+            let mtime = raw.mtime_ns.map(|n| n.div_euclid(1_000_000_000));
             let fo = &mut folders[folder];
             fo.file_count += 1;
             fo.total_bytes += raw.size;
-            fo.newest_mtime = fo.newest_mtime.max(raw.mtime);
+            fo.newest_mtime = fo.newest_mtime.max(mtime);
             let hardlink_of = match raw.inode {
                 Some(ino) if raw.size > 0 => match first_inode.get(&ino) {
                     Some(&first) => Some(first),
@@ -177,7 +276,10 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
                 id,
                 path: raw.path,
                 size: raw.size,
-                mtime: raw.mtime,
+                mtime,
+                mtime_ns: raw.mtime_ns,
+                ctime_ns: raw.ctime_ns,
+                inode: raw.inode,
                 folder,
                 prefix_digest: None,
                 full_digest: None,
@@ -185,6 +287,8 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
                 partial_dup: false,
                 truncated_of: None,
                 hardlink_of,
+                checkpoints: Vec::new(),
+                change: None,
             });
         }
         let n = files.len();
@@ -195,12 +299,15 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             files,
             folders,
             states: (0..n).map(|_| None).collect(),
-            checkpoints: HashMap::new(),
             failed: vec![false; n],
             errors: walked.errors,
             bytes_hashed: AtomicU64::new(0),
             prefix_hashed: 0,
             full_hashed: 0,
+            reused: 0,
+            started_ns: None,
+            ignore_files: walked.ignore_files,
+            excluded: walked.excluded,
         }
     }
 
@@ -208,12 +315,30 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         mut self,
         scorer: &S,
         roots: Vec<PathBuf>,
+        previous: Option<&ScanReport>,
+        rules: &RootRules,
     ) -> Result<ScanReport> {
+        // Rescan: take over results of unchanged and moved files
+        let mut changes = None;
+        let mut by_content = Vec::new();
+        let baseline = previous.map(|prev| self.baseline(prev));
+        if let Some(b) = &baseline {
+            let (c, pending) = self.match_previous(b, rules);
+            changes = Some(c);
+            by_content = pending;
+        }
+
         // Stage 1: prefix of every non-empty file, no size pre-filter
         let reps: Vec<FileId> = (0..self.files.len())
-            .filter(|&i| self.files[i].size > 0 && self.files[i].hardlink_of.is_none())
+            .filter(|&i| {
+                let f = &self.files[i];
+                f.size > 0 && f.hardlink_of.is_none() && f.prefix_digest.is_none()
+            })
             .collect();
         self.hash_prefixes(&reps);
+        if let (Some(b), Some(c)) = (&baseline, changes.as_mut()) {
+            self.match_moved_by_content(b, c, by_content);
+        }
 
         #[cfg(not(unix))]
         self.resolve_hardlinks();
@@ -264,6 +389,8 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
                 .count() as u64,
             folder_pairs: folder_pairs.len() as u64,
             errors: self.errors.len() as u64,
+            excluded: self.excluded,
+            reused_files: self.reused,
         };
         self.errors.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(ScanReport {
@@ -271,7 +398,10 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
             hasher: self.hasher.name().to_string(),
             prefix_size: self.opts.prefix_size,
+            started_ns: self.started_ns,
             roots,
+            exclude: self.opts.exclude.clone(),
+            ignore_files: self.ignore_files,
             files: self.files,
             folders: self.folders,
             groups,
@@ -279,7 +409,219 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             empty_files,
             errors: self.errors,
             stats,
+            changes,
         })
+    }
+
+    fn baseline<'p>(&self, prev: &'p ScanReport) -> Baseline<'p> {
+        let mut fallback = None;
+        if self.opts.rehash {
+            fallback = Some("--rehash was given".into());
+        } else if prev.hasher != self.hasher.name() {
+            fallback = Some(format!(
+                "the previous scan used the {} hash, this one uses {}",
+                prev.hasher,
+                self.hasher.name()
+            ));
+        } else if prev.prefix_size != self.opts.prefix_size {
+            fallback = Some(format!(
+                "the previous scan used a prefix of {} bytes, this one {}",
+                prev.prefix_size, self.opts.prefix_size
+            ));
+        } else if prev.started_ns.is_none() {
+            fallback = Some("the previous result file is from an older FILia version".into());
+        }
+        Baseline {
+            prev,
+            reuse: fallback.is_none(),
+            racy_from: prev
+                .started_ns
+                .map_or(i64::MIN, |s| s.saturating_sub(RACY_WINDOW_NS)),
+            fallback,
+        }
+    }
+
+    /// Classifies every current file against the previous scan and takes over
+    /// digests where they are still valid. Returns files that may be moved
+    /// copies; they are decided by their prefix digest after stage 1.
+    fn match_previous(
+        &mut self,
+        b: &Baseline<'_>,
+        rules: &RootRules,
+    ) -> (Changes, Vec<(FileId, Vec<FileId>)>) {
+        let prev = b.prev;
+        let by_path: HashMap<&Path, FileId> = prev
+            .files
+            .iter()
+            .map(|f| (f.path.as_path(), f.id))
+            .collect();
+        let mut seen = vec![false; prev.files.len()];
+        let mut changes = Changes {
+            fallback: b.fallback(),
+            previous_started_ns: prev.started_ns,
+            ..Changes::default()
+        };
+        let mut unmatched = Vec::new();
+        for id in 0..self.files.len() {
+            let f = &self.files[id];
+            match by_path.get(f.path.as_path()) {
+                Some(&o) => {
+                    seen[o] = true;
+                    let old = &prev.files[o];
+                    if same_file_state(old, f) {
+                        // a "racy" file is unchanged as far as can be seen, but is read again
+                        self.files[id].change = Some(Change::Unchanged);
+                        self.take_over(b, id, old);
+                    } else {
+                        self.files[id].change = Some(Change::Modified);
+                    }
+                }
+                None => unmatched.push(id),
+            }
+        }
+
+        // files of the previous scan that are gone from their path
+        let mut by_inode: HashMap<(u64, u64), FileId> = HashMap::new();
+        let mut by_meta: HashMap<(u64, i64), Vec<FileId>> = HashMap::new();
+        let mut claimed = vec![false; prev.files.len()];
+        for old in &prev.files {
+            if seen[old.id] {
+                continue;
+            }
+            if old.size < self.opts.min_size || !rules.covers(&old.path) {
+                changes.dropped += 1;
+                claimed[old.id] = true;
+                continue;
+            }
+            if let Some(ino) = old.inode {
+                by_inode.insert(ino, old.id);
+            }
+            if let Some(m) = old.mtime_ns {
+                by_meta.entry((old.size, m)).or_default().push(old.id);
+            }
+        }
+
+        let mut by_content = Vec::new();
+        for id in unmatched {
+            let f = &self.files[id];
+            let same_volume = f
+                .inode
+                .and_then(|i| by_inode.get(&i))
+                .copied()
+                .filter(|&o| {
+                    let old = &prev.files[o];
+                    !claimed[o] && old.size == f.size && old.mtime_ns == f.mtime_ns
+                });
+            if let Some(o) = same_volume {
+                claimed[o] = true;
+                let old = &prev.files[o];
+                self.files[id].change = Some(Change::Moved);
+                self.take_over(b, id, old);
+                changes.moved.push(Move {
+                    file: id,
+                    from: old.path.clone(),
+                    how: MoveKind::SameVolume,
+                });
+                continue;
+            }
+            let candidates: Vec<FileId> = f
+                .mtime_ns
+                .and_then(|m| by_meta.get(&(f.size, m)))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&o| prev.files[o].prefix_digest.is_some())
+                .collect();
+            let size = f.size;
+            self.files[id].change = Some(Change::New);
+            if !candidates.is_empty() && size > 0 {
+                by_content.push((id, candidates));
+            }
+        }
+        changes.removed = prev
+            .files
+            .iter()
+            .filter(|o| !seen[o.id] && !claimed[o.id])
+            .map(|o| Removed {
+                path: o.path.clone(),
+                size: o.size,
+            })
+            .collect();
+        (changes, by_content)
+    }
+
+    /// Second half of move detection: a new file with the same size, mtime and
+    /// prefix digest as a file that disappeared is that file, moved.
+    fn match_moved_by_content(
+        &mut self,
+        b: &Baseline<'_>,
+        changes: &mut Changes,
+        by_content: Vec<(FileId, Vec<FileId>)>,
+    ) {
+        let prev = b.prev;
+        let mut removed: HashMap<PathBuf, usize> = changes
+            .removed
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.path.clone(), i))
+            .collect();
+        let mut gone = vec![false; changes.removed.len()];
+        for (id, candidates) in by_content {
+            let Some(prefix) = self.files[id].prefix_digest else {
+                continue;
+            };
+            let matching: Vec<&FileEntry> = candidates
+                .iter()
+                .map(|&o| &prev.files[o])
+                .filter(|o| o.prefix_digest == Some(prefix))
+                .filter(|o| removed.contains_key(&o.path))
+                .collect();
+            let Some(first) = matching.first() else {
+                continue;
+            };
+            let idx = removed.remove(&first.path).expect("checked above");
+            gone[idx] = true;
+            self.files[id].change = Some(Change::Moved);
+            changes.moved.push(Move {
+                file: id,
+                from: first.path.clone(),
+                how: MoveKind::Content,
+            });
+            // the full digest only if every candidate agrees on it
+            let full = first.full_digest;
+            if b.reuse && full.is_some() && matching.iter().all(|o| o.full_digest == full) {
+                self.states[id] = None;
+                self.take_over(b, id, first);
+            }
+        }
+        let mut i = 0;
+        changes.removed.retain(|_| {
+            i += 1;
+            !gone[i - 1]
+        });
+        changes.moved.sort_by_key(|m| m.file);
+        for f in &self.files {
+            match f.change {
+                Some(Change::Unchanged) => changes.unchanged += 1,
+                Some(Change::Modified) => changes.modified += 1,
+                Some(Change::New) => changes.new += 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// Takes over the digests of `old` for file `id` (same content).
+    fn take_over(&mut self, b: &Baseline<'_>, id: FileId, old: &FileEntry) {
+        if !b.reuse || old.prefix_digest.is_none() || b.racy(old) {
+            return;
+        }
+        let f = &mut self.files[id];
+        if f.prefix_digest.is_none() {
+            f.prefix_digest = old.prefix_digest;
+        }
+        f.full_digest = old.full_digest;
+        f.checkpoints = old.checkpoints.clone();
+        self.reused += 1;
     }
 
     /// Representatives (no hardlink aliases, not failed) grouped by prefix digest; only groups of 2+.
@@ -361,56 +703,113 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
 
     /// Fully hashes every file longer than the prefix that shares its prefix
     /// with another file, regardless of size, in a single pass per file.
+    /// Digests known from the previous scan are not computed again; a file
+    /// whose full digest is known is read only up to the checkpoints it lacks.
     fn hash_full(&mut self) {
         let prefix = self.opts.prefix_size;
-        let mut jobs: Vec<(FileId, Vec<u64>, Option<H::State>)> = Vec::new();
+        let mut needed: HashMap<FileId, Vec<u64>> = HashMap::new();
         for ids in self.prefix_groups().values() {
             let sizes: BTreeSet<u64> = ids.iter().map(|&i| self.files[i].size).collect();
             for &id in ids {
                 let size = self.files[id].size;
-                if size > prefix && self.files[id].full_digest.is_none() {
-                    let cps: Vec<u64> = sizes.range(prefix + 1..size).copied().collect();
-                    jobs.push((id, cps, self.states[id].take()));
+                if size > prefix {
+                    needed.insert(id, sizes.range(prefix + 1..size).copied().collect());
                 }
+            }
+        }
+        let mut jobs: Vec<FullJob<H::State>> = Vec::new();
+        for (id, f) in self.files.iter_mut().enumerate() {
+            let want = needed.get(&id);
+            // keep only digests a fresh scan would have computed, so a rescan
+            // gives exactly the same report
+            f.checkpoints
+                .retain(|(o, _)| want.is_some_and(|w| w.contains(o)));
+            let Some(want) = want else {
+                if f.size > prefix {
+                    f.full_digest = None;
+                }
+                continue;
+            };
+            let missing: Vec<u64> = want
+                .iter()
+                .copied()
+                .filter(|o| !f.checkpoints.iter().any(|(k, _)| k == o))
+                .collect();
+            let full = f.full_digest.is_none();
+            if full || !missing.is_empty() {
+                let state = if full { self.states[id].take() } else { None };
+                jobs.push(FullJob {
+                    id,
+                    checkpoints: missing,
+                    state,
+                    full,
+                });
             }
         }
         if jobs.is_empty() {
             return;
         }
+        let files = &self.files;
+        let span = |j: &FullJob<H::State>| -> (u64, u64) {
+            let start = if j.state.is_some() { prefix } else { 0 };
+            let end = if j.full {
+                files[j.id].size
+            } else {
+                *j.checkpoints.last().expect("partial job has checkpoints")
+            };
+            (start, end)
+        };
         // largest first: keeps all workers busy until the end
-        jobs.sort_by_key(|(id, _, _)| std::cmp::Reverse(self.files[*id].size));
+        jobs.sort_by_key(|j| {
+            let (a, b) = span(j);
+            std::cmp::Reverse(b - a)
+        });
         let phase = Phase::Full;
         let total_bytes = jobs
             .iter()
-            .map(|(id, _, _)| self.files[*id].size - prefix)
+            .map(|j| {
+                let (a, b) = span(j);
+                b - a
+            })
             .sum();
         self.progress.event(Event::PhaseStarted {
             phase,
             total: jobs.len() as u64,
             total_bytes,
         });
-        let (hasher, files, bytes, progress) =
-            (self.hasher, &self.files, &self.bytes_hashed, self.progress);
-        let results: Vec<(FileId, io::Result<FullOut>)> = jobs
+        let (hasher, bytes, progress) = (self.hasher, &self.bytes_hashed, self.progress);
+        let results: Vec<(FileId, bool, io::Result<FullOut>)> = jobs
             .into_par_iter()
-            .map(|(id, cps, state)| {
-                let f = &files[id];
-                let r = read_rest(hasher, &f.path, f.size, prefix, state, &cps, bytes);
+            .map(|j| {
+                let (start, end) = span(&j);
+                let f = &files[j.id];
+                let r = read_range(
+                    hasher,
+                    &f.path,
+                    f.size,
+                    prefix,
+                    j.state,
+                    &j.checkpoints,
+                    end,
+                    bytes,
+                );
                 progress.event(Event::Advanced {
                     phase,
-                    bytes: f.size - prefix,
+                    bytes: end - start,
                 });
-                (id, r)
+                (j.id, j.full, r)
             })
             .collect();
-        for (id, r) in results {
+        for (id, full, r) in results {
             match r {
                 Ok(out) => {
-                    self.full_hashed += 1;
-                    self.files[id].full_digest = Some(out.digest);
-                    if !out.checkpoints.is_empty() {
-                        self.checkpoints.insert(id, out.checkpoints);
+                    let f = &mut self.files[id];
+                    if full {
+                        self.full_hashed += 1;
+                        f.full_digest = out.digest;
                     }
+                    f.checkpoints.extend(out.checkpoints);
+                    f.checkpoints.sort_by_key(|(o, _)| *o);
                 }
                 Err(e) => self.fail(id, e),
             }
@@ -423,6 +822,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         let f = &mut self.files[id];
         f.prefix_digest = None;
         f.full_digest = None;
+        f.checkpoints.clear();
         self.errors.push(ScanIssue {
             path: f.path.clone(),
             message: e.to_string(),
@@ -437,11 +837,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         } else if k == self.opts.prefix_size {
             f.prefix_digest
         } else {
-            self.checkpoints
-                .get(&id)?
-                .iter()
-                .find(|(o, _)| *o == k)
-                .map(|(_, d)| *d)
+            f.checkpoints.iter().find(|(o, _)| *o == k).map(|(_, d)| *d)
         }
     }
 
@@ -593,27 +989,34 @@ fn read_prefix<H: ContentHasher>(
     Ok(PrefixOut { digest, state })
 }
 
-/// Continues hashing after the prefix to the end of the file, taking a digest
-/// snapshot at every offset in `checkpoints` (ascending, within the file).
-fn read_rest<H: ContentHasher>(
+/// Reads a file from the start (or, given the state after the prefix, from
+/// the end of the prefix) up to `end`, taking a digest at every offset in
+/// `checkpoints` (ascending). If `end` is the file size, the full digest is
+/// returned too.
+#[allow(clippy::too_many_arguments)]
+fn read_range<H: ContentHasher>(
     hasher: &H,
     path: &Path,
     size: u64,
     prefix: u64,
     state: Option<H::State>,
     checkpoints: &[u64],
+    end: u64,
     bytes: &AtomicU64,
 ) -> io::Result<FullOut> {
+    let changed = || io::Error::other("file changed during scan (size differs)");
     let mut file = File::open(path)?;
+    if file.metadata()?.len() != size {
+        return Err(changed());
+    }
     let (mut state, mut pos) = match state {
         Some(s) => (s, prefix.min(size)),
         None => (hasher.begin(), 0),
     };
     file.seek(SeekFrom::Start(pos))?;
-    let changed = || io::Error::other("file changed during scan (size differs)");
     let mut out = Vec::with_capacity(checkpoints.len());
     for &cp in checkpoints {
-        if cp <= pos || cp >= size {
+        if cp <= pos || cp >= size || cp > end {
             continue;
         }
         if stream(hasher, &mut state, &mut file, cp - pos, bytes)? != cp - pos {
@@ -622,14 +1025,32 @@ fn read_rest<H: ContentHasher>(
         pos = cp;
         out.push((cp, hasher.finish(state.clone())));
     }
+    if end < size {
+        return Ok(FullOut {
+            digest: None,
+            checkpoints: out,
+        });
+    }
     pos += stream(hasher, &mut state, &mut file, u64::MAX, bytes)?;
     if pos != size {
         return Err(changed());
     }
     Ok(FullOut {
-        digest: hasher.finish(state),
+        digest: Some(hasher.finish(state)),
         checkpoints: out,
     })
+}
+
+/// Same size, nanosecond mtime, and (where known) inode and ctime.
+fn same_file_state(old: &FileEntry, new: &FileEntry) -> bool {
+    fn agree<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+        a.is_none() || b.is_none() || a == b
+    }
+    old.size == new.size
+        && old.mtime_ns.is_some()
+        && old.mtime_ns == new.mtime_ns
+        && agree(old.ctime_ns, new.ctime_ns)
+        && agree(old.inode, new.inode)
 }
 
 /// Feeds up to `limit` bytes into the hash state; returns the number of bytes read.

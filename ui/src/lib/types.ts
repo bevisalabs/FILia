@@ -15,6 +15,8 @@ export interface Stats {
   truncated_files: number;
   folder_pairs: number;
   errors: number;
+  excluded: number;
+  reused_files: number;
 }
 
 export type Kind = "full" | "partial" | "hardlink";
@@ -110,9 +112,41 @@ export interface Overview {
   prefix_size: number;
   created_unix: number;
   roots: string[];
+  exclude: string[];
+  ignore_files: string[];
   stats: Stats;
+  changes: ChangeSummary | null;
   top_groups: GroupRow[];
   top_pairs: PairRow[];
+}
+
+export interface ChangeSummary {
+  fallback: string | null;
+  previous_started_ns: number | null;
+  unchanged: number;
+  modified: number;
+  new: number;
+  moved: number;
+  removed: number;
+  dropped: number;
+}
+
+export type ChangeKind = "new" | "modified" | "moved" | "removed";
+
+export interface ChangeRow {
+  kind: ChangeKind;
+  path: string;
+  from: string | null;
+  how: "same_volume" | "content" | null;
+  size: number;
+  file_id: number | null;
+}
+
+export interface ChangeQuery {
+  kind?: string;
+  q?: string;
+  offset?: number;
+  limit?: number;
 }
 
 export interface Page<T> {
@@ -127,6 +161,7 @@ export interface Snapshot {
   pairs: PairRow[];
   folder_files: Record<string, FileRow[]>;
   issues: Issues;
+  changes: ChangeRow[];
 }
 
 export interface GroupQuery {

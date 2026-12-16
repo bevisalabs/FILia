@@ -11,11 +11,72 @@ pub struct Overview {
     pub prefix_size: u64,
     pub created_unix: u64,
     pub roots: Vec<String>,
+    /// Exclude patterns of the scan.
+    pub exclude: Vec<String>,
+    /// `.filiaignore` files that were applied.
+    pub ignore_files: Vec<String>,
     pub stats: filia_core::Stats,
+    /// Set for a rescan (`scan --update`).
+    pub changes: Option<ChangeSummary>,
     /// Largest wins first.
     pub top_groups: Vec<GroupRow>,
     /// Folder pairs with the most files in common.
     pub top_pairs: Vec<PairRow>,
+}
+
+/// Counts of a rescan; the lists are queried with [`ChangeQuery`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChangeSummary {
+    pub fallback: Option<String>,
+    pub previous_started_ns: Option<i64>,
+    pub unchanged: u64,
+    pub modified: u64,
+    pub new: u64,
+    pub moved: u64,
+    pub removed: u64,
+    pub dropped: u64,
+}
+
+impl ChangeSummary {
+    pub fn of(c: &filia_core::Changes) -> Self {
+        Self {
+            fallback: c.fallback.clone(),
+            previous_started_ns: c.previous_started_ns,
+            unchanged: c.unchanged,
+            modified: c.modified,
+            new: c.new,
+            moved: c.moved.len() as u64,
+            removed: c.removed.len() as u64,
+            dropped: c.dropped,
+        }
+    }
+}
+
+/// One entry of the change list: a new, modified, moved or removed file.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangeRow {
+    /// `new`, `modified`, `moved` or `removed`.
+    pub kind: String,
+    pub path: String,
+    /// Previous path of a moved file.
+    pub from: Option<String>,
+    /// How a move was recognized: `same_volume` or `content`.
+    pub how: Option<String>,
+    pub size: u64,
+    /// The file in this scan (not set for removed files).
+    pub file_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ChangeQuery {
+    /// `new`, `modified`, `moved`, `removed`; empty: all four.
+    pub kind: Option<String>,
+    /// Substring of the path (or the previous path of a move).
+    pub q: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_limit")]
+    pub limit: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,6 +196,8 @@ pub struct Snapshot {
     pub pairs: Vec<PairRow>,
     pub folder_files: BTreeMap<u64, Vec<FileRow>>,
     pub issues: Issues,
+    /// All changes of a rescan, sorted by path (empty otherwise).
+    pub changes: Vec<ChangeRow>,
 }
 
 fn default_limit() -> u64 {

@@ -18,11 +18,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## Status
 
-Milestones 1–3 are implemented: the scan pipeline, folder analysis, the SQLite
-result file, a read-only web UI and an offline HTML export.
-Next (M4): rescanning after changes on disk. `filia scan --update previous.filia` will read
-only new and changed files, and it will recognize moved, renamed and removed files. See
-[section 6.1 of the architecture](docs/ARCHITECTURE.md#61-rescan-after-changes-on-disk--planned-m4).
+Milestones 1–4 are implemented: the scan pipeline, folder analysis, the SQLite
+result file, a read-only web UI, an offline HTML export, rescans after changes on disk,
+and exclude patterns.
 
 ## Usage
 
@@ -36,6 +34,28 @@ filia export photos.filia --json photos.json --pretty
 
 Scan options: `--prefix-size 50KiB`, `--follow-symlinks`, `--min-size 1KiB`,
 `--threads N`, `--force`, `-q`. `-o x.json` or `-o -` writes JSON instead of a `.filia` file.
+
+### Rescan after changes
+
+```sh
+filia scan --update photos.filia -o photos-2.filia   # same folders and excludes as before
+```
+
+Unchanged files are not read again. Renamed and moved files are recognized (by inode, or by
+size + date + the first 50 KB), and the report lists what is new, modified, moved and
+removed; `filia serve` shows it on a **Changes** page. `--rehash` reads everything again.
+Details: [architecture, section 6.1](docs/ARCHITECTURE.md#61-rescan-after-changes-on-disk--m4).
+
+### Excluding files and folders
+
+```sh
+filia scan ~/ -x node_modules -x '*.tmp' -x 'Photos/cache' --exclude-from my-excludes.txt
+```
+
+A pattern without `/` matches a name at any depth; with `/` it matches a path relative to
+the scan root (`**` spans folders). Excluded folders are not entered. A `.filiaignore` file
+at the top of a scan root is applied automatically (`--no-ignore-file` to skip it).
+Details: [section 6.2](docs/ARCHITECTURE.md#62-excluding-files-and-folders--m4).
 
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
@@ -86,7 +106,9 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/src/*` (unit) | MD5 test vectors, continuing the hash state, folder scoring rules, path heuristics |
 | `filia-core/tests/file_matching.rs` | Full and partial matches, truncated vs. edited copies, the exact prefix boundary, I/O behaviour (unique files read only up to the prefix, every candidate read exactly once), hardlinks, symlinks, non-UTF-8 names, overlapping roots, determinism |
 | `filia-core/tests/folder_analysis.rs` | Superset, identical, overlap, truncated-copy and edited-copy folders; keep suggestions and their reasons |
-| `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations |
+| `filia-core/tests/rescan.rs` | Rescan after renames, moves (same volume, by copy), edits (also with the mtime restored), deletions and new copies: equals a fresh scan and the oracle, every change classified, only changed data read; racy timestamps, fallbacks, dropped files, ambiguous moves |
+| `filia-core/tests/exclude.rs` | Name and path patterns, `.filiaignore` per root, excluded folders never entered, invalid patterns |
+| `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
 | `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, export page |

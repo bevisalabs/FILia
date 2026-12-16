@@ -1,5 +1,5 @@
 import type {
-  GroupDetail, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
+  ChangeQuery, ChangeRow, GroupDetail, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
 
@@ -14,6 +14,7 @@ export interface DataSource {
   pairs(q: PairQuery): Promise<Page<PairRow>>;
   pair(id: number): Promise<PairDetail | null>;
   issues(): Promise<Issues>;
+  changes(q: ChangeQuery): Promise<Page<ChangeRow>>;
 }
 
 export class ApiError extends Error {
@@ -49,6 +50,7 @@ class ApiSource implements DataSource {
     catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; }
   }
   issues() { return this.get<Issues>("issues"); }
+  changes(q: ChangeQuery) { return this.get<Page<ChangeRow>>("changes", { ...q }); }
 }
 
 const MAX_LIMIT = 500;
@@ -128,6 +130,15 @@ export class LocalSource implements DataSource {
   }
 
   async issues() { return this.snap.issues; }
+
+  async changes(q: ChangeQuery) {
+    const needle = q.q?.trim().toLowerCase();
+    // the snapshot is sorted like the SQL query: by path, then kind
+    const rows = this.snap.changes.filter((c) =>
+      (!q.kind || c.kind === q.kind)
+      && (!needle || c.path.toLowerCase().includes(needle) || (c.from ?? "").toLowerCase().includes(needle)));
+    return page(rows, q.offset, q.limit);
+  }
 }
 
 /** Embedded snapshot → export mode; otherwise talk to the local server. */
