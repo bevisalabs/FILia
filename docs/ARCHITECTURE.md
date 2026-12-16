@@ -4,7 +4,7 @@ FILia is an offline tool that finds duplicate files and duplicate folders.
 A Rust CLI does the scanning. It writes a self-contained result file that you can
 browse and manage in a modern web UI, served by the same binary.
 
-Status: **proposal** (nothing implemented yet). Library versions were checked on 2026-12-16.
+Status: **M1 implemented** (core pipeline, JSON report, test suite); M2+ proposed. Library versions were checked on 2026-12-16.
 
 ---
 

@@ -1,0 +1,175 @@
+//! End-to-end tests: run the real `filia` binary on generated data and check
+//! the JSON report it writes.
+
+use filia_testkit::{KIB, Rng, Tree, content, generate_library};
+use serde_json::Value;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn filia() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_filia"))
+}
+
+fn scan_to(root: &Path, out: &Path, extra: &[&str]) -> Output {
+    filia()
+        .arg("scan")
+        .arg(root)
+        .arg("-o")
+        .arg(out)
+        .args(extra)
+        .output()
+        .expect("run filia")
+}
+
+fn read_report(p: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(p).expect("report exists")).expect("valid JSON")
+}
+
+#[test]
+fn scan_writes_a_complete_report() {
+    let lib = generate_library(3, 1);
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("report.json");
+
+    let o = scan_to(lib.tree.root(), &out, &[]);
+    assert!(
+        o.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("Full duplicates"), "{stderr}");
+    assert!(stderr.contains("Report written to"), "{stderr}");
+
+    let r = read_report(&out);
+    assert_eq!(r["schema_version"], 1);
+    assert_eq!(r["hasher"], "md5");
+    assert_eq!(r["prefix_size"], 51200);
+    for key in [
+        "files",
+        "folders",
+        "groups",
+        "folder_pairs",
+        "empty_files",
+        "errors",
+    ] {
+        assert!(r[key].is_array(), "{key} missing");
+    }
+    let stats = &r["stats"];
+    assert!(stats["full_groups"].as_u64().unwrap() >= 4);
+    assert!(stats["partial_groups"].as_u64().unwrap() >= 3);
+    assert!(stats["folder_pairs"].as_u64().unwrap() >= 4);
+    assert_eq!(stats["errors"], 0);
+
+    // the report agrees with the brute-force oracle on the set of duplicate files
+    let oracle = filia_testkit::oracle(lib.tree.root(), filia_testkit::PREFIX);
+    let full: std::collections::BTreeSet<String> = r["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["full_dup"] == true)
+        .map(|f| f["path"].as_str().unwrap().to_string())
+        .collect();
+    let want: std::collections::BTreeSet<String> = oracle
+        .full_dup
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(full, want);
+
+    // every folder pair carries a readable suggestion pointing to one of its folders
+    for p in r["folder_pairs"].as_array().unwrap() {
+        assert!(!p["reason"].as_str().unwrap().is_empty());
+        assert!(p["keep_folder"] == p["a"] || p["keep_folder"] == p["b"]);
+    }
+}
+
+#[test]
+fn digests_in_report_are_md5_hex() {
+    let t = Tree::new();
+    t.write("a/hello.txt", b"abc");
+    t.write("b/hello.txt", b"abc");
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("report.json");
+    let o = scan_to(t.root(), &out, &["-q"]);
+    assert!(o.status.success());
+    let r = read_report(&out);
+    // RFC 1321: md5("abc")
+    assert_eq!(
+        r["groups"][0]["full_digest"],
+        "900150983cd24fb0d6963f7d28e17f72"
+    );
+    assert_eq!(r["groups"][0]["kind"], "full");
+}
+
+#[test]
+fn stdout_output_and_options() {
+    let t = Tree::new();
+    let mut rng = Rng::new(1);
+    t.write("a/movie.mp4", &content::mp4(&mut rng, 300 * KIB));
+    t.truncated_copy("a/movie.mp4", "b/movie.mp4", 100 * KIB);
+    t.write("a/tiny.txt", b"x");
+    t.write("b/tiny.txt", b"x");
+
+    let o = filia()
+        .arg("scan")
+        .arg(t.root())
+        .args(["-o", "-", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert!(o.stderr.is_empty(), "--quiet prints nothing");
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(r["stats"]["partial_groups"], 1);
+    assert_eq!(r["stats"]["full_groups"], 1);
+
+    let o = filia()
+        .arg("scan")
+        .arg(t.root())
+        .args([
+            "-o",
+            "-",
+            "-q",
+            "--min-size",
+            "1KiB",
+            "--same-size-only",
+            "--threads",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(r["stats"]["files"], 2);
+    assert_eq!(r["stats"]["partial_groups"], 0);
+    assert_eq!(r["same_size_only"], true);
+}
+
+#[test]
+fn existing_report_is_not_overwritten_without_force() {
+    let t = Tree::new();
+    t.write("a.txt", b"data");
+    let out = t.write("report.json", b"keep me");
+    let o = scan_to(t.root(), &out, &[]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
+    assert_eq!(std::fs::read(&out).unwrap(), b"keep me");
+
+    let o = scan_to(t.root(), &out, &["--force", "-q"]);
+    assert!(o.status.success());
+    assert_eq!(read_report(&out)["schema_version"], 1);
+}
+
+#[test]
+fn invalid_input_fails_cleanly() {
+    let t = Tree::new();
+    let o = scan_to(&t.path("missing"), &t.path("r.json"), &[]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not accessible"));
+    assert!(!t.path("r.json").exists(), "no report on failure");
+
+    let o = scan_to(t.root(), &t.path("r.json"), &["--prefix-size", "lots"]);
+    assert!(!o.status.success());
+    let o = scan_to(t.root(), &t.path("r.json"), &["--prefix-size", "0"]);
+    assert!(!o.status.success());
+}

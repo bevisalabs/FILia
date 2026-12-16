@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/filia-core", "crates/filia-cli", "crates/filia-testkit"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mrwiora/FILia"
+
+[workspace.dependencies]
+filia-core = { path = "crates/filia-core" }
+filia-testkit = { path = "crates/filia-testkit" }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+jwalk = "0.9.0"
+md-5 = "0.11.0"
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
