@@ -231,3 +231,119 @@ pub struct PairQuery {
     #[serde(default = "default_limit")]
     pub limit: u64,
 }
+
+/// A folder that shares files with other folders, as an entry point to its set.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetRoot {
+    pub folder: FolderRef,
+    /// Folders that share at least one file with it.
+    pub partners: u64,
+    /// Identical files in common, summed over all partners.
+    pub shared: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SetRootQuery {
+    /// Substring of the folder path.
+    pub q: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_limit")]
+    pub limit: u64,
+}
+
+/// One file as a tile of the tile map.
+#[derive(Debug, Clone, Serialize)]
+pub struct TileFile {
+    pub id: u64,
+    /// File name without the folder.
+    pub name: String,
+    pub size: u64,
+    /// Equal for files with identical content: `p<group>.<variant>`,
+    /// `g<group>`, or `u<file>` for a file without copies.
+    pub key: String,
+    /// Files with this exact content in the whole scan, this one included.
+    pub copies: u64,
+    /// A truncated copy: its size in percent of the longest version.
+    pub trunc_pct: Option<u64>,
+    /// The longest version; other files are truncated copies of it.
+    pub complete: bool,
+    /// Shares the first bytes with other files, but is neither a truncated copy
+    /// nor a complete version of them (an edited version).
+    pub other_version: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SetFolder {
+    pub folder: FolderRef,
+    /// The folder pair with the set's root (`None` for the root itself).
+    pub pair_id: Option<u64>,
+    /// Identical files in common with the root (the root: its files with copies).
+    pub shared: u64,
+    /// Files in different versions, compared with the root.
+    pub partial: u64,
+    /// Tiles listed; at most the query's `files`.
+    pub files: Vec<TileFile>,
+}
+
+/// A folder and every folder that shares files with it, most shared first.
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderSet {
+    pub root: FolderRef,
+    /// Folders sharing files with the root (the root not counted).
+    pub partners: u64,
+    pub offset: u64,
+    /// The root first (on the first page), then the partners.
+    pub folders: Vec<SetFolder>,
+}
+
+fn default_set_limit() -> u64 {
+    20
+}
+fn default_set_files() -> u64 {
+    600
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetQuery {
+    /// Partner folders to skip (paging).
+    #[serde(default)]
+    pub offset: u64,
+    /// Partner folders to return (at most 100).
+    #[serde(default = "default_set_limit")]
+    pub limit: u64,
+    /// Tiles per folder (at most 5000).
+    #[serde(default = "default_set_files")]
+    pub files: u64,
+}
+
+impl Default for SetQuery {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            limit: default_set_limit(),
+            files: default_set_files(),
+        }
+    }
+}
+
+/// Where a file's content occurs.
+#[derive(Debug, Clone, Serialize)]
+pub struct CopyRow {
+    pub file_id: u64,
+    pub path: String,
+    pub size: u64,
+    /// `this`, `identical`, `truncated` (a truncated copy of this file),
+    /// `complete` (this file is a truncated copy of it) or `other` (another version).
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Copies {
+    pub file: CopyRow,
+    /// Files with exactly this content, this one included.
+    pub copies: u64,
+    /// All rows, of which `items` lists at most 1000.
+    pub total: u64,
+    pub items: Vec<CopyRow>,
+}

@@ -42,6 +42,8 @@ CREATE TABLE files (
 );
 CREATE INDEX files_folder ON files(folder_id);
 CREATE INDEX files_change ON files(change) WHERE change IS NOT NULL;
+CREATE INDEX files_full ON files(full_group) WHERE full_group IS NOT NULL;
+CREATE INDEX files_partial ON files(partial_group, variant) WHERE partial_group IS NOT NULL;
 
 CREATE TABLE checkpoints (
     file_id INTEGER NOT NULL,
@@ -111,6 +113,8 @@ CREATE TABLE folder_pairs (
     keep_folder     INTEGER NOT NULL,
     reason          TEXT    NOT NULL
 );
+CREATE INDEX folder_pairs_a ON folder_pairs(a);
+CREATE INDEX folder_pairs_b ON folder_pairs(b);
 
 CREATE TABLE empty_files (file_id INTEGER PRIMARY KEY);
 CREATE TABLE errors (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL, message TEXT NOT NULL);

@@ -235,3 +235,34 @@ export interface ManagerStatus {
   home: string;
   watches: WatchStatus[];
 }
+
+// Folder sets (tile maps of many folders), mirrors view.rs
+
+export interface SetRoot { folder: FolderRef; partners: number; shared: number }
+export interface SetRootQuery { q?: string; offset?: number; limit?: number }
+
+export interface TileFile {
+  id: number;
+  name: string;
+  size: number;
+  key: string;
+  copies: number;
+  trunc_pct: number | null;
+  complete: boolean;
+  other_version: boolean;
+}
+
+export interface SetFolder {
+  folder: FolderRef;
+  pair_id: number | null;
+  shared: number;
+  partial: number;
+  files: TileFile[];
+}
+
+export interface FolderSet { root: FolderRef; partners: number; offset: number; folders: SetFolder[] }
+export interface SetQuery { offset?: number; limit?: number; files?: number }
+
+export type CopyKind = "this" | "identical" | "truncated" | "complete" | "other";
+export interface CopyRow { file_id: number; path: string; size: number; kind: CopyKind }
+export interface Copies { file: CopyRow; copies: number; total: number; items: CopyRow[] }

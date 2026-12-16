@@ -89,9 +89,14 @@
     <div class="rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100" data-testid="reason">
       <strong>Suggestion:</strong> {shortenRoots(p.reason, overview.roots)}
     </div>
-    <label class="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300">
-      <input type="checkbox" bind:checked={hideIdentical} /> Hide files identical in both folders
-    </label>
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <label class="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300">
+        <input type="checkbox" bind:checked={hideIdentical} /> Hide files identical in both folders
+      </label>
+      <span class="text-sm text-zinc-600 dark:text-zinc-400">All folders sharing files with
+        <a class="text-blue-700 hover:underline dark:text-blue-400" href={href(`/sets/${p.a.id}`)} data-testid="set-a">A</a> ·
+        <a class="text-blue-700 hover:underline dark:text-blue-400" href={href(`/sets/${p.b.id}`)}>B</a></span>
+    </div>
     <div class="grid gap-4 lg:grid-cols-2">
       {@render column(p.a, p.keep === "A", a, data.a_total, data.a_files.length)}
       {@render column(p.b, p.keep === "B", b, data.b_total, data.b_files.length)}

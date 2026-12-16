@@ -5,6 +5,8 @@
   import { ApiError, type DataSource } from "../lib/source";
   import type { Overview as OverviewData } from "../lib/types";
   import Changes from "./Changes.svelte";
+  import FolderSet from "./FolderSet.svelte";
+  import SetRoots from "./SetRoots.svelte";
   import GroupDetail from "./GroupDetail.svelte";
   import Groups from "./Groups.svelte";
   import Header from "./Header.svelte";
@@ -35,6 +37,7 @@
     { key: "/", label: "Overview", href: href("/") },
     { key: "/groups", label: "Duplicates", href: href("/groups") },
     { key: "/folders", label: "Folders", href: href("/folders") },
+    { key: "/sets", label: "Sets", href: href("/sets") },
     // only for a rescan (scan --update)
     ...(overview?.changes ? [{ key: "/changes", label: "Changes", href: href("/changes") }] : []),
     { key: "/issues", label: "Issues", href: href("/issues") },
@@ -62,6 +65,10 @@
     <PairDetail id={detailId} />
   {:else if section === "/folders"}
     <Pairs />
+  {:else if section === "/sets" && detailId >= 0}
+    <FolderSet id={detailId} />
+  {:else if section === "/sets"}
+    <SetRoots />
   {:else if section === "/changes"}
     <Changes />
   {:else if section === "/issues"}

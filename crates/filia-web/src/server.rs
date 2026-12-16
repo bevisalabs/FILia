@@ -19,7 +19,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use filia_store::Store;
-use filia_store::view::{ChangeQuery, GroupQuery, PairQuery};
+use filia_store::view::{ChangeQuery, GroupQuery, PairQuery, SetQuery, SetRootQuery};
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -200,6 +200,9 @@ pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>)
         .route("/issues", get(issues))
         .route("/changes", get(changes))
         .route("/manager", get(manager))
+        .route("/sets", get(set_roots))
+        .route("/sets/{id}", get(folder_set))
+        .route("/files/{id}/copies", get(copies))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -365,4 +368,21 @@ async fn changes(State(st): St, Query(w): W, Query(q): Query<ChangeQuery>) -> Re
 /// on every start which of the two it talks to).
 async fn manager(State(st): St) -> Response {
     Json(st.reports.status()).into_response()
+}
+
+async fn set_roots(State(st): St, Query(w): W, Query(q): Query<SetRootQuery>) -> Response {
+    query(st, w, move |s| s.set_roots(&q).map(Some)).await
+}
+
+async fn folder_set(
+    State(st): St,
+    Query(w): W,
+    UrlPath(id): UrlPath<u64>,
+    Query(q): Query<SetQuery>,
+) -> Response {
+    query(st, w, move |s| s.folder_set(id, &q)).await
+}
+
+async fn copies(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
+    query(st, w, move |s| s.copies(id)).await
 }

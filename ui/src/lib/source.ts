@@ -1,5 +1,6 @@
 import type {
-  ChangeQuery, ChangeRow, GroupDetail, ManagerStatus, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
+  ChangeQuery, ChangeRow, Copies, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, ManagerStatus,
+  SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
 
@@ -15,6 +16,9 @@ export interface DataSource {
   pair(id: number): Promise<PairDetail | null>;
   issues(): Promise<Issues>;
   changes(q: ChangeQuery): Promise<Page<ChangeRow>>;
+  setRoots(q: SetRootQuery): Promise<Page<SetRoot>>;
+  folderSet(root: number, q: SetQuery): Promise<FolderSet | null>;
+  copies(file: number): Promise<Copies | null>;
 }
 
 export class ApiError extends Error {
@@ -63,6 +67,14 @@ export class ApiSource implements DataSource {
   }
   issues() { return this.get<Issues>("issues"); }
   changes(q: ChangeQuery) { return this.get<Page<ChangeRow>>("changes", { ...q }); }
+  setRoots(q: SetRootQuery) { return this.get<Page<SetRoot>>("sets", { ...q }); }
+  folderSet(root: number, q: SetQuery) { return this.orNull(this.get<FolderSet>(`sets/${root}`, { ...q })); }
+  copies(file: number) { return this.orNull(this.get<Copies>(`files/${file}/copies`)); }
+
+  private async orNull<T>(p: Promise<T>): Promise<T | null> {
+    try { return await p; }
+    catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; }
+  }
 }
 
 const MAX_LIMIT = 500;
@@ -143,6 +155,113 @@ export class LocalSource implements DataSource {
 
   async issues() { return this.snap.issues; }
 
+  // folder sets, computed like Store::set_roots / folder_set / copies
+
+  private files = new Map<number, FileRow>();
+  private indexFiles() {
+    if (this.files.size) return;
+    for (const fs of Object.values(this.snap.folder_files)) for (const f of fs) this.files.set(f.id, f);
+    for (const g of this.snap.groups) for (const f of g.members) this.files.set(f.id, f);
+  }
+
+  private tile(f: FileRow): TileFile {
+    const pg = f.partial_group !== null ? this.groupById.get(f.partial_group) : undefined;
+    const v = f.variant;
+    let trunc_pct: number | null = null;
+    if (f.truncated_of !== null) {
+      this.indexFiles();
+      const longest = this.files.get(f.truncated_of)?.size ?? 0;
+      if (longest > 0) trunc_pct = Math.max(1, Math.floor((f.size * 100) / longest));
+    }
+    const isLonger = !!pg && v !== null && pg.variants.some((x) => x.prefix_of.includes(v));
+    const complete = isLonger && trunc_pct === null;
+    const copies = pg && v !== null ? pg.variants[v]?.files.length ?? 1
+      : f.full_group !== null ? this.groupById.get(f.full_group)?.group.member_count ?? 1 : 1;
+    const key = f.partial_group !== null && v !== null ? `p${f.partial_group}.${v}` : f.full_group !== null ? `g${f.full_group}` : `u${f.id}`;
+    return {
+      id: f.id, name: splitName(f.path), size: f.size, key, copies: Math.max(1, copies),
+      trunc_pct, complete, other_version: f.partial_group !== null && trunc_pct === null && !complete,
+    };
+  }
+
+  private partners(root: number) {
+    return this.snap.pairs
+      .filter((p) => p.a.id === root || p.b.id === root)
+      .map((p) => {
+        const aSide = p.a.id === root;
+        return { pair: p, other: aSide ? p.b : p.a, rootRef: aSide ? p.a : p.b, partial: aSide ? p.partial_only_b : p.partial_only_a };
+      })
+      .sort((x, y) =>
+        cmp(y.pair.common + y.pair.partial_only_a + y.pair.partial_only_b, x.pair.common + x.pair.partial_only_a + x.pair.partial_only_b)
+        || cmp(y.pair.jaccard, x.pair.jaccard) || cmp(x.other.path, y.other.path));
+  }
+
+  async setRoots(q: SetRootQuery) {
+    const m = new Map<number, SetRoot>();
+    for (const p of this.snap.pairs) {
+      for (const f of [p.a, p.b]) {
+        const r = m.get(f.id) ?? { folder: f, partners: 0, shared: 0 };
+        r.partners += 1; r.shared += p.common;
+        m.set(f.id, r);
+      }
+    }
+    const needle = q.q?.trim().toLowerCase();
+    const rows = [...m.values()]
+      .filter((r) => !needle || r.folder.path.toLowerCase().includes(needle))
+      .sort((a, b) => cmp(b.partners, a.partners) || cmp(b.shared, a.shared) || cmp(a.folder.path, b.folder.path));
+    return page(rows, q.offset, q.limit);
+  }
+
+  async folderSet(root: number, q: SetQuery) {
+    const all = this.partners(root);
+    if (!all.length) return null;
+    const files = Math.min(Math.max(q.files ?? 600, 1), 5000);
+    const offset = q.offset ?? 0;
+    const limit = Math.min(Math.max(q.limit ?? 20, 1), 100);
+    const tiles = (id: number) => (this.snap.folder_files[id] ?? []).slice(0, files).map((f) => this.tile(f));
+    const folders: SetFolder[] = [];
+    const rootRef: FolderRef = all[0]!.rootRef;
+    if (offset === 0) {
+      const t = tiles(root);
+      folders.push({ folder: rootRef, pair_id: null, files: t,
+        shared: t.filter((x) => x.copies > 1).length,
+        partial: t.filter((x) => x.trunc_pct !== null || x.complete || x.other_version).length });
+    }
+    for (const p of all.slice(offset, offset + limit)) {
+      folders.push({ folder: p.other, pair_id: p.pair.id, shared: p.pair.common, partial: p.partial, files: tiles(p.other.id) });
+    }
+    return { root: rootRef, partners: all.length, offset, folders };
+  }
+
+  async copies(file: number) {
+    this.indexFiles();
+    const f = this.files.get(file);
+    if (!f) return null;
+    const row = (x: FileRow, kind: CopyKind): CopyRow => ({ file_id: x.id, path: x.path, size: x.size, kind });
+    let all: CopyRow[] = [];
+    const pg = f.partial_group !== null ? this.groupById.get(f.partial_group) : undefined;
+    const fg = f.full_group !== null ? this.groupById.get(f.full_group) : undefined;
+    if (pg && f.variant !== null) {
+      const mine = f.variant;
+      const pre = (s: number, l: number) => pg.variants[s]?.prefix_of.includes(l) ?? false;
+      all = pg.members.map((x) => row(x,
+        x.id === f.id ? "this" : x.variant === mine ? "identical" : x.variant !== null && pre(x.variant, mine) ? "truncated"
+          : x.variant !== null && pre(mine, x.variant) ? "complete" : "other"));
+    } else if (fg) {
+      all = fg.members.map((x) => row(x, x.id === f.id ? "this" : "identical"));
+    } else {
+      all = [row(f, "this")];
+    }
+    const rank: Record<CopyKind, number> = { this: 0, identical: 1, complete: 2, truncated: 3, other: 4 };
+    all.sort((a, b) => cmp(rank[a.kind], rank[b.kind]) || cmp(a.path, b.path));
+    return {
+      file: row(f, "this"),
+      copies: all.filter((c) => c.kind === "this" || c.kind === "identical").length,
+      total: all.length,
+      items: all.slice(0, 1000),
+    };
+  }
+
   async changes(q: ChangeQuery) {
     const needle = q.q?.trim().toLowerCase();
     // the snapshot is sorted like the SQL query: by path, then kind
@@ -151,6 +270,10 @@ export class LocalSource implements DataSource {
       && (!needle || c.path.toLowerCase().includes(needle) || (c.from ?? "").toLowerCase().includes(needle)));
     return page(rows, q.offset, q.limit);
   }
+}
+
+function splitName(p: string): string {
+  return p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
 }
 
 /** Embedded snapshot → export mode; otherwise talk to the local server. */

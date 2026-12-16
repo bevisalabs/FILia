@@ -423,3 +423,135 @@ fn schema_1_files_are_still_readable() {
     assert!(c.fallback.unwrap().contains("older"));
     assert_eq!(re.stats.reused_files, 0);
 }
+
+/// Folder sets: a folder with every folder that shares files with it, tiles
+/// with copy counts, and all locations of one file's content.
+#[test]
+fn folder_sets_tiles_and_copies() {
+    use filia_store::view::{SetQuery, SetRootQuery};
+    let t = Tree::new();
+    let mut rng = Rng::new(7);
+    let logo = content::binary(&mut rng, 80 * KIB);
+    let movie = content::binary(&mut rng, 300 * KIB);
+    let edited = {
+        let mut m = movie.clone();
+        m[100 * KIB] ^= 1;
+        m
+    };
+    // logo.png in 12 project folders, with a unique file each
+    for i in 0..12 {
+        t.write(format!("projects/p{i:02}/logo.png"), &logo);
+        t.write(
+            format!("projects/p{i:02}/notes.txt"),
+            format!("project {i}").as_bytes(),
+        );
+    }
+    // the root also holds a movie; p00 a truncated copy, p01 an edited one
+    t.write("projects/p00/movie.mp4", &movie);
+    t.write("projects/p01/movie.mp4.part", &movie[..120 * KIB]);
+    t.write("projects/p02/movie-edit.mp4", &edited);
+    let r = scan(&t);
+    let (_d, _p, store) = stored(&r);
+    let id_of = |rel: &str| r.folder(t.path(rel)).unwrap().id as u64;
+    let root = id_of("projects/p00");
+
+    let roots = store
+        .set_roots(&SetRootQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(roots.total, 12);
+    assert_eq!(
+        roots.items[0].partners, 11,
+        "every project shares the logo with all others"
+    );
+    let found = store
+        .set_roots(&SetRootQuery {
+            q: Some("p03".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.total, 1);
+
+    let set = store
+        .folder_set(root, &SetQuery::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(set.partners, 11);
+    assert_eq!(set.folders.len(), 12, "the root, then all 11 partners");
+    assert_eq!(set.folders[0].folder.id, root);
+    assert_eq!(set.folders[0].pair_id, None);
+    // the two folders with the movie share more with p00, so they come first
+    let second: Vec<&str> = set.folders[1..3]
+        .iter()
+        .map(|f| f.folder.path.as_str())
+        .collect();
+    assert!(
+        second
+            .iter()
+            .all(|p| p.ends_with("p01") || p.ends_with("p02")),
+        "{second:?}"
+    );
+
+    let tile = |folder: u64, name: &str| {
+        let s = store
+            .folder_set(folder, &SetQuery::default())
+            .unwrap()
+            .unwrap();
+        s.folders[0]
+            .files
+            .iter()
+            .find(|f| f.name == name)
+            .cloned()
+            .unwrap()
+    };
+    let logo0 = tile(root, "logo.png");
+    let logo5 = tile(id_of("projects/p05"), "logo.png");
+    assert_eq!(logo0.copies, 12);
+    assert_eq!(logo0.key, logo5.key, "same content, same key");
+    assert_eq!(tile(root, "notes.txt").copies, 1);
+    let movie0 = tile(root, "movie.mp4");
+    assert!(movie0.complete && movie0.trunc_pct.is_none());
+    let part = tile(id_of("projects/p01"), "movie.mp4.part");
+    assert_eq!(part.trunc_pct, Some(40));
+    assert!(tile(id_of("projects/p02"), "movie-edit.mp4").other_version);
+
+    // paging and limits
+    let page = store
+        .folder_set(
+            root,
+            &SetQuery {
+                offset: 5,
+                limit: 3,
+                files: 1,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.folders.len(), 3, "no root on later pages");
+    assert!(page.folders.iter().all(|f| f.files.len() == 1));
+    assert!(
+        store
+            .folder_set(9_999_999, &SetQuery::default())
+            .unwrap()
+            .is_none()
+    );
+
+    // all locations of the logo, and the versions of the movie
+    let c = store.copies(logo0.id).unwrap().unwrap();
+    assert_eq!((c.copies, c.total), (12, 12));
+    assert_eq!(c.items[0].kind, "this");
+    assert!(c.items[1..].iter().all(|x| x.kind == "identical"));
+    let m = store.copies(movie0.id).unwrap().unwrap();
+    let kinds: Vec<&str> = m.items.iter().map(|x| x.kind.as_str()).collect();
+    assert_eq!(kinds, ["this", "truncated", "other"]);
+    let p = store.copies(part.id).unwrap().unwrap();
+    assert!(
+        p.items
+            .iter()
+            .any(|x| x.kind == "complete" && x.path.ends_with("movie.mp4"))
+    );
+    assert!(store.copies(9_999_999).unwrap().is_none());
+}

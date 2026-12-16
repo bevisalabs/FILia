@@ -417,9 +417,20 @@ Views (all state is in the URL hash, so every view can be bookmarked):
 3. **Folders:** folder pairs with relation, similarity and the keep suggestion with its
    reason. A pair opens a side-by-side comparison; each file is marked identical,
    truncated, complete, diverged or only-here. Option: hide identical files.
-4. **Changes** (rescans only): new, modified, moved (with the old path) and removed files,
+4. **Sets:** tile maps of a folder and **every** folder that shares files with it (any
+   number of folders, in a scrollable stack, most shared first, loaded 20 at a time).
+   Each file is a tile: its shade says in how many places the content exists (2, 3–9,
+   10+, with the number), truncated copies are filled to the part that is present,
+   complete and different versions and only copies have their own marks. Selecting a tile
+   lights up every copy in all folders and lists all locations (including those outside
+   the set) with identical / truncated / complete / other version. A folder can be made
+   the new root, or compared with the root as a pair. Drawn on a dark "neon" surface in
+   both themes. API: `/api/sets`, `/api/sets/<folder>?offset&limit&files`,
+   `/api/files/<id>/copies`; the export answers the same from its embedded data.
+   (Design: four concepts were drawn on a Claude design canvas; the tile maps were chosen.)
+5. **Changes** (rescans only): new, modified, moved (with the old path) and removed files,
    filter and search; the overview shows the counts and the excluded patterns.
-5. **Issues:** unreadable files and files that changed during the scan.
+6. **Issues:** unreadable files and files that changed during the scan.
 
 Light and dark themes (follows the OS, with a toggle), keyboard-accessible controls,
 forced-colors support. Status colors are always paired with a text label.

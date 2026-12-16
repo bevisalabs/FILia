@@ -85,6 +85,10 @@ the scan root (`**` spans folders). Excluded folders are not entered. A `.filiai
 at the top of a scan root is applied automatically (`--no-ignore-file` to skip it).
 Details: [section 6.2](docs/ARCHITECTURE.md#62-excluding-files-and-folders--m4).
 
+The web page shows duplicate groups, folder pairs side by side, and **Sets**: a
+folder and every folder that shares files with it as scrollable tile maps, where
+selecting a file lights up all of its copies (also when a file exists 50 times).
+
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
 
@@ -142,5 +146,6 @@ The tests generate realistic file trees in temporary directories
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
 | `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, export page |
 | `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, options, overwrite protection, error handling |
+| `ui/e2e/sets.spec.ts` | Folder sets in Chromium (server and export): set list, tile maps, selecting a tile lights up every copy and lists its locations, truncated tiles, links from folder pairs |
 | `ui/e2e/manager.spec.ts` | `filia manager` in Chromium: Watches page, browsing a watch's result, deep links |
 | `ui/e2e/ui.spec.ts` | Generates a library, scans it, and runs the same checks in Chromium against `filia serve` and the exported HTML: lists match the SQL results, filters, partial-match variants, the folder suggestion, dark mode, no console errors or CSP violations |

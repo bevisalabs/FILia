@@ -530,6 +530,269 @@ impl Store {
         }))
     }
 
+    fn folder_ref(&self, id: u64) -> Result<Option<FolderRef>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, display, file_count, total_bytes, newest_mtime FROM folders WHERE id = ?1",
+                [id as i64],
+                |r| {
+                    Ok(FolderRef {
+                        id: u(r, 0)?,
+                        path: r.get(1)?,
+                        file_count: u(r, 2)?,
+                        total_bytes: u(r, 3)?,
+                        newest_mtime: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Folders that share files with others, most partners first: the entry
+    /// points of folder sets.
+    pub fn set_roots(&self, q: &SetRootQuery) -> Result<Page<SetRoot>> {
+        let like = like_pattern(&q.q);
+        let from = "(SELECT f, COUNT(*) AS partners, SUM(common) AS shared FROM
+                (SELECT a AS f, common FROM folder_pairs UNION ALL SELECT b, common FROM folder_pairs)
+             GROUP BY f) x JOIN folders fo ON fo.id = x.f
+             WHERE (?1 IS NULL OR fo.display LIKE ?1 ESCAPE '\\')";
+        let total: u64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM {from}"),
+            params![like],
+            |r| u(r, 0),
+        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT fo.id, fo.display, fo.file_count, fo.total_bytes, fo.newest_mtime, x.partners, x.shared
+             FROM {from} ORDER BY x.partners DESC, x.shared DESC, fo.display LIMIT ?2 OFFSET ?3"
+        ))?;
+        let items = st
+            .query_map(params![like, clamp_limit(q.limit), q.offset as i64], |r| {
+                Ok(SetRoot {
+                    folder: FolderRef {
+                        id: u(r, 0)?,
+                        path: r.get(1)?,
+                        file_count: u(r, 2)?,
+                        total_bytes: u(r, 3)?,
+                        newest_mtime: r.get(4)?,
+                    },
+                    partners: u(r, 5)?,
+                    shared: u(r, 6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Page {
+            total,
+            offset: q.offset,
+            items,
+        })
+    }
+
+    /// The tiles of one folder, in name order.
+    fn tiles(&self, folder: u64, limit: u64) -> Result<Vec<TileFile>> {
+        let mut st = self.conn.prepare(
+            "SELECT f.id, f.display, f.size, f.full_group, f.partial_group, f.variant, f.truncated_of, t.size,
+                    g.member_count,
+                    CASE WHEN f.partial_group IS NULL THEN NULL ELSE
+                      (SELECT COUNT(*) FROM files x WHERE x.partial_group = f.partial_group AND x.variant = f.variant) END,
+                    CASE WHEN f.partial_group IS NULL THEN 0 ELSE
+                      EXISTS(SELECT 1 FROM variant_prefix_of p WHERE p.group_id = f.partial_group AND p.longer = f.variant) END
+             FROM files f LEFT JOIN files t ON t.id = f.truncated_of LEFT JOIN groups g ON g.id = f.full_group
+             WHERE f.folder_id = ?1 ORDER BY f.display LIMIT ?2",
+        )?;
+        let v = st
+            .query_map(params![folder as i64, limit as i64], |r| {
+                let (id, display, size) = (u(r, 0)?, r.get::<_, String>(1)?, u(r, 2)?);
+                let (full, partial, variant) = (ou(r, 3)?, ou(r, 4)?, ou(r, 5)?);
+                let (trunc_of, longest) = (ou(r, 6)?, ou(r, 7)?);
+                let members = ou(r, 8)?;
+                let in_variant = ou(r, 9)?;
+                let is_longer: bool = r.get(10)?;
+                let key = match (partial, variant, full) {
+                    (Some(p), Some(v), _) => format!("p{p}.{v}"),
+                    (_, _, Some(g)) => format!("g{g}"),
+                    _ => format!("u{id}"),
+                };
+                let trunc_pct = trunc_of
+                    .and(longest)
+                    .filter(|&l| l > 0)
+                    .map(|l| (size * 100 / l).max(1));
+                let complete = is_longer && trunc_pct.is_none();
+                Ok(TileFile {
+                    id,
+                    name: file_name(&display).to_string(),
+                    size,
+                    key,
+                    copies: in_variant.or(members).unwrap_or(1).max(1),
+                    trunc_pct,
+                    complete,
+                    other_version: partial.is_some() && trunc_pct.is_none() && !complete,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// A folder and the folders that share files with it, each with its tiles.
+    pub fn folder_set(&self, root: u64, q: &SetQuery) -> Result<Option<FolderSet>> {
+        let Some(root_ref) = self.folder_ref(root)? else {
+            return Ok(None);
+        };
+        let files = q.files.clamp(1, 5000);
+        let partners: u64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM folder_pairs WHERE a = ?1 OR b = ?1",
+            [root as i64],
+            |r| u(r, 0),
+        )?;
+        let mut folders = Vec::new();
+        if q.offset == 0 {
+            let tiles = self.tiles(root, files)?;
+            folders.push(SetFolder {
+                shared: tiles.iter().filter(|t| t.copies > 1).count() as u64,
+                partial: tiles
+                    .iter()
+                    .filter(|t| t.trunc_pct.is_some() || t.complete || t.other_version)
+                    .count() as u64,
+                folder: root_ref.clone(),
+                pair_id: None,
+                files: tiles,
+            });
+        }
+        let mut st = self.conn.prepare(
+            "SELECT p.id, CASE WHEN p.a = ?1 THEN p.b ELSE p.a END AS other, p.common,
+                    CASE WHEN p.a = ?1 THEN p.partial_only_b ELSE p.partial_only_a END
+             FROM folder_pairs p JOIN folders fo ON fo.id = (CASE WHEN p.a = ?1 THEN p.b ELSE p.a END)
+             WHERE p.a = ?1 OR p.b = ?1
+             ORDER BY p.common + p.partial_only_a + p.partial_only_b DESC, p.jaccard DESC, fo.display
+             LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows: Vec<(u64, u64, u64, u64)> = st
+            .query_map(
+                params![root as i64, q.limit.clamp(1, 100) as i64, q.offset as i64],
+                |r| Ok((u(r, 0)?, u(r, 1)?, u(r, 2)?, u(r, 3)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        for (pair, other, common, partial) in rows {
+            let Some(folder) = self.folder_ref(other)? else {
+                continue;
+            };
+            folders.push(SetFolder {
+                folder,
+                pair_id: Some(pair),
+                shared: common,
+                partial,
+                files: self.tiles(other, files)?,
+            });
+        }
+        Ok(Some(FolderSet {
+            root: root_ref,
+            partners,
+            offset: q.offset,
+            folders,
+        }))
+    }
+
+    /// Every place where the content of `file` occurs, and its other versions.
+    pub fn copies(&self, file: u64) -> Result<Option<Copies>> {
+        const MAX: usize = 1000;
+        let Some((path, size, full, partial, variant)) = self
+            .conn
+            .query_row(
+                "SELECT display, size, full_group, partial_group, variant FROM files WHERE id = ?1",
+                [file as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        u(r, 1)?,
+                        ou(r, 2)?,
+                        ou(r, 3)?,
+                        ou(r, 4)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let row = |id: u64, path: String, size: u64, kind: &str| CopyRow {
+            file_id: id,
+            path,
+            size,
+            kind: kind.to_string(),
+        };
+        let mut all: Vec<CopyRow> = Vec::new();
+        if let (Some(g), Some(mine)) = (partial, variant) {
+            let mut st = self
+                .conn
+                .prepare("SELECT shorter, longer FROM variant_prefix_of WHERE group_id = ?1")?;
+            let pre: BTreeSet<(u64, u64)> = st
+                .query_map([g as i64], |r| Ok((u(r, 0)?, u(r, 1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut st = self.conn.prepare(
+                "SELECT id, display, size, variant FROM files WHERE partial_group = ?1 ORDER BY display",
+            )?;
+            for r in st.query_map([g as i64], |r| {
+                Ok((u(r, 0)?, r.get::<_, String>(1)?, u(r, 2)?, u(r, 3)?))
+            })? {
+                let (id, p, sz, v) = r?;
+                let kind = if id == file {
+                    "this"
+                } else if v == mine {
+                    "identical"
+                } else if pre.contains(&(v, mine)) {
+                    "truncated"
+                } else if pre.contains(&(mine, v)) {
+                    "complete"
+                } else {
+                    "other"
+                };
+                all.push(row(id, p, sz, kind));
+            }
+        } else if let Some(g) = full {
+            let mut st = self.conn.prepare(
+                "SELECT id, display, size FROM files WHERE full_group = ?1 ORDER BY display",
+            )?;
+            for r in st.query_map([g as i64], |r| {
+                Ok((u(r, 0)?, r.get::<_, String>(1)?, u(r, 2)?))
+            })? {
+                let (id, p, sz) = r?;
+                all.push(row(
+                    id,
+                    p,
+                    sz,
+                    if id == file { "this" } else { "identical" },
+                ));
+            }
+        } else {
+            all.push(row(file, path.clone(), size, "this"));
+        }
+        // this file first, then identical copies, then other versions
+        let rank = |k: &str| match k {
+            "this" => 0,
+            "identical" => 1,
+            "complete" => 2,
+            "truncated" => 3,
+            _ => 4,
+        };
+        all.sort_by(|a, b| {
+            rank(&a.kind)
+                .cmp(&rank(&b.kind))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let copies = all
+            .iter()
+            .filter(|c| c.kind == "this" || c.kind == "identical")
+            .count() as u64;
+        let total = all.len() as u64;
+        all.truncate(MAX);
+        Ok(Some(Copies {
+            file: row(file, path, size, "this"),
+            copies,
+            total,
+            items: all,
+        }))
+    }
+
     pub fn issues(&self, limit: u64) -> Result<Issues> {
         let count = |t: &str| -> Result<u64> {
             Ok(self
@@ -844,6 +1107,14 @@ fn change_row(r: &Row<'_>) -> rusqlite::Result<ChangeRow> {
         size: u(r, 4)?,
         file_id: ou(r, 5)?,
     })
+}
+
+/// The last component of a display path (`\\` separates too on Windows).
+fn file_name(display: &str) -> &str {
+    display
+        .rsplit(|c| c == '/' || (cfg!(windows) && c == '\\'))
+        .next()
+        .unwrap_or(display)
 }
 
 #[cfg(test)]
