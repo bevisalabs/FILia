@@ -179,3 +179,59 @@ export interface PairQuery {
   offset?: number;
   limit?: number;
 }
+
+// Manager (`filia manager`), mirrors crates/filia-manager/src/{manager,history}.rs
+
+export interface RunChanges {
+  new: number;
+  modified: number;
+  moved: number;
+  removed: number;
+  fallback?: string;
+}
+
+export interface Run {
+  started_unix: number;
+  finished_unix: number;
+  ok: boolean;
+  error?: string;
+  report?: string;
+  files: number;
+  bytes_total: number;
+  bytes_read: number;
+  reused_files: number;
+  full_groups: number;
+  partial_groups: number;
+  reclaimable_bytes: number;
+  errors: number;
+  changes?: RunChanges;
+}
+
+export interface RunningInfo {
+  started_unix: number;
+  phase: "walk" | "prefix" | "full" | "folders";
+  done: number;
+  total: number;
+  bytes_done: number;
+  bytes_total: number;
+}
+
+export interface WatchStatus {
+  name: string;
+  paths: string[];
+  every: string | null;
+  exclude: string[];
+  config_error: string | null;
+  start_error: string | null;
+  running: RunningInfo | null;
+  next_run_unix: number | null;
+  has_report: boolean;
+  report_file: string | null;
+  history: Run[];
+}
+
+export interface ManagerStatus {
+  now_unix: number;
+  home: string;
+  watches: WatchStatus[];
+}

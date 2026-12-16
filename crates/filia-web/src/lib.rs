@@ -13,4 +13,4 @@ mod page;
 pub mod server;
 
 pub use export::export_html;
-pub use server::{ServeOptions, Server};
+pub use server::{Reports, ServeOptions, Server, SharedStore, SingleReport, random_token};

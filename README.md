@@ -18,9 +18,17 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## Status
 
-Milestones 1–4 are implemented: the scan pipeline, folder analysis, the SQLite
+Milestones 1–5 are implemented: the scan pipeline, folder analysis, the SQLite
 result file, a read-only web UI, an offline HTML export, rescans after changes on disk,
-and exclude patterns.
+exclude patterns, a manager for recurring scans, and release builds.
+
+## Download
+
+Release builds for Linux (x86_64, aarch64; static, any distribution), macOS (Apple silicon,
+Intel) and Windows (x86_64) are attached to each
+[GitHub release](https://github.com/mrwiora/FILia/releases), with `SHA256SUMS.txt`.
+One file, no installation: unpack and run `filia`. To publish a release, push a tag that
+matches the version in `Cargo.toml`, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
 
 ## Usage
 
@@ -45,6 +53,26 @@ Unchanged files are not read again. Renamed and moved files are recognized (by i
 size + date + the first 50 KB), and the report lists what is new, modified, moved and
 removed; `filia serve` shows it on a **Changes** page. `--rehash` reads everything again.
 Details: [architecture, section 6.1](docs/ARCHITECTURE.md#61-rescan-after-changes-on-disk--m4).
+
+### Watched folders and recurring scans
+
+```sh
+filia watch add photos ~/Pictures /mnt/backup/Pictures --every 1d -x '*.tmp'
+filia watch add docs ~/Documents --every 6h
+filia watch list            # last and next scan of every watch
+filia manager               # scans on schedule and serves all results; Ctrl+C stops it
+```
+
+`filia manager` runs in the foreground: start it in a terminal, tmux, or your system's
+autostart. Every scan after the first is a rescan of the previous result, so unchanged
+files are not read again. The web page (http://127.0.0.1:7676, the exact login URL is
+printed) shows a **Watches** page with the status and history of each watch, and each
+watch's latest result. Watches are changed only on the command line (`filia watch add …
+--force`, `filia watch remove`) or by editing their `.toml` file; the manager picks up
+changes without a restart. `filia watch run NAME` scans one now. Watches and results live in
+`~/.local/share/filia` (Linux), `~/Library/Application Support/filia` (macOS) or
+`%APPDATA%\filia` (Windows); `--home DIR` or `FILIA_HOME` choose another folder.
+Details: [section 6.3](docs/ARCHITECTURE.md#63-manager-watched-folders-and-recurring-scans--m5).
 
 ### Excluding files and folders
 
@@ -110,7 +138,9 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/exclude.rs` | Name and path patterns, `.filiaignore` per root, excluded folders never entered, invalid patterns |
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
+| `filia-manager/tests/manager.rs` | Watch files, runs as rescans with history and pruning of old results, failed runs, locking against parallel scans, the scheduler, the kept token |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
 | `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, export page |
 | `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, options, overwrite protection, error handling |
+| `ui/e2e/manager.spec.ts` | `filia manager` in Chromium: Watches page, browsing a watch's result, deep links |
 | `ui/e2e/ui.spec.ts` | Generates a library, scans it, and runs the same checks in Chromium against `filia serve` and the exported HTML: lists match the SQL results, filters, partial-match variants, the folder suggestion, dark mode, no console errors or CSP violations |

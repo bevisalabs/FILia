@@ -297,3 +297,74 @@ async fn real_server_binds_to_loopback_and_shuts_down() {
     tx.send(()).unwrap();
     handle.await.unwrap().unwrap();
 }
+
+/// Several named reports (the manager): `?w=` selects one, `/api/manager`
+/// shows the status; `filia serve` has neither.
+#[tokio::test]
+async fn named_reports_are_selected_with_w() {
+    use filia_web::{Reports, SharedStore};
+    use std::sync::{Arc, Mutex};
+
+    struct Two(SharedStore, SharedStore);
+    impl Reports for Two {
+        fn store(&self, name: Option<&str>) -> Option<SharedStore> {
+            match name? {
+                "a" => Some(Arc::clone(&self.0)),
+                "b" => Some(Arc::clone(&self.1)),
+                _ => None,
+            }
+        }
+        fn status(&self) -> Option<serde_json::Value> {
+            Some(serde_json::json!({ "watches": [{ "name": "a" }, { "name": "b" }] }))
+        }
+    }
+    let fa = fixture();
+    let tb = filia_testkit::Tree::new();
+    tb.write("one/x.txt", b"same");
+    tb.write("two/x.txt", b"same");
+    let rb = filia_core::scan(&[tb.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    let pb = fa._dir.path().join("b.filia");
+    write_report(&rb, &pb).unwrap();
+    let open = |p: &std::path::Path| Arc::new(Mutex::new(Store::open(p).unwrap()));
+    let app = filia_web::server::router_with(
+        Arc::new(Two(open(&fa.path), open(&pb))),
+        TOKEN.into(),
+        vec![HOST.into()],
+    );
+    let c = session();
+    let get = |uri: &'static str| send(&app, "GET", uri, Some(HOST), Some(&c));
+
+    let (s, _, a) = get("/api/overview?w=a").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, _, b) = get("/api/overview?w=b").await;
+    let files =
+        |j: &str| serde_json::from_str::<serde_json::Value>(j).unwrap()["stats"]["files"].clone();
+    assert_eq!(files(&b), 2);
+    assert_ne!(files(&a), files(&b));
+    assert_eq!(get("/api/groups?w=b&kind=full").await.0, StatusCode::OK);
+    assert_eq!(get("/api/overview?w=c").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get("/api/overview").await.0, StatusCode::NOT_FOUND);
+    let (s, _, st) = get("/api/manager").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(st.contains("\"watches\""));
+    assert_eq!(
+        send(&app, "GET", "/api/manager", Some(HOST), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // `filia serve`: no names, no manager status
+    let single = app_single(&fa);
+    let c = session();
+    let (st, _, body) = send(&single, "GET", "/api/manager", Some(HOST), Some(&c)).await;
+    assert_eq!((st, body.as_str()), (StatusCode::OK, "null"));
+    assert_eq!(
+        send(&single, "GET", "/api/overview?w=a", Some(HOST), Some(&c))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+fn app_single(f: &Fixture) -> Router {
+    app(f)
+}

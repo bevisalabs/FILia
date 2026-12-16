@@ -10,7 +10,7 @@ modifies files. File actions are out of scope for now.
 **Targets:** Linux (required), macOS and Windows. Sizing target: about 300,000 files
 and 1 TB per scan, reading at full speed (no I/O throttling).
 
-Status: **M1–M4 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
+Status: **M1–M5 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, a manager for recurring scans, release builds, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
 
 ---
 
@@ -82,7 +82,8 @@ filia/
 │   │   ├── read.rs            #   Store: read-only, paged queries, snapshot
 │   │   └── view.rs            #   JSON shapes shared by the API and the HTML export
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
-│   └── filia-cli/             # clap commands: scan, serve, export; progress bars
+│   ├── filia-manager/         # watches, scheduled rescans, history (6.3)          [M5]
+│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
 │   ├── src/components/        #   Overview, Groups, GroupDetail, Pairs, PairDetail, Issues
@@ -332,6 +333,67 @@ Code: `filia-core/src/exclude.rs` (`globset`), applied in the walk through jwalk
 
 ---
 
+### 6.3 Manager: watched folders and recurring scans  [M5]
+
+```
+filia watch add photos ~/Pictures /mnt/backup/Pictures --every 1d -x '*.tmp'
+filia watch list                 # last and next scan, newest result file
+filia watch run photos           # scan now, in the foreground
+filia watch remove photos        # results are kept unless --delete-results
+filia manager                    # runs the schedule and serves all results (foreground)
+```
+
+**Decisions (from the user):** watches are managed **on the command line only**; the web
+page stays **read-only** and shows their status. `filia manager` runs **in the foreground**;
+starting it at login (systemd, launchd, Task Scheduler, tmux, …) is left to the user.
+
+**Home folder** (`--home DIR`, else `$FILIA_HOME`, else `~/.local/share/filia` on Linux,
+`~/Library/Application Support/filia` on macOS, `%APPDATA%\filia` on Windows):
+
+```
+watches/<name>.toml            one file per watch, written by `filia watch add`, editable by hand
+results/<name>/<UTC time>.filia   result files, newest last; the oldest beyond `keep` are deleted
+results/<name>/history.jsonl   one line per run: times, ok/error, counts, changes
+results/<name>/lock            held while a scan of the watch runs (OS file lock)
+manager.token                  the manager's session token (owner-only), so its URL stays stable
+```
+
+```toml
+# watches/photos.toml
+paths = ["/home/me/Pictures", "/mnt/backup/Pictures"]
+every = "1d"          # 30m, 6h, 1d, 1w; minimum 1 minute
+exclude = ["*.tmp"]
+ignore_files = true   # apply .filiaignore
+prefix_size = 51200
+min_size = 0
+follow_symlinks = false
+keep = 10             # result files kept
+```
+
+**Scans.** Every run after the first is a **rescan of the previous result** (6.1), so a daily
+scan of an unchanged 1 TB set reads almost nothing. A watch is due `every` after the start of
+its last run; a new watch is due at once. The manager checks every 30 s, reads the watch files
+again each time (changes need no restart), and runs **one scan at a time** at full speed (the
+scans of different watches would compete for the same disks). `filia watch run` and the
+manager never scan the same watch at once: each run holds an OS file lock, which the OS releases
+even if the process is killed. A run that fails (e.g. a disk not mounted) is recorded in the
+history and retried at the next due time. A result is written atomically; a scan interrupted
+by stopping the manager leaves only a partial file, removed by the next run.
+
+**Web server.** One server for all watches (default port 7676, loopback). The UI asks
+`/api/manager` at start; for `filia manager` it shows a **Watches** page (paths, schedule,
+running scan with phase and progress, last result, history) and each watch's latest result under
+`#/w/<name>/…`, with the same pages as `filia serve`. API requests select the watch with `?w=<name>`.
+For `filia serve`, `/api/manager` answers `null` and the UI is unchanged. Everything stays GET-only.
+
+Code: `filia-manager` (`watch.rs` config, `run.rs` one run, `history.rs`, `manager.rs`
+scheduler + `Reports` for the web server), `filia-cli/src/watch.rs` (commands). Tests:
+`filia-manager/tests/manager.rs` (configuration, rescans with history and pruning, failures,
+locking, scheduler, token), web tests for named reports, CLI tests for `watch` and `manager`,
+and Playwright tests for the Watches page and browsing a watch's result.
+
+---
+
 ## 7. Web UI  [M3]
 
 **Stack:** Svelte 5 (runes) + TypeScript + Vite + Tailwind CSS 4, built by
@@ -421,6 +483,9 @@ filia scan <PATH>... [-o report.filia|report.json|-] [--force] [--prefix-size 50
 filia scan [<PATH>...] --update previous.filia [--rehash] ...
 filia serve  report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
 filia export report.filia [--html out.html] [--json out.json [--pretty]] [--force]
+filia watch add NAME PATH... [--every 1d] [-x PATTERN]... [--keep 10] [--force] [--home DIR]
+filia watch list | run NAME...|--all | remove NAME [--delete-results]      [--home DIR]
+filia manager [--port 7676] [--bind 127.0.0.1] [--no-open] [--home DIR]
 
 planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
 ```
@@ -444,7 +509,8 @@ planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.f
 | serde / serde_json | 1.0.230 / 1.0.157 | API and exports |
 | indicatif | 0.18.6 | Progress bars |
 | same-file / dunce | 1.0.6 / 1.0.5 | Windows hardlink identity, non-verbatim Windows paths |
-| thiserror / anyhow / tracing | 2.0.21 / 1.0.105 / 0.1.45 | Errors (lib / bin), logging |
+| thiserror / anyhow | 2.0.21 / 1.0.105 | Errors (lib / bin) |
+| toml | 1.2.3 | Watch configuration files |
 
 **UI** (Node 22 at build time only, not needed at runtime)
 
@@ -474,6 +540,13 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 * CI: fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows; a UI job runs
   svelte-check, rebuilds the bundle, checks the committed copy is current, and runs Playwright.
   Planned: cargo-deny.
+* **Releases** (`.github/workflows/release.yml`): pushing a tag `vX.Y.Z` checks that it
+  matches the version in `Cargo.toml`, that the UI bundle is current and that the tests pass;
+  then builds `filia` for Linux x86_64 and aarch64 (static musl binaries, run on any
+  distribution), macOS arm64 and x86_64, and Windows x86_64; runs a smoke scan with each; and
+  publishes a GitHub release with `.tar.gz`/`.zip` archives and `SHA256SUMS.txt`. Tags with a
+  `-` (`v1.0.0-rc.1`) become pre-releases. A change to the workflow on a branch runs the same
+  build as a dry run, without publishing. Release builds use LTO and are stripped (≈ 7 MB).
 
 ---
 
@@ -484,7 +557,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
    Still planned: `--verify`.
 3. **M3 – Web UI (done):** `filia serve`, overview, duplicates, folder comparison, issues, offline HTML export.
 4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); `--exclude`, `--exclude-from`, `.filiaignore` (6.2).
-5. **M5 – Extras:** recursive folder trees, more hashers, similar-image stage.
+5. **M5 – Manager and releases (done):** `filia watch`, `filia manager` with scheduled rescans and a Watches page (6.3); release pipeline (12).
+6. **M6 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
 
 Out of scope for now: deleting, moving or linking files.
 

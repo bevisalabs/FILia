@@ -94,14 +94,14 @@
     <Loading {error} />
   {:else}
     <div class="overflow-x-auto rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-      <table class="w-full text-sm">
+      <table class="w-full table-fixed text-sm">
         <thead class="border-b border-zinc-200 text-left text-xs uppercase tracking-wide text-zinc-500 dark:border-zinc-800">
           <tr>
-            <th class="px-4 py-2 font-medium">Kind</th>
+            <th class="w-32 px-4 py-2 font-medium">Kind</th>
             <th class="px-4 py-2 font-medium">File</th>
-            <th class="px-4 py-2 text-right font-medium">Copies</th>
-            <th class="px-4 py-2 text-right font-medium">Size</th>
-            <th class="px-4 py-2 text-right font-medium">Reclaimable</th>
+            <th class="w-24 px-4 py-2 text-right font-medium">Copies</th>
+            <th class="w-28 px-4 py-2 text-right font-medium">Size</th>
+            <th class="w-32 px-4 py-2 text-right font-medium">Reclaimable</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800">

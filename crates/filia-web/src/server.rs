@@ -1,4 +1,5 @@
-//! Local, read-only HTTP server for a result file.
+//! Local, read-only HTTP server for one result file (`filia serve`) or for the
+//! latest results of several watched folder sets (`filia manager`).
 //!
 //! Security model:
 //! * binds to loopback by default; every request must carry a `Host` header
@@ -6,7 +7,8 @@
 //! * a random 256-bit session token, handed over once via `/auth?token=…` and
 //!   then kept in an `HttpOnly; SameSite=Strict` cookie (other local users and
 //!   other web sites cannot read the API),
-//! * GET only; the store is opened read-only and the scanned files are never touched,
+//! * GET only; result files are opened read-only and the scanned files are never touched;
+//!   the manager's status is read-only too (watches are managed on the command line),
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
 use crate::page::{INDEX_HTML, server_csp};
@@ -45,6 +47,9 @@ pub struct ServeOptions {
     pub bind: IpAddr,
     /// 0 = pick a free port.
     pub port: u16,
+    /// Session token; `None` = a new random one. The manager keeps its token so
+    /// that its URL stays the same across restarts.
+    pub token: Option<String>,
 }
 
 impl Default for ServeOptions {
@@ -52,15 +57,45 @@ impl Default for ServeOptions {
         Self {
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 0,
+            token: None,
         }
     }
 }
 
+/// A result file shared by concurrent requests.
+pub type SharedStore = Arc<Mutex<Store>>;
+
+/// What the server shows: one result file, or several named ones.
+pub trait Reports: Send + Sync + 'static {
+    /// The store for `name` (the `w` query parameter); `None` asks for the
+    /// single report of `filia serve`.
+    fn store(&self, name: Option<&str>) -> Option<SharedStore>;
+    /// Read-only status for `/api/manager`; `None` (`null`) outside the manager.
+    fn status(&self) -> Option<serde_json::Value> {
+        None
+    }
+}
+
+/// The single result file of `filia serve`.
+pub struct SingleReport(pub SharedStore);
+
+impl Reports for SingleReport {
+    fn store(&self, name: Option<&str>) -> Option<SharedStore> {
+        name.is_none().then(|| Arc::clone(&self.0))
+    }
+}
+
 struct AppState {
-    store: Mutex<Store>,
+    reports: Arc<dyn Reports>,
     token: String,
     /// Accepted `Host` header values.
     hosts: Vec<String>,
+}
+
+/// Selects a report of the manager: `?w=<name>`.
+#[derive(Deserialize)]
+struct Which {
+    w: Option<String>,
 }
 
 /// A bound, not yet running server.
@@ -71,7 +106,8 @@ pub struct Server {
     token: String,
 }
 
-fn random_token() -> Result<String, Error> {
+/// A new random session token (256 bit, hex).
+pub fn random_token() -> Result<String, Error> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| Error::Random(e.to_string()))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -92,13 +128,24 @@ impl Server {
     /// Opens the result file and binds the listener.
     pub async fn bind(report: &Path, opts: &ServeOptions) -> Result<Self, Error> {
         let store = Store::open(report)?;
+        Self::bind_reports(Arc::new(SingleReport(Arc::new(Mutex::new(store)))), opts).await
+    }
+
+    /// Binds the listener for any set of reports (used by the manager).
+    pub async fn bind_reports(
+        reports: Arc<dyn Reports>,
+        opts: &ServeOptions,
+    ) -> Result<Self, Error> {
         let addr = SocketAddr::new(opts.bind, opts.port);
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .map_err(|source| Error::Bind { addr, source })?;
         let addr = listener.local_addr()?;
-        let token = random_token()?;
-        let router = router(store, token.clone(), allowed_hosts(addr));
+        let token = match &opts.token {
+            Some(t) => t.clone(),
+            None => random_token()?,
+        };
+        let router = router_with(reports, token.clone(), allowed_hosts(addr));
         Ok(Self {
             listener,
             router,
@@ -128,10 +175,19 @@ impl Server {
     }
 }
 
-/// The application; public for tests.
+/// The application for one result file; public for tests.
 pub fn router(store: Store, token: String, hosts: Vec<String>) -> Router {
+    router_with(
+        Arc::new(SingleReport(Arc::new(Mutex::new(store)))),
+        token,
+        hosts,
+    )
+}
+
+/// The application for any set of reports; public for tests.
+pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>) -> Router {
     let state = Arc::new(AppState {
-        store: Mutex::new(store),
+        reports,
         token,
         hosts,
     });
@@ -143,6 +199,7 @@ pub fn router(store: Store, token: String, hosts: Vec<String>) -> Router {
         .route("/pairs/{id}", get(pair))
         .route("/issues", get(issues))
         .route("/changes", get(changes))
+        .route("/manager", get(manager))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -193,7 +250,7 @@ async fn require_session(State(st): State<Arc<AppState>>, req: Request, next: Ne
         Some(t) if same(t, &st.token) => next.run(req).await,
         _ => (
             StatusCode::UNAUTHORIZED,
-            "session required: open the URL printed by `filia serve`",
+            "session required: open the URL printed by `filia serve` or `filia manager`",
         )
             .into_response(),
     }
@@ -249,13 +306,16 @@ async fn auth(State(st): State<Arc<AppState>>, Query(q): Query<AuthQuery>) -> Re
 }
 
 /// Runs a store query on the blocking pool and maps errors to HTTP statuses.
-async fn query<T, F>(st: Arc<AppState>, f: F) -> Response
+async fn query<T, F>(st: Arc<AppState>, which: Which, f: F) -> Response
 where
     T: serde::Serialize + Send + 'static,
     F: FnOnce(&Store) -> filia_store::Result<Option<T>> + Send + 'static,
 {
+    let Some(store) = st.reports.store(which.w.as_deref()) else {
+        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+    };
     let res = tokio::task::spawn_blocking(move || {
-        let store = st.store.lock().unwrap_or_else(|p| p.into_inner());
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
         f(&store)
     })
     .await;
@@ -270,30 +330,39 @@ where
     }
 }
 
-async fn overview(State(st): State<Arc<AppState>>) -> Response {
-    query(st, |s| s.overview().map(Some)).await
+type St = State<Arc<AppState>>;
+type W = Query<Which>;
+
+async fn overview(State(st): St, Query(w): W) -> Response {
+    query(st, w, |s| s.overview().map(Some)).await
 }
 
-async fn groups(State(st): State<Arc<AppState>>, Query(q): Query<GroupQuery>) -> Response {
-    query(st, move |s| s.groups(&q).map(Some)).await
+async fn groups(State(st): St, Query(w): W, Query(q): Query<GroupQuery>) -> Response {
+    query(st, w, move |s| s.groups(&q).map(Some)).await
 }
 
-async fn group(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<u64>) -> Response {
-    query(st, move |s| s.group(id)).await
+async fn group(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
+    query(st, w, move |s| s.group(id)).await
 }
 
-async fn pairs(State(st): State<Arc<AppState>>, Query(q): Query<PairQuery>) -> Response {
-    query(st, move |s| s.pairs(&q).map(Some)).await
+async fn pairs(State(st): St, Query(w): W, Query(q): Query<PairQuery>) -> Response {
+    query(st, w, move |s| s.pairs(&q).map(Some)).await
 }
 
-async fn pair(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<u64>) -> Response {
-    query(st, move |s| s.pair(id)).await
+async fn pair(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
+    query(st, w, move |s| s.pair(id)).await
 }
 
-async fn issues(State(st): State<Arc<AppState>>) -> Response {
-    query(st, |s| s.issues(10_000).map(Some)).await
+async fn issues(State(st): St, Query(w): W) -> Response {
+    query(st, w, |s| s.issues(10_000).map(Some)).await
 }
 
-async fn changes(State(st): State<Arc<AppState>>, Query(q): Query<ChangeQuery>) -> Response {
-    query(st, move |s| s.changes(&q).map(Some)).await
+async fn changes(State(st): St, Query(w): W, Query(q): Query<ChangeQuery>) -> Response {
+    query(st, w, move |s| s.changes(&q).map(Some)).await
+}
+
+/// The manager's status, or `null` for `filia serve` (not an error: the UI asks
+/// on every start which of the two it talks to).
+async fn manager(State(st): St) -> Response {
+    Json(st.reports.status()).into_response()
 }

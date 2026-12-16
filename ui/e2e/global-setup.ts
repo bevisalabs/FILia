@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,17 +35,15 @@ export default async function setup() {
   execFileSync(bin, ["scan", root, "--update", first, "--exclude", "*.tmp", "-o", db, "-q"]);
   execFileSync(bin, ["export", db, "--html", exportFile]);
 
-  const child = spawn(bin, ["serve", db, "--no-open"], { stdio: ["ignore", "ignore", "pipe"], detached: false });
-  const loginUrl = await new Promise<string>((ok, fail) => {
-    let buf = "";
-    child.stderr!.on("data", (d: Buffer) => {
-      buf += d.toString();
-      const m = /Open: (\S+)/.exec(buf);
-      if (m?.[1]) ok(m[1]);
-    });
-    child.on("exit", (c) => fail(new Error(`filia serve exited (${c}): ${buf}`)));
-  });
+  const { child, loginUrl } = await start(bin, ["serve", db, "--no-open"]);
   const origin = new URL(loginUrl).origin;
+
+  // the manager: two watches, each scanned once; long poll, so nothing is rescanned
+  const home = join(dir, "home");
+  execFileSync(bin, ["watch", "add", "library", root, "--home", home]);
+  execFileSync(bin, ["watch", "add", "docs", p("Documents"), "--every", "6h", "--home", home]);
+  execFileSync(bin, ["watch", "run", "--all", "-q", "--home", home]);
+  const mgr = await start(bin, ["manager", "--home", home, "--port", "0", "--no-open", "--poll", "3600"]);
 
   // reference results straight from the server API (SQL)
   const login = await fetch(loginUrl, { redirect: "manual" });
@@ -60,7 +58,26 @@ export default async function setup() {
   const pairLists: Record<string, string[]> = {};
   for (const q of PAIR_QUERIES) pairLists[q] = (await api(`pairs?${q}&limit=20`)).items.map((p: { a: { path: string }; b: { path: string } }) => `${p.a.path}|${p.b.path}`);
 
-  const state: State = { dir, root, loginUrl, origin, exportFile, pid: child.pid!, groupLists, pairLists };
+  const state: State = {
+    dir, root, loginUrl, origin, exportFile, pid: child.pid!, groupLists, pairLists,
+    manager: { loginUrl: mgr.loginUrl, origin: new URL(mgr.loginUrl).origin, pid: mgr.child.pid! },
+  };
   writeFileSync(STATE_FILE, JSON.stringify(state));
   child.unref();
+  mgr.child.unref();
+}
+
+/** Starts `filia serve` or `filia manager` and waits for its login URL. */
+async function start(bin: string, args: string[]): Promise<{ child: ChildProcess; loginUrl: string }> {
+  const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], detached: false });
+  const loginUrl = await new Promise<string>((ok, fail) => {
+    let buf = "";
+    child.stderr!.on("data", (d: Buffer) => {
+      buf += d.toString();
+      const m = /Open: (\S+)/.exec(buf);
+      if (m?.[1]) ok(m[1]);
+    });
+    child.on("exit", (c) => fail(new Error(`filia ${args[0]} exited (${c}): ${buf}`)));
+  });
+  return { child, loginUrl };
 }

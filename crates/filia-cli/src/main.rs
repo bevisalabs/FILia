@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod progress;
+mod watch;
 
 #[derive(Parser)]
 #[command(
@@ -28,6 +29,10 @@ enum Command {
     Serve(ServeArgs),
     /// Convert a result file to a self-contained HTML page or to JSON.
     Export(ExportArgs),
+    /// Manage watched folder sets that `filia manager` rescans on a schedule.
+    Watch(watch::WatchArgs),
+    /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
+    Manager(watch::ManagerArgs),
 }
 
 #[derive(clap::Args)]
@@ -115,7 +120,7 @@ struct ExportArgs {
 }
 
 /// Accepts `51200`, `50K`, `50KiB`, `1M`, `1MiB` (binary units).
-fn size_bytes(s: &str) -> Result<u64, String> {
+pub(crate) fn size_bytes(s: &str) -> Result<u64, String> {
     let s = s.trim();
     let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
@@ -136,6 +141,8 @@ fn main() -> Result<()> {
         Command::Scan(args) => scan(args),
         Command::Serve(args) => serve(args),
         Command::Export(args) => export(args),
+        Command::Watch(args) => watch::watch(args),
+        Command::Manager(args) => watch::manager(args),
     }
 }
 
@@ -298,6 +305,7 @@ fn serve(a: ServeArgs) -> Result<()> {
         let opts = filia_web::ServeOptions {
             bind: a.bind,
             port: a.port,
+            token: None,
         };
         let server = filia_web::Server::bind(&a.report, &opts).await?;
         let url = server.login_url();
@@ -318,7 +326,7 @@ fn serve(a: ServeArgs) -> Result<()> {
 }
 
 /// Best effort; the URL is printed anyway. The URL only contains [a-z0-9:/.?=].
-fn open_browser(url: &str) {
+pub(crate) fn open_browser(url: &str) {
     let cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(url).spawn()
     } else if cfg!(windows) {

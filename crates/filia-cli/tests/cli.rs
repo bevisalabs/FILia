@@ -437,3 +437,175 @@ fn exclude_from_file_and_invalid_patterns() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("a[b"), "{}", stderr(&o));
 }
+
+fn watch_cmd(home: &Path, args: &[&str]) -> Output {
+    filia()
+        .arg("watch")
+        .args(args)
+        .arg("--home")
+        .arg(home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn watches_are_added_listed_run_and_removed() {
+    let lib = generate_library(51, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let root = lib.tree.root().to_str().unwrap();
+
+    let o = watch_cmd(&home, &["add", "lib", root, "--every", "6h", "-x", "*.log"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let toml = std::fs::read_to_string(home.join("watches/lib.toml")).unwrap();
+    assert!(
+        toml.contains("every = \"6h\"") && toml.contains("\"*.log\""),
+        "{toml}"
+    );
+    let o = watch_cmd(&home, &["add", "lib", root]);
+    assert!(!o.status.success(), "no silent replacement");
+    assert!(stderr(&o).contains("--force"));
+    let o = watch_cmd(&home, &["add", "bad name", root]);
+    assert!(!o.status.success());
+    let o = watch_cmd(&home, &["add", "x", root, "--every", "5s"]);
+    assert!(
+        stderr(&o).contains("shorter than one minute"),
+        "{}",
+        stderr(&o)
+    );
+
+    let o = watch_cmd(&home, &["list"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("lib  (every 6h)") && out.contains("not scanned yet"),
+        "{out}"
+    );
+
+    let o = watch_cmd(&home, &["run", "lib", "-q"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("identical groups"), "{}", stderr(&o));
+    let o = watch_cmd(&home, &["run", "--all", "-q"]);
+    assert!(
+        stderr(&o).contains("changes: 0 new"),
+        "second run is a rescan: {}",
+        stderr(&o)
+    );
+
+    let out = String::from_utf8_lossy(&watch_cmd(&home, &["list"]).stdout).into_owned();
+    assert!(
+        out.contains("last scan:") && out.contains("result: "),
+        "{out}"
+    );
+    let result = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("result: "))
+        .unwrap();
+    // the result is a normal result file
+    let json = dir.path().join("r.json");
+    let o = filia()
+        .args(["export", result, "--json"])
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(read_report(&json)["stats"]["files"].as_u64().unwrap() > 10);
+
+    let o = watch_cmd(&home, &["remove", "lib"]);
+    assert!(o.status.success());
+    assert!(home.join("results/lib").exists(), "results are kept");
+    let o = watch_cmd(&home, &["run", "lib"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
+}
+
+#[test]
+fn manager_scans_due_watches_and_serves_them_read_only() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let lib = generate_library(52, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let o = watch_cmd(
+        &home,
+        &[
+            "add",
+            "lib",
+            lib.tree.root().to_str().unwrap(),
+            "--every",
+            "1h",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+
+    let mut child = filia()
+        .args([
+            "manager",
+            "--port",
+            "0",
+            "--no-open",
+            "--poll",
+            "1",
+            "--home",
+        ])
+        .arg(&home)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let url = loop {
+        let l = lines.next().expect("manager exited early").unwrap();
+        if let Some(u) = l.strip_prefix("Open: ") {
+            break u.to_string();
+        }
+    };
+    // keep draining the log so the manager never blocks on a full pipe
+    std::thread::spawn(move || for _ in lines {});
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    let host = host.to_string();
+    let request = |path: &str, cookie: Option<&str>| -> String {
+        let mut s = std::net::TcpStream::connect(&host).unwrap();
+        let cookie = cookie
+            .map(|c| format!("Cookie: {c}\r\n"))
+            .unwrap_or_default();
+        write!(
+            s,
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{cookie}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let login = request(path, None);
+    let cookie = login
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_string();
+    assert!(request("api/manager", None).starts_with("HTTP/1.1 401"));
+
+    // the first scan is due at once
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let st = request("api/manager", Some(&cookie));
+        if st.contains("\"has_report\":true") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no scan: {st}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let ov = request("api/overview?w=lib", Some(&cookie));
+    assert!(
+        ov.starts_with("HTTP/1.1 200") && ov.contains("\"full_groups\""),
+        "{ov}"
+    );
+    assert!(request("api/overview?w=nope", Some(&cookie)).starts_with("HTTP/1.1 404"));
+    assert!(request("api/overview", Some(&cookie)).starts_with("HTTP/1.1 404"));
+
+    // the token is kept: the same URL works after a restart
+    let token = std::fs::read_to_string(home.join("manager.token")).unwrap();
+    assert!(url.ends_with(token.trim()));
+    child.kill().unwrap();
+    let _ = child.wait();
+}

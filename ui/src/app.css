@@ -26,6 +26,7 @@
   --cat-3: #00b894; /* complete version */
   --cat-4: #f2a600; /* diverged version */
   --critical: #dc3c3d;
+  --warning: #fbb315;
   --meter-track: #e8e8e8;
 }
 @media (prefers-color-scheme: dark) {

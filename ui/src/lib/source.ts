@@ -1,5 +1,5 @@
 import type {
-  ChangeQuery, ChangeRow, GroupDetail, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
+  ChangeQuery, ChangeRow, GroupDetail, ManagerStatus, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
 
@@ -23,19 +23,31 @@ export class ApiError extends Error {
   }
 }
 
-class ApiSource implements DataSource {
+async function apiGet<T>(path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") qs.set(k, String(v));
+  }
+  const url = `/api/${path}${qs.size ? `?${qs}` : ""}`;
+  // the session cookie (HttpOnly, SameSite=Strict) authenticates
+  const res = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
+  if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
+  return (await res.json()) as T;
+}
+
+/** Status of `filia manager`; `null` when served by `filia serve`. */
+export function managerStatus(): Promise<ManagerStatus | null> {
+  return apiGet<ManagerStatus | null>("manager");
+}
+
+export class ApiSource implements DataSource {
   readonly mode = "server" as const;
 
-  private async get<T>(path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
-    const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== "") qs.set(k, String(v));
-    }
-    const url = `/api/${path}${qs.size ? `?${qs}` : ""}`;
-    // the session cookie (HttpOnly, SameSite=Strict) authenticates
-    const res = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
-    if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
-    return (await res.json()) as T;
+  /** `watch`: a watch of the manager; none for `filia serve`. */
+  constructor(private watch: string | null = null) {}
+
+  private get<T>(path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
+    return apiGet<T>(path, this.watch ? { ...params, w: this.watch } : params);
   }
 
   overview() { return this.get<Overview>("overview"); }

@@ -3,6 +3,8 @@ import { loadState } from "./state";
 
 export default async function teardown() {
   const s = loadState();
-  try { process.kill(s.pid); } catch { /* already gone */ }
+  for (const pid of [s.pid, s.manager.pid]) {
+    try { process.kill(pid); } catch { /* already gone */ }
+  }
   rmSync(s.dir, { recursive: true, force: true });
 }

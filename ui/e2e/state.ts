@@ -8,6 +8,8 @@ export interface State {
   origin: string;
   exportFile: string;
   pid: number;
+  /** `filia manager` with the watches "library" and "docs". */
+  manager: { loginUrl: string; origin: string; pid: number };
   /** first_path of the first rows per groups query string, from the server API (SQL). */
   groupLists: Record<string, string[]>;
   pairLists: Record<string, string[]>;
