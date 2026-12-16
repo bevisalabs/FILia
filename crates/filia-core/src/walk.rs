@@ -40,7 +40,7 @@ pub fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     }
     let mut canon = Vec::with_capacity(roots.len());
     for r in roots {
-        let c = std::fs::canonicalize(r).map_err(|source| Error::Root {
+        let c = dunce::canonicalize(r).map_err(|source| Error::Root {
             path: r.clone(),
             source,
         })?;
