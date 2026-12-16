@@ -407,3 +407,27 @@ fn ambiguous_moves_reuse_nothing_they_cannot_prove() {
     assert!(moved.full_dup, "proven by reading it, not by guessing");
     assert!(re.stats.full_hashed_files >= 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn files_in_a_folder_that_became_unreadable_are_not_reported_as_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tree::new();
+    t.write("open/a.txt", b"a");
+    t.write("locked/b.txt", b"b");
+    t.write("locked/c.txt", b"c");
+    t.age_all(HOUR);
+    let o = ScanOptions::default();
+    let first = scan(&t, &o);
+    let locked = t.path("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::read_dir(&locked).is_err(); // not when running as root
+    let re = rescan(&t, &o, &first);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if unreadable {
+        let c = re.changes.unwrap();
+        assert!(c.removed.is_empty(), "{:?}", c.removed);
+        assert_eq!(c.dropped, 2);
+        assert_eq!(re.errors.len(), 1);
+    }
+}

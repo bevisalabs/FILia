@@ -4,10 +4,11 @@
 use crate::error::{Error, Result};
 use crate::exclude::{self, Excluder, IGNORE_FILE};
 use crate::model::ScanIssue;
+use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Default)]
@@ -121,6 +122,10 @@ pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOu
         ..WalkOutput::default()
     };
     let excluded_count = Arc::new(AtomicU64::new(0));
+    // jwalk keeps the error of a folder it cannot read to itself; folders that were
+    // found but never read are reported as errors after the walk
+    let read_ok: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
+    let mut found_dirs: Vec<PathBuf> = Vec::new();
     for (root, ex) in &rules.roots {
         let parallelism = match opts.threads {
             Some(n) => jwalk::Parallelism::RayonNewPool(n.max(1)),
@@ -136,7 +141,12 @@ pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOu
         {
             // excluded entries are dropped before jwalk descends into them
             let (root, ex, count) = (root.clone(), Arc::clone(ex), Arc::clone(&excluded_count));
+            let read_ok = Arc::clone(&read_ok);
             walker = walker.process_read_dir(move |_depth, dir, _state, children| {
+                read_ok
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(dir.to_path_buf());
                 let Ok(base) = dir.strip_prefix(&root) else {
                     return;
                 };
@@ -168,6 +178,9 @@ pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOu
                     continue;
                 }
             };
+            if entry.depth > 0 && entry.file_type().is_dir() {
+                found_dirs.push(entry.path());
+            }
             // With follow_links=false a symlink reports file_type symlink and is skipped here.
             if !entry.file_type().is_file() {
                 continue;
@@ -188,6 +201,16 @@ pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOu
         }
     }
     out.excluded = excluded_count.load(Ordering::Relaxed);
+    let read_ok = read_ok.lock().unwrap_or_else(|e| e.into_inner());
+    for d in found_dirs {
+        if !read_ok.contains(&d) {
+            let message = match std::fs::read_dir(&d) {
+                Err(e) => format!("folder not scanned: {e}"),
+                Ok(_) => "folder not scanned: it could not be read during the walk".into(),
+            };
+            out.errors.push(ScanIssue { path: d, message });
+        }
+    }
     out.files.sort_by(|a, b| a.path.cmp(&b.path));
     out.files.dedup_by(|a, b| a.path == b.path);
     out

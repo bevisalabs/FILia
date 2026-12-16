@@ -113,6 +113,8 @@ of SQLite, HTTP, or the terminal. That keeps it testable, and other front-ends
   Hardlinks always share content, so none is missed.
 * **Symlinks** are not followed by default (prevents loops and escaping the scan root). Use `--follow-symlinks` to change this.
 * Filters: `--min-size`, `--exclude` patterns and `.filiaignore` files (section 6.2); excluded folders are not entered.
+* **Unreadable folders** are reported as errors ("folder not scanned: Permission denied"); jwalk keeps
+  that error internally, so the walk compares the folders it found with the folders it could read.
 * Empty files are reported separately. They are trivially identical and are not real duplicates.
 
 ### Stage 1 – Prefix hash of every file (first 50 KiB)
@@ -252,7 +254,7 @@ minutes on an HDD.
 | **Modified** | same path, size or a timestamp differs | as a new file | none |
 | **New** | no match | as in a normal scan (≤ 50 KiB, full only if the prefix matches another file) | none |
 | **Removed** | in the previous scan, no match now | none | – |
-| *Dropped* | in the previous scan, but now outside the roots, excluded, or below `--min-size` | none | – |
+| *Dropped* | in the previous scan, but now outside the roots, excluded, below `--min-size`, or in a folder that can't be read now | none | – |
 
 Windows has no stable file ID in the standard library's metadata, so renames there are
 found by the prefix rule; they cost one 50 KiB read each.

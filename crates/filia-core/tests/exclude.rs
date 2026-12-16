@@ -112,10 +112,10 @@ fn excluded_folders_are_never_entered() {
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     if unreadable {
-        assert!(
-            !r_all.errors.is_empty(),
-            "without the pattern the walk would fail there"
-        );
+        // without the pattern the walk stops there, and says so
+        assert_eq!(r_all.errors.len(), 1, "{:?}", r_all.errors);
+        assert_eq!(r_all.errors[0].path, secret);
+        assert!(r_all.errors[0].message.contains("folder not scanned"));
     }
 }
 

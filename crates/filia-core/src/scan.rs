@@ -488,7 +488,9 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             if seen[old.id] {
                 continue;
             }
-            if old.size < self.opts.min_size || !rules.covers(&old.path) {
+            // outside the scan now, or unreadable now (then it is not known to be gone)
+            let unreadable = self.errors.iter().any(|e| old.path.starts_with(&e.path));
+            if old.size < self.opts.min_size || !rules.covers(&old.path) || unreadable {
                 changes.dropped += 1;
                 claimed[old.id] = true;
                 continue;
