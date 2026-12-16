@@ -30,6 +30,19 @@ Intel) and Windows (x86_64) are attached to each
 One file, no installation: unpack and run `filia`. To publish a release, push a tag that
 matches the version in `Cargo.toml`, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
 
+**Arch Linux:** each release also has a package for x86_64 and aarch64:
+
+```sh
+sudo pacman -U filia-bin-0.1.0-1-x86_64.pkg.tar.zst
+systemctl --user enable --now filia-manager   # optional: run the manager in the background
+journalctl --user -u filia-manager | grep Open:   # its login URL
+```
+
+It installs `/usr/bin/filia`, a systemd user unit for `filia manager` (not enabled by
+installing), the README and the licenses. The release also carries the `PKGBUILD` (with
+checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
+([packaging/arch/PKGBUILD](packaging/arch/PKGBUILD)).
+
 ## Usage
 
 ```sh
@@ -149,3 +162,7 @@ The tests generate realistic file trees in temporary directories
 | `ui/e2e/sets.spec.ts` | Folder sets in Chromium (server and export): set list, tile maps, selecting a tile lights up every copy and lists its locations, truncated tiles, links from folder pairs |
 | `ui/e2e/manager.spec.ts` | `filia manager` in Chromium: Watches page, browsing a watch's result, deep links |
 | `ui/e2e/ui.spec.ts` | Generates a library, scans it, and runs the same checks in Chromium against `filia serve` and the exported HTML: lists match the SQL results, filters, partial-match variants, the folder suggestion, dark mode, no console errors or CSP violations |
+
+## License
+
+MIT or Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).

@@ -10,7 +10,7 @@ on:
     tags: ["v*"]
     # dry run when the pipeline itself changes (path filters do not apply to tags)
     branches: ["**"]
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", "packaging/**"]
 
 permissions:
   contents: read
@@ -91,7 +91,8 @@ jobs:
         run: |
           name="filia-${{ needs.check.outputs.version }}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp README.md "dist/$name/"
+          cp README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          [[ "${{ matrix.target }}" == *linux* ]] && cp packaging/systemd/filia-manager.service "dist/$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/filia.exe" "dist/$name/"
             (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
@@ -106,10 +107,63 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  arch:
+    name: Arch Linux packages
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-unknown-linux-musl"
+          path: pkg
+          merge-multiple: true
+      - name: Build packages (x86_64 and aarch64, from the release binaries)
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed namcap >/dev/null
+          cd pkg
+          sum() { sha256sum "filia-$VERSION-$1-unknown-linux-musl.tar.gz" | cut -d' ' -f1; }
+          sed -e "s/^pkgver=.*/pkgver=$VERSION/" \
+              -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('$(sum x86_64)')/" \
+              -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('$(sum aarch64)')/" \
+              ../packaging/arch/PKGBUILD > PKGBUILD
+          useradd -m builder && chown -R builder: .
+          # the archives are already here, so makepkg does not download them;
+          # it only copies prebuilt files, so building for aarch64 here is fine
+          su builder -c "makepkg --nodeps --noconfirm"
+          sed -e 's/^CARCH=.*/CARCH="aarch64"/' -e 's/^CHOST=.*/CHOST="aarch64-unknown-linux-gnu"/' \
+              /etc/makepkg.conf > /tmp/makepkg-aarch64.conf
+          su builder -c "makepkg --nodeps --noconfirm --config /tmp/makepkg-aarch64.conf"
+          su builder -c "makepkg --printsrcinfo" > .SRCINFO
+          namcap PKGBUILD
+          namcap filia-bin-*-x86_64.pkg.tar.zst
+          mkdir -p ../dist
+          cp filia-bin-*.pkg.tar.zst ../dist/
+          cp PKGBUILD ../dist/PKGBUILD
+          cp .SRCINFO ../dist/SRCINFO
+          ls -l ../dist
+      - name: Install and run the x86_64 package
+        run: |
+          pacman -U --noconfirm dist/filia-bin-*-x86_64.pkg.tar.zst
+          filia --version
+          test -f /usr/lib/systemd/user/filia-manager.service
+          test -f /usr/share/licenses/filia-bin/LICENSE-MIT
+          pacman -Ql filia-bin
+          pacman -R --noconfirm filia-bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, build]
+    needs: [check, build, arch]
     runs-on: ubuntu-latest
     permissions:
       contents: write

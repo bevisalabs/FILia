@@ -1,0 +1,22 @@
+# systemd user unit for `filia manager`: scheduled rescans of the watches and
+# the read-only web page on http://127.0.0.1:7676.
+#
+# Not started by installing the package. To start it now and at every login:
+#   systemctl --user enable --now filia-manager
+# The login URL (with its token) is in the log:
+#   journalctl --user -u filia-manager | grep Open:
+# Watches are managed with `filia watch add|list|remove`; no restart needed.
+# To keep it running while logged out: loginctl enable-linger "$USER"
+
+[Unit]
+Description=FILia manager: scheduled duplicate scans and read-only results page
+Documentation=https://github.com/mrwiora/FILia
+
+[Service]
+ExecStart=/usr/bin/filia manager --no-open
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

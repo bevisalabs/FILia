@@ -558,6 +558,14 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
   publishes a GitHub release with `.tar.gz`/`.zip` archives and `SHA256SUMS.txt`. Tags with a
   `-` (`v1.0.0-rc.1`) become pre-releases. A change to the workflow on a branch runs the same
   build as a dry run, without publishing. Release builds use LTO and are stripped (≈ 7 MB).
+* **Arch Linux package** (same workflow, job `arch`, in an `archlinux:base-devel` container):
+  `packaging/arch/PKGBUILD` (`filia-bin`) is filled in with the version and the checksums
+  of the two Linux archives; `makepkg` builds `x86_64` and `aarch64` packages from those
+  archives (no compiling; aarch64 through a makepkg config with `CARCH=aarch64`), `namcap`
+  checks them, and the x86_64 package is installed, run and removed again. The packages, the
+  filled-in `PKGBUILD` and its `SRCINFO` go into the release. The package ships the systemd
+  user unit `packaging/systemd/filia-manager.service`, which is never enabled automatically.
+  The same `PKGBUILD` downloads the release archives when built elsewhere, e.g. from the AUR.
 
 ---
 
