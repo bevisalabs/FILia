@@ -1,0 +1,132 @@
+# Builds release binaries when a version tag (v1.2.3) is pushed, and publishes
+# them as a GitHub release with SHA-256 checksums.
+#
+# Pushing a change to this file on a branch runs the same build as a dry run
+# (artifacts are kept on the workflow run, no release is created).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    # dry run when the pipeline itself changes (path filters do not apply to tags)
+    branches: ["**"]
+    paths: [".github/workflows/release.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check version, UI bundle and tests
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        name: Tag matches the version in Cargo.toml
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "filia-cli") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Embedded UI bundle is up to date
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          git diff --exit-code -- dist/index.html
+      - run: cargo test --locked --all
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: static musl binaries, run on any distribution
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, musl: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, musl: true }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: matrix.musl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Build
+        run: cargo build --release --locked -p filia-cli --target ${{ matrix.target }}
+      - name: Smoke test
+        # x86_64 macOS binaries run under Rosetta on the arm64 runner
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/release/filia
+          [[ "${{ matrix.target }}" == *windows* ]] && bin="$bin.exe"
+          "$bin" --version
+          mkdir -p smoke/a smoke/b
+          echo same > smoke/a/x.txt
+          echo same > smoke/b/x.txt
+          "$bin" scan smoke -o smoke.json -q
+          grep -q '"full_groups":1' smoke.json
+      - name: Package
+        shell: bash
+        run: |
+          name="filia-${{ needs.check.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp README.md "dist/$name/"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp "target/${{ matrix.target }}/release/filia.exe" "dist/$name/"
+            (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
+          else
+            cp "target/${{ matrix.target }}/release/filia" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+          rm -r "dist/$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=(--generate-notes --title "FILia $TAG" --verify-tag)
+          # v1.2.3-rc.1 and similar are pre-releases
+          [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
