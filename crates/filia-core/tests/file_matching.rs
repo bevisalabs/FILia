@@ -83,8 +83,66 @@ fn interrupted_download_is_a_partial_match() {
         group_of(&r, &t, MatchKind::Partial, "Downloads/movie.mp4"),
         Some(set(&["Downloads/movie.mp4", "Downloads/movie.mp4.part"]))
     );
-    // different sizes can never be identical: no full hash needed
-    assert_eq!(r.stats.full_hashed_files, 0);
+    // no size filter: both are compared completely, which proves the truncation
+    assert_eq!(r.stats.full_hashed_files, 2);
+    assert_eq!(
+        truncated_of(&r, &t, "Downloads/movie.mp4.part").as_deref(),
+        Some("Downloads/movie.mp4")
+    );
+    assert_eq!(truncated_of(&r, &t, "Downloads/movie.mp4"), None);
+    assert_eq!(r.stats.truncated_files, 1);
+    let g = r.group_containing(MatchKind::Partial, part.id).unwrap();
+    assert_eq!(g.variants.len(), 2);
+    assert!(g.variants[0].is_truncated() && !g.variants[1].is_truncated());
+}
+
+#[test]
+fn truncated_copies_are_distinguished_from_edited_ones_by_full_comparison() {
+    let t = Tree::new();
+    t.write("v/original.mp4", &content::mp4(&mut Rng::new(40), 2 * MIB));
+    t.truncated_copy("v/original.mp4", "v/interrupted.mp4", 700 * KIB);
+    t.appended_copy("v/original.mp4", "v/with-trailer.mp4", b"trailing metadata");
+    t.modified_copy("v/original.mp4", "v/edited-same-size.mp4", MIB);
+    // edited after 500 KiB, then cut: shares 50 KiB but is NOT a beginning of the original
+    t.modified_copy("v/original.mp4", "v/tmp.mp4", 500 * KIB);
+    t.truncated_copy("v/tmp.mp4", "v/edited-and-cut.mp4", 900 * KIB);
+    std::fs::remove_file(t.path("v/tmp.mp4")).unwrap();
+
+    let r = scan(&t);
+    // the longest version a truncated copy belongs to is reported
+    assert_eq!(
+        truncated_of(&r, &t, "v/interrupted.mp4").as_deref(),
+        Some("v/with-trailer.mp4")
+    );
+    assert_eq!(
+        truncated_of(&r, &t, "v/original.mp4").as_deref(),
+        Some("v/with-trailer.mp4")
+    );
+    assert_eq!(truncated_of(&r, &t, "v/edited-same-size.mp4"), None);
+    assert_eq!(
+        truncated_of(&r, &t, "v/edited-and-cut.mp4"),
+        None,
+        "diverged, not truncated"
+    );
+    assert_eq!(truncated_of(&r, &t, "v/with-trailer.mp4"), None);
+    assert_eq!(r.stats.partial_groups, 1);
+    assert_matches_oracle(&r, t.root(), PREFIX);
+}
+
+#[test]
+fn truncation_proof_reads_every_candidate_once() {
+    let t = Tree::new();
+    let sizes = [3 * MIB, 2 * MIB, MIB, 600 * KIB, 100 * KIB];
+    t.write("full.bin", &content::binary(&mut Rng::new(41), sizes[0]));
+    for (i, &n) in sizes.iter().enumerate().skip(1) {
+        t.truncated_copy("full.bin", format!("cut-{i}.bin"), n);
+    }
+    let r = scan(&t);
+    assert_eq!(r.stats.truncated_files, 4);
+    // checkpoints are taken during the single full pass; nothing is read twice
+    let total: usize = sizes.iter().sum();
+    assert_eq!(r.stats.bytes_hashed, total as u64);
+    assert_matches_oracle(&r, t.root(), PREFIX);
 }
 
 #[test]
@@ -118,6 +176,11 @@ fn growing_log_file_is_partial() {
     let r = scan(&t);
     assert!(file(&r, &t, "new/app.log").partial_dup);
     assert_eq!(r.stats.full_groups, 0);
+    // the old log is the beginning of the new one
+    assert_eq!(
+        truncated_of(&r, &t, "old/app.log").as_deref(),
+        Some("new/app.log")
+    );
 }
 
 #[test]
@@ -227,32 +290,6 @@ fn duplicates_are_read_exactly_once() {
 }
 
 #[test]
-fn same_size_only_mode_trades_partial_detection_for_speed() {
-    let t = Tree::new();
-    let mut rng = Rng::new(13);
-    t.write("a/movie.mp4", &content::mp4(&mut rng, MIB));
-    t.truncated_copy("a/movie.mp4", "b/movie.mp4", 600 * KIB);
-    t.write("a/photo.jpg", &content::jpeg(&mut rng, 200 * KIB));
-    t.copy("a/photo.jpg", "c/photo.jpg");
-    t.write("d/unrelated.jpg", &content::jpeg(&mut rng, 123 * KIB));
-
-    let opts = ScanOptions {
-        same_size_only: true,
-        ..Default::default()
-    };
-    let r = scan_opts(&t, &opts);
-    assert!(file(&r, &t, "a/photo.jpg").full_dup);
-    assert_eq!(
-        r.stats.partial_groups, 0,
-        "truncated copy has a unique size and is skipped"
-    );
-    // folder expansion: a/ contains a duplicate, so a/movie.mp4 gets hashed too
-    assert!(file(&r, &t, "a/movie.mp4").prefix_digest.is_some());
-    assert!(file(&r, &t, "d/unrelated.jpg").prefix_digest.is_none());
-}
-
-#[cfg(unix)]
-#[test]
 fn hardlinks_are_not_reported_as_reclaimable_duplicates() {
     let t = Tree::new();
     t.write("a/photo.jpg", &content::jpeg(&mut Rng::new(14), 200 * KIB));
@@ -264,7 +301,8 @@ fn hardlinks_are_not_reported_as_reclaimable_duplicates() {
     assert_eq!(r.stats.reclaimable_bytes, 0);
     let link = file(&r, &t, "b/photo-link.jpg");
     assert_eq!(link.hardlink_of, Some(file(&r, &t, "a/photo.jpg").id));
-    // the content is read once only
+    // the content is read once only (Unix knows inodes before reading)
+    #[cfg(unix)]
     assert_eq!(r.stats.bytes_hashed, PREFIX as u64);
 
     // a real copy next to the hardlinks: one full group with all three paths, 1 copy reclaimable

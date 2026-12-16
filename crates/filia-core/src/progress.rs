@@ -2,29 +2,34 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    /// Listing files and reading metadata.
     Walk,
+    /// Hashing the first `prefix_size` bytes of every file.
     Prefix,
+    /// Full comparison of files whose prefixes match.
     Full,
-    FolderExpansion,
     FolderAnalysis,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    /// `total` items / `total_bytes` bytes expected (0 if unknown, e.g. while walking).
     PhaseStarted {
         phase: Phase,
         total: u64,
+        total_bytes: u64,
     },
-    /// Emitted from worker threads; `done` counts items finished in the phase.
+    /// One item finished; `bytes` were read for it. Sent from worker threads.
     Advanced {
         phase: Phase,
-        done: u64,
+        bytes: u64,
     },
     PhaseFinished {
         phase: Phase,
     },
 }
 
+/// Receives events from worker threads; implementations must be cheap.
 pub trait Progress: Sync {
     fn event(&self, _event: Event) {}
 }

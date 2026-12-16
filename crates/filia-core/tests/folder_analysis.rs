@@ -108,6 +108,26 @@ fn folder_with_complete_files_beats_folder_with_truncated_copies() {
 }
 
 #[test]
+fn edited_files_do_not_count_as_more_complete() {
+    let t = Tree::new();
+    let mut rng = Rng::new(20);
+    for i in 0..4 {
+        t.write(
+            format!("Docs/{i}.pdf"),
+            &content::pdf(&mut rng.fork(), 200 * KIB, None),
+        );
+    }
+    t.copy_dir("Docs", "Docs2");
+    // same size, edited after the prefix: a different version, not a truncated one
+    t.modified_copy("Docs/0.pdf", "Docs2/0.pdf", 150 * KIB);
+    let r = scan(&t);
+    let p = pair(&r, &t, "Docs", "Docs2");
+    assert_eq!((p.common, p.partial_only_a, p.partial_only_b), (3, 1, 1));
+    assert_eq!((p.a_more_complete, p.b_more_complete), (0, 0));
+    assert!(p.reason.contains("equivalent"), "{}", p.reason);
+}
+
+#[test]
 fn overlap_prefers_folder_with_more_unique_files() {
     let t = Tree::new();
     photos(&t, "Laptop/Pictures", 10, 6);

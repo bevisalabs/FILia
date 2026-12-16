@@ -58,8 +58,8 @@ pub fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Walks already normalized roots.
-pub fn walk(roots: &[PathBuf], opts: &WalkOptions) -> WalkOutput {
+/// Walks already normalized roots; `on_file` is called for every file found.
+pub fn walk(roots: &[PathBuf], opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOutput {
     let mut out = WalkOutput::default();
     for root in roots {
         let parallelism = match opts.threads {
@@ -93,6 +93,7 @@ pub fn walk(roots: &[PathBuf], opts: &WalkOptions) -> WalkOutput {
                 continue;
             }
             let path = entry.path();
+            on_file();
             match entry.metadata() {
                 Ok(md) => {
                     if md.len() >= opts.min_size {

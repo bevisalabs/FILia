@@ -1,4 +1,4 @@
-//! Orchestrates the pipeline: walk → prefix hash → full hash → folder expansion → folder analysis.
+//! Orchestrates the pipeline: walk → prefix hash → full comparison → folder analysis.
 
 use crate::error::{Error, Result};
 use crate::folder::{self, DefaultScorer, FolderScorer};
@@ -17,15 +17,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// 50 KiB, as specified.
 pub const DEFAULT_PREFIX_SIZE: u64 = 50 * 1024;
 const MAX_PREFIX_SIZE: u64 = 64 * 1024 * 1024;
-const READ_BUF: usize = 1024 * 1024;
+/// Read buffer per worker thread for full hashing.
+const READ_BUF: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
     /// Number of leading bytes hashed in the prefix stage.
     pub prefix_size: u64,
-    /// Only hash files whose size occurs more than once. Faster, but misses
-    /// partial matches between files of different sizes (truncated copies).
-    pub same_size_only: bool,
     pub follow_symlinks: bool,
     /// Ignore files smaller than this (0 = include empty files).
     pub min_size: u64,
@@ -37,7 +35,6 @@ impl Default for ScanOptions {
     fn default() -> Self {
         Self {
             prefix_size: DEFAULT_PREFIX_SIZE,
-            same_size_only: false,
             follow_symlinks: false,
             min_size: 0,
             threads: None,
@@ -84,6 +81,7 @@ where
     progress.event(Event::PhaseStarted {
         phase: Phase::Walk,
         total: 0,
+        total_bytes: 0,
     });
     let walked = walk::walk(
         &roots,
@@ -92,13 +90,16 @@ where
             min_size: opts.min_size,
             threads: opts.threads,
         },
+        &|| {
+            progress.event(Event::Advanced {
+                phase: Phase::Walk,
+                bytes: 0,
+            })
+        },
     );
     progress.event(Event::PhaseFinished { phase: Phase::Walk });
 
-    pool.install(|| {
-        let mut engine = Engine::new(hasher, progress, opts, walked);
-        engine.run(scorer, roots)
-    })
+    pool.install(|| Engine::new(hasher, progress, opts, walked).run(scorer, roots))
 }
 
 struct Engine<'a, H: ContentHasher, P: ?Sized> {
@@ -107,8 +108,11 @@ struct Engine<'a, H: ContentHasher, P: ?Sized> {
     opts: &'a ScanOptions,
     files: Vec<FileEntry>,
     folders: Vec<Folder>,
-    /// Hash state after the prefix, for files longer than the prefix.
+    /// Hash state after the prefix, kept for files longer than the prefix.
     states: Vec<Option<H::State>>,
+    /// Digests of the first `k` bytes, for the sizes `k` of other members of
+    /// the file's prefix group (used to prove truncated copies).
+    checkpoints: HashMap<FileId, Vec<(u64, Digest)>>,
     failed: Vec<bool>,
     errors: Vec<ScanIssue>,
     bytes_hashed: AtomicU64,
@@ -121,6 +125,11 @@ struct PrefixOut<S> {
     state: Option<S>,
 }
 
+struct FullOut {
+    digest: Digest,
+    checkpoints: Vec<(u64, Digest)>,
+}
+
 impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
     fn new(
         hasher: &'a H,
@@ -129,11 +138,9 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         walked: walk::WalkOutput,
     ) -> Self {
         // folders sorted by path → stable ids
-        let folder_paths: BTreeSet<PathBuf> = walked
-            .files
-            .iter()
-            .map(|f| f.path.parent().map(Path::to_path_buf).unwrap_or_default())
-            .collect();
+        let parent_of = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
+        let folder_paths: BTreeSet<PathBuf> =
+            walked.files.iter().map(|f| parent_of(&f.path)).collect();
         let mut folders: Vec<Folder> = folder_paths
             .into_iter()
             .enumerate()
@@ -151,8 +158,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         let mut first_inode: HashMap<(u64, u64), FileId> = HashMap::new();
         let mut files = Vec::with_capacity(walked.files.len());
         for (id, raw) in walked.files.into_iter().enumerate() {
-            let parent = raw.path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let folder = folder_id[&parent];
+            let folder = folder_id[&parent_of(&raw.path)];
             let fo = &mut folders[folder];
             fo.file_count += 1;
             fo.total_bytes += raw.size;
@@ -177,6 +183,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
                 full_digest: None,
                 full_dup: false,
                 partial_dup: false,
+                truncated_of: None,
                 hardlink_of,
             });
         }
@@ -188,6 +195,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             files,
             folders,
             states: (0..n).map(|_| None).collect(),
+            checkpoints: HashMap::new(),
             failed: vec![false; n],
             errors: walked.errors,
             bytes_hashed: AtomicU64::new(0),
@@ -196,61 +204,29 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         }
     }
 
-    fn is_representative(&self, id: FileId) -> bool {
-        let f = &self.files[id];
-        f.size > 0 && f.hardlink_of.is_none()
-    }
-
     fn run<S: FolderScorer + ?Sized>(
-        &mut self,
+        mut self,
         scorer: &S,
         roots: Vec<PathBuf>,
     ) -> Result<ScanReport> {
-        // Stage 1: prefix hashes
+        // Stage 1: prefix of every non-empty file, no size pre-filter
         let reps: Vec<FileId> = (0..self.files.len())
-            .filter(|&i| self.is_representative(i))
+            .filter(|&i| self.files[i].size > 0 && self.files[i].hardlink_of.is_none())
             .collect();
-        let initial: Vec<FileId> = if self.opts.same_size_only {
-            let mut count: HashMap<u64, u32> = HashMap::new();
-            for &i in &reps {
-                *count.entry(self.files[i].size).or_default() += 1;
-            }
-            reps.into_iter()
-                .filter(|&i| count[&self.files[i].size] > 1)
-                .collect()
-        } else {
-            reps
-        };
-        self.hash_prefixes(&initial, Phase::Prefix);
+        self.hash_prefixes(&reps);
 
-        // Stage 2 (+3): group, full-hash collisions; expand folders until nothing new
-        let mut groups = self.regroup();
-        loop {
-            let interesting: BTreeSet<FolderId> = self
-                .files
-                .iter()
-                .filter(|f| f.full_dup || f.partial_dup)
-                .map(|f| f.folder)
-                .collect();
-            let missing: Vec<FileId> = (0..self.files.len())
-                .filter(|&i| {
-                    self.is_representative(i)
-                        && self.files[i].prefix_digest.is_none()
-                        && !self.failed[i]
-                        && interesting.contains(&self.files[i].folder)
-                })
-                .collect();
-            if missing.is_empty() {
-                break;
-            }
-            self.hash_prefixes(&missing, Phase::FolderExpansion);
-            groups = self.regroup();
-        }
+        #[cfg(not(unix))]
+        self.resolve_hardlinks();
 
-        // Stage 4: folders
+        // Stage 2: full comparison inside prefix groups
+        self.hash_full();
+        let groups = self.build_groups();
+
+        // Stage 3: folders
         self.progress.event(Event::PhaseStarted {
             phase: Phase::FolderAnalysis,
             total: 0,
+            total_bytes: 0,
         });
         let folder_pairs = folder::analyze(&self.files, &self.folders, &groups, scorer);
         self.progress.event(Event::PhaseFinished {
@@ -281,6 +257,11 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             partial_groups: count(MatchKind::Partial),
             hardlink_groups: count(MatchKind::Hardlink),
             reclaimable_bytes: groups.iter().map(|g| g.reclaimable_bytes).sum(),
+            truncated_files: self
+                .files
+                .iter()
+                .filter(|f| f.truncated_of.is_some())
+                .count() as u64,
             folder_pairs: folder_pairs.len() as u64,
             errors: self.errors.len() as u64,
         };
@@ -290,23 +271,41 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
             hasher: self.hasher.name().to_string(),
             prefix_size: self.opts.prefix_size,
-            same_size_only: self.opts.same_size_only,
             roots,
-            files: std::mem::take(&mut self.files),
-            folders: std::mem::take(&mut self.folders),
+            files: self.files,
+            folders: self.folders,
             groups,
             folder_pairs,
             empty_files,
-            errors: std::mem::take(&mut self.errors),
+            errors: self.errors,
             stats,
         })
     }
 
-    fn hash_prefixes(&mut self, ids: &[FileId], phase: Phase) {
-        let total = ids.len() as u64;
-        self.progress.event(Event::PhaseStarted { phase, total });
-        let done = AtomicU64::new(0);
+    /// Representatives (no hardlink aliases, not failed) grouped by prefix digest; only groups of 2+.
+    fn prefix_groups(&self) -> BTreeMap<Digest, Vec<FileId>> {
+        let mut m: BTreeMap<Digest, Vec<FileId>> = BTreeMap::new();
+        for f in &self.files {
+            if let Some(d) = f
+                .prefix_digest
+                .filter(|_| f.hardlink_of.is_none() && !self.failed[f.id])
+            {
+                m.entry(d).or_default().push(f.id);
+            }
+        }
+        m.retain(|_, v| v.len() > 1);
+        m
+    }
+
+    fn hash_prefixes(&mut self, ids: &[FileId]) {
+        let phase = Phase::Prefix;
         let prefix = self.opts.prefix_size;
+        let total_bytes = ids.iter().map(|&i| self.files[i].size.min(prefix)).sum();
+        self.progress.event(Event::PhaseStarted {
+            phase,
+            total: ids.len() as u64,
+            total_bytes,
+        });
         let (hasher, files, bytes, progress) =
             (self.hasher, &self.files, &self.bytes_hashed, self.progress);
         let results: Vec<(FileId, io::Result<PrefixOut<H::State>>)> = ids
@@ -314,8 +313,10 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             .map(|&id| {
                 let f = &files[id];
                 let r = read_prefix(hasher, &f.path, f.size, prefix, bytes);
-                let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-                progress.event(Event::Advanced { phase, done: d });
+                progress.event(Event::Advanced {
+                    phase,
+                    bytes: f.size.min(prefix),
+                });
                 (id, r)
             })
             .collect();
@@ -336,47 +337,85 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         self.progress.event(Event::PhaseFinished { phase });
     }
 
-    fn hash_full(&mut self, ids: Vec<FileId>) {
-        if ids.is_empty() {
+    /// Without inode numbers (Windows), hardlinks are detected among files with
+    /// matching prefixes only; hardlinks always share content, so none is missed.
+    #[cfg(not(unix))]
+    fn resolve_hardlinks(&mut self) {
+        for ids in self.prefix_groups().into_values() {
+            let mut seen: HashMap<same_file::Handle, FileId> = HashMap::new();
+            for id in ids {
+                if let Ok(h) = same_file::Handle::from_path(&self.files[id].path) {
+                    match seen.get(&h) {
+                        Some(&first) => {
+                            self.files[id].hardlink_of = Some(first);
+                            self.states[id] = None;
+                        }
+                        None => {
+                            seen.insert(h, id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fully hashes every file longer than the prefix that shares its prefix
+    /// with another file, regardless of size, in a single pass per file.
+    fn hash_full(&mut self) {
+        let prefix = self.opts.prefix_size;
+        let mut jobs: Vec<(FileId, Vec<u64>, Option<H::State>)> = Vec::new();
+        for ids in self.prefix_groups().values() {
+            let sizes: BTreeSet<u64> = ids.iter().map(|&i| self.files[i].size).collect();
+            for &id in ids {
+                let size = self.files[id].size;
+                if size > prefix && self.files[id].full_digest.is_none() {
+                    let cps: Vec<u64> = sizes.range(prefix + 1..size).copied().collect();
+                    jobs.push((id, cps, self.states[id].take()));
+                }
+            }
+        }
+        if jobs.is_empty() {
             return;
         }
-        let total = ids.len() as u64;
+        // largest first: keeps all workers busy until the end
+        jobs.sort_by_key(|(id, _, _)| std::cmp::Reverse(self.files[*id].size));
+        let phase = Phase::Full;
+        let total_bytes = jobs
+            .iter()
+            .map(|(id, _, _)| self.files[*id].size - prefix)
+            .sum();
         self.progress.event(Event::PhaseStarted {
-            phase: Phase::Full,
-            total,
+            phase,
+            total: jobs.len() as u64,
+            total_bytes,
         });
-        let prefix = self.opts.prefix_size;
-        let jobs: Vec<(FileId, Option<H::State>)> = ids
-            .into_iter()
-            .map(|id| (id, self.states[id].take()))
-            .collect();
-        let done = AtomicU64::new(0);
         let (hasher, files, bytes, progress) =
             (self.hasher, &self.files, &self.bytes_hashed, self.progress);
-        let results: Vec<(FileId, io::Result<Digest>)> = jobs
+        let results: Vec<(FileId, io::Result<FullOut>)> = jobs
             .into_par_iter()
-            .map(|(id, state)| {
+            .map(|(id, cps, state)| {
                 let f = &files[id];
-                let r = read_rest(hasher, &f.path, f.size, prefix, state, bytes);
-                let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                let r = read_rest(hasher, &f.path, f.size, prefix, state, &cps, bytes);
                 progress.event(Event::Advanced {
-                    phase: Phase::Full,
-                    done: d,
+                    phase,
+                    bytes: f.size - prefix,
                 });
                 (id, r)
             })
             .collect();
         for (id, r) in results {
             match r {
-                Ok(d) => {
+                Ok(out) => {
                     self.full_hashed += 1;
-                    self.files[id].full_digest = Some(d);
+                    self.files[id].full_digest = Some(out.digest);
+                    if !out.checkpoints.is_empty() {
+                        self.checkpoints.insert(id, out.checkpoints);
+                    }
                 }
                 Err(e) => self.fail(id, e),
             }
         }
-        self.progress
-            .event(Event::PhaseFinished { phase: Phase::Full });
+        self.progress.event(Event::PhaseFinished { phase });
     }
 
     fn fail(&mut self, id: FileId, e: io::Error) {
@@ -390,84 +429,53 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         });
     }
 
-    /// Recomputes all groups from the current digests, full-hashing what is needed.
-    fn regroup(&mut self) -> Vec<DupGroup> {
-        let prefix_size = self.opts.prefix_size;
-        let by_prefix = |files: &[FileEntry], failed: &[bool]| {
-            let mut m: BTreeMap<Digest, Vec<FileId>> = BTreeMap::new();
-            for f in files {
-                if let Some(d) = f
-                    .prefix_digest
-                    .filter(|_| f.size > 0 && f.hardlink_of.is_none() && !failed[f.id])
-                {
-                    m.entry(d).or_default().push(f.id);
-                }
-            }
-            m.retain(|_, v| v.len() > 1);
-            m
-        };
-
-        // full hash: equal size within a prefix collision, longer than the prefix
-        let mut need = Vec::new();
-        for ids in by_prefix(&self.files, &self.failed).values() {
-            let mut by_size: HashMap<u64, Vec<FileId>> = HashMap::new();
-            for &id in ids {
-                by_size.entry(self.files[id].size).or_default().push(id);
-            }
-            for (size, same) in by_size {
-                if same.len() > 1 && size > prefix_size {
-                    need.extend(
-                        same.into_iter()
-                            .filter(|&i| self.files[i].full_digest.is_none()),
-                    );
-                }
-            }
+    /// Digest of the first `k` bytes of representative `id`.
+    fn digest_at(&self, id: FileId, k: u64) -> Option<Digest> {
+        let f = &self.files[id];
+        if k == f.size {
+            f.full_digest
+        } else if k == self.opts.prefix_size {
+            f.prefix_digest
+        } else {
+            self.checkpoints
+                .get(&id)?
+                .iter()
+                .find(|(o, _)| *o == k)
+                .map(|(_, d)| *d)
         }
-        need.sort_unstable();
-        self.hash_full(need);
+    }
 
-        // aliases (hardlinks) per representative
-        let mut aliases: HashMap<FileId, Vec<FileId>> = HashMap::new();
+    fn build_groups(&mut self) -> Vec<DupGroup> {
+        let mut aliases: BTreeMap<FileId, Vec<FileId>> = BTreeMap::new();
         for f in &self.files {
             if let Some(rep) = f.hardlink_of {
                 aliases.entry(rep).or_default().push(f.id);
             }
         }
         let expand = |reps: &[FileId]| -> Vec<FileId> {
-            let mut v: Vec<FileId> = reps.to_vec();
+            let mut v = reps.to_vec();
             for r in reps {
-                if let Some(a) = aliases.get(r) {
-                    v.extend(a);
-                }
+                v.extend(aliases.get(r).into_iter().flatten());
             }
             v.sort_unstable();
             v
         };
 
-        for f in &mut self.files {
-            f.full_dup = false;
-            f.partial_dup = false;
-        }
-
-        #[derive(PartialEq, Eq, PartialOrd, Ord)]
-        enum Class {
-            Content(u64, Digest),
-            Unique(FileId),
-        }
         let mut groups: Vec<DupGroup> = Vec::new();
-        for (prefix, ids) in by_prefix(&self.files, &self.failed) {
-            let mut classes: BTreeMap<Class, Vec<FileId>> = BTreeMap::new();
-            for id in &ids {
-                let f = &self.files[*id];
-                let c = match f.full_digest {
-                    Some(d) => Class::Content(f.size, d),
-                    None => Class::Unique(*id),
-                };
-                classes.entry(c).or_default().push(*id);
+        let mut truncated_of: Vec<(Vec<FileId>, FileId)> = Vec::new();
+        for (prefix, ids) in self.prefix_groups() {
+            // distinct contents, ordered by size
+            let mut classes: BTreeMap<(u64, Digest), Vec<FileId>> = BTreeMap::new();
+            for id in ids {
+                if let Some(d) = self.files[id].full_digest {
+                    classes
+                        .entry((self.files[id].size, d))
+                        .or_default()
+                        .push(id);
+                }
             }
-            let distinct = classes.len();
-            for (c, reps) in &classes {
-                if let (Class::Content(size, d), true) = (c, reps.len() > 1) {
+            for ((size, digest), reps) in &classes {
+                if reps.len() > 1 {
                     let members = expand(reps);
                     for &m in &members {
                         self.files[m].full_dup = true;
@@ -477,46 +485,75 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
                         kind: MatchKind::Full,
                         size: Some(*size),
                         prefix_digest: Some(prefix),
-                        full_digest: Some(*d),
+                        full_digest: Some(*digest),
                         members,
                         reclaimable_bytes: (reps.len() as u64 - 1) * size,
+                        variants: Vec::new(),
                     });
                 }
             }
-            if distinct > 1 {
-                let members = expand(&ids);
-                for &m in &members {
-                    self.files[m].partial_dup = true;
+            if classes.len() < 2 {
+                continue;
+            }
+            let mut variants: Vec<Variant> = classes
+                .iter()
+                .map(|((size, d), reps)| Variant {
+                    size: *size,
+                    full_digest: *d,
+                    files: expand(reps),
+                    prefix_of: Vec::new(),
+                })
+                .collect();
+            let reps: Vec<FileId> = classes.values().map(|r| r[0]).collect();
+            for s in 0..variants.len() {
+                for l in s + 1..variants.len() {
+                    let (ss, ls) = (variants[s].size, variants[l].size);
+                    if ss < ls && self.digest_at(reps[l], ss) == Some(variants[s].full_digest) {
+                        variants[s].prefix_of.push(l);
+                    }
                 }
-                groups.push(DupGroup {
-                    id: 0,
-                    kind: MatchKind::Partial,
-                    size: None,
-                    prefix_digest: Some(prefix),
-                    full_digest: None,
-                    members,
-                    reclaimable_bytes: 0,
-                });
+                // the longest version this one is a beginning of
+                if let Some(&l) = variants[s].prefix_of.last() {
+                    truncated_of.push((variants[s].files.clone(), reps[l]));
+                }
+            }
+            let members = expand(&classes.into_values().flatten().collect::<Vec<_>>());
+            for &m in &members {
+                self.files[m].partial_dup = true;
+            }
+            groups.push(DupGroup {
+                id: 0,
+                kind: MatchKind::Partial,
+                size: None,
+                prefix_digest: Some(prefix),
+                full_digest: None,
+                members,
+                reclaimable_bytes: 0,
+                variants,
+            });
+        }
+        for (files, longer) in truncated_of {
+            for f in files {
+                self.files[f].truncated_of = Some(longer);
             }
         }
-        for (rep, al) in &aliases {
-            let mut members = vec![*rep];
+        for (&rep, al) in &aliases {
+            let mut members = vec![rep];
             members.extend(al);
             members.sort_unstable();
-            let r = &self.files[*rep];
+            let r = &self.files[rep];
+            let (size, p, d) = (r.size, r.prefix_digest, r.full_digest);
             groups.push(DupGroup {
                 id: 0,
                 kind: MatchKind::Hardlink,
-                size: Some(r.size),
-                prefix_digest: r.prefix_digest,
-                full_digest: r.full_digest,
+                size: Some(size),
+                prefix_digest: p,
+                full_digest: d,
                 members,
                 reclaimable_bytes: 0,
+                variants: Vec::new(),
             });
-        }
-        // hardlink aliases show the digests of their representative
-        for (rep, al) in &aliases {
-            let (p, d) = (self.files[*rep].prefix_digest, self.files[*rep].full_digest);
+            // aliases show the digests of their representative
             for &a in al {
                 self.files[a].prefix_digest = p;
                 self.files[a].full_digest = d;
@@ -542,10 +579,10 @@ fn read_prefix<H: ContentHasher>(
     prefix: u64,
     bytes: &AtomicU64,
 ) -> io::Result<PrefixOut<H::State>> {
-    let file = File::open(path)?;
+    let mut file = File::open(path)?;
     let mut state = hasher.begin();
     let want = size.min(prefix);
-    let read = stream(hasher, &mut state, file.take(want), bytes)?;
+    let read = stream(hasher, &mut state, &mut file, want, bytes)?;
     if read != want {
         return Err(io::Error::other(
             "file changed during scan (shorter than reported)",
@@ -556,39 +593,59 @@ fn read_prefix<H: ContentHasher>(
     Ok(PrefixOut { digest, state })
 }
 
+/// Continues hashing after the prefix to the end of the file, taking a digest
+/// snapshot at every offset in `checkpoints` (ascending, within the file).
 fn read_rest<H: ContentHasher>(
     hasher: &H,
     path: &Path,
     size: u64,
     prefix: u64,
     state: Option<H::State>,
+    checkpoints: &[u64],
     bytes: &AtomicU64,
-) -> io::Result<Digest> {
+) -> io::Result<FullOut> {
     let mut file = File::open(path)?;
-    let (mut state, offset) = match state {
+    let (mut state, mut pos) = match state {
         Some(s) => (s, prefix.min(size)),
         None => (hasher.begin(), 0),
     };
-    file.seek(SeekFrom::Start(offset))?;
-    let read = stream(hasher, &mut state, file, bytes)?;
-    if offset + read != size {
-        return Err(io::Error::other("file changed during scan (size differs)"));
+    file.seek(SeekFrom::Start(pos))?;
+    let changed = || io::Error::other("file changed during scan (size differs)");
+    let mut out = Vec::with_capacity(checkpoints.len());
+    for &cp in checkpoints {
+        if cp <= pos || cp >= size {
+            continue;
+        }
+        if stream(hasher, &mut state, &mut file, cp - pos, bytes)? != cp - pos {
+            return Err(changed());
+        }
+        pos = cp;
+        out.push((cp, hasher.finish(state.clone())));
     }
-    Ok(hasher.finish(state))
+    pos += stream(hasher, &mut state, &mut file, u64::MAX, bytes)?;
+    if pos != size {
+        return Err(changed());
+    }
+    Ok(FullOut {
+        digest: hasher.finish(state),
+        checkpoints: out,
+    })
 }
 
-/// Feeds the reader into the hash state until EOF; returns the number of bytes read.
-fn stream<H: ContentHasher, R: Read>(
+/// Feeds up to `limit` bytes into the hash state; returns the number of bytes read.
+fn stream<H: ContentHasher>(
     hasher: &H,
     state: &mut H::State,
-    mut r: R,
+    file: &mut File,
+    limit: u64,
     bytes: &AtomicU64,
 ) -> io::Result<u64> {
     BUF.with(|buf| {
         let mut buf = buf.borrow_mut();
         let mut total = 0u64;
-        loop {
-            let n = match r.read(&mut buf) {
+        while total < limit {
+            let want = (limit - total).min(buf.len() as u64) as usize;
+            let n = match file.read(&mut buf[..want]) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,

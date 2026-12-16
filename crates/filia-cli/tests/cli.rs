@@ -121,28 +121,30 @@ fn stdout_output_and_options() {
     assert!(o.stderr.is_empty(), "--quiet prints nothing");
     let r: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(r["stats"]["partial_groups"], 1);
+    assert_eq!(r["stats"]["truncated_files"], 1);
     assert_eq!(r["stats"]["full_groups"], 1);
+    let variants = &r["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["kind"] == "partial")
+        .unwrap()["variants"];
+    assert_eq!(
+        variants[0]["prefix_of"][0], 1,
+        "the shorter variant is a beginning of the longer"
+    );
 
     let o = filia()
         .arg("scan")
         .arg(t.root())
-        .args([
-            "-o",
-            "-",
-            "-q",
-            "--min-size",
-            "1KiB",
-            "--same-size-only",
-            "--threads",
-            "2",
-        ])
+        .args(["-o", "-", "-q", "--min-size", "1KiB", "--threads", "2"])
         .output()
         .unwrap();
     assert!(o.status.success());
     let r: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(r["stats"]["files"], 2);
-    assert_eq!(r["stats"]["partial_groups"], 0);
-    assert_eq!(r["same_size_only"], true);
+    assert_eq!(r["stats"]["partial_groups"], 1);
+    assert_eq!(r["stats"]["full_groups"], 0);
 }
 
 #[test]

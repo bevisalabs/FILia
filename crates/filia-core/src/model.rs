@@ -29,6 +29,10 @@ pub struct FileEntry {
     pub full_dup: bool,
     /// Shares the prefix with at least one file whose content differs.
     pub partial_dup: bool,
+    /// This file is an exact beginning of a longer file (a truncated copy, e.g. an
+    /// interrupted download). Points to a file of the longest such version.
+    /// Proven by full comparison.
+    pub truncated_of: Option<FileId>,
     /// Set when this path is a hardlink of an earlier file (same inode).
     pub hardlink_of: Option<FileId>,
 }
@@ -66,6 +70,27 @@ pub struct DupGroup {
     pub members: Vec<FileId>,
     /// Bytes freed by keeping one copy (`Full` only, hardlinks not counted twice).
     pub reclaimable_bytes: u64,
+    /// `Partial` only: the distinct contents sharing the prefix.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Variant>,
+}
+
+/// One distinct content within a partial group.
+#[derive(Debug, Clone, Serialize)]
+pub struct Variant {
+    pub size: u64,
+    pub full_digest: Digest,
+    /// Files with exactly this content (identical copies, hardlinks).
+    pub files: Vec<FileId>,
+    /// Indices of longer variants of which this one is an exact beginning,
+    /// i.e. this variant is a truncated copy of them. Empty: it diverges.
+    pub prefix_of: Vec<usize>,
+}
+
+impl Variant {
+    pub fn is_truncated(&self) -> bool {
+        !self.prefix_of.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -100,7 +125,8 @@ pub struct FolderPair {
     /// Of `only_a`: files that have a differing version (partial match) in B.
     pub partial_only_a: u64,
     pub partial_only_b: u64,
-    /// Partial groups where A holds the larger (presumably more complete) version.
+    /// Partial groups where B holds a truncated copy of a version present in A
+    /// (proven by full comparison), i.e. A has the more complete files.
     pub a_more_complete: u64,
     pub b_more_complete: u64,
     /// `common / (common + only_a + only_b)`.
@@ -131,6 +157,8 @@ pub struct Stats {
     pub partial_groups: u64,
     pub hardlink_groups: u64,
     pub reclaimable_bytes: u64,
+    /// Files proven to be truncated copies of a longer file.
+    pub truncated_files: u64,
     pub folder_pairs: u64,
     pub errors: u64,
 }
@@ -141,7 +169,6 @@ pub struct ScanReport {
     pub tool_version: String,
     pub hasher: String,
     pub prefix_size: u64,
-    pub same_size_only: bool,
     #[serde(serialize_with = "ser_paths")]
     pub roots: Vec<PathBuf>,
     pub files: Vec<FileEntry>,

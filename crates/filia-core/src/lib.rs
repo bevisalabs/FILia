@@ -2,10 +2,14 @@
 //!
 //! The pipeline (see `docs/ARCHITECTURE.md`):
 //! 1. walk the roots and collect metadata (no content reads),
-//! 2. hash the first `prefix_size` bytes (default 50 KiB) of every candidate,
-//! 3. hash the full content only for prefix collisions of equal size,
-//!    continuing the prefix hash state so no byte is read twice,
+//! 2. hash the first `prefix_size` bytes (default 50 KiB) of every file
+//!    (no size pre-filter, so truncated copies are found too),
+//! 3. fully compare all files whose prefixes match: one pass per file, continuing
+//!    the prefix hash state, with intermediate digests at the sizes of the other
+//!    group members, which proves whether a shorter file is a truncated copy,
 //! 4. compare folders containing duplicates and suggest which one to keep.
+//!
+//! The scan is read-only: files are opened for reading and never modified.
 //!
 //! This crate knows nothing about terminals, databases or HTTP.
 

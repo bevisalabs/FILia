@@ -283,8 +283,8 @@ enum Key {
 struct FolderContent {
     /// content key → (count, size)
     keys: BTreeMap<Key, (u64, u64)>,
-    /// partial group → largest file size of that group in this folder
-    partial_max: BTreeMap<GroupId, u64>,
+    /// partial group → variants of it present in this folder
+    partial: BTreeMap<GroupId, BTreeSet<usize>>,
 }
 
 /// Builds folder pairs for all folders sharing at least one full or partial match.
@@ -295,21 +295,22 @@ pub(crate) fn analyze(
     scorer: &(impl FolderScorer + ?Sized),
 ) -> Vec<FolderPair> {
     let mut full_of: HashMap<FileId, GroupId> = HashMap::new();
-    let mut partial_of: HashMap<FileId, GroupId> = HashMap::new();
+    // file → (partial group, variant index)
+    let mut variant_of: HashMap<FileId, (GroupId, usize)> = HashMap::new();
     let mut candidates: BTreeSet<(FolderId, FolderId)> = BTreeSet::new();
     let mut interesting: BTreeSet<FolderId> = BTreeSet::new();
 
     for g in groups {
-        let map = match g.kind {
-            MatchKind::Full => &mut full_of,
-            MatchKind::Partial => &mut partial_of,
+        match g.kind {
+            MatchKind::Full => full_of.extend(g.members.iter().map(|&m| (m, g.id))),
+            MatchKind::Partial => {
+                for (vi, v) in g.variants.iter().enumerate() {
+                    variant_of.extend(v.files.iter().map(|&m| (m, (g.id, vi))));
+                }
+            }
             MatchKind::Hardlink => continue,
-        };
-        let mut fs: Vec<FolderId> = Vec::new();
-        for &m in &g.members {
-            map.insert(m, g.id);
-            fs.push(files[m].folder);
         }
+        let mut fs: Vec<FolderId> = g.members.iter().map(|&m| files[m].folder).collect();
         fs.sort_unstable();
         fs.dedup();
         interesting.extend(&fs);
@@ -330,22 +331,29 @@ pub(crate) fn analyze(
             .get(&f.id)
             .map_or(Key::Unique(rep), |&g| Key::Full(g));
         let c = content.entry(f.folder).or_default();
-        let e = c.keys.entry(key).or_insert((0, f.size));
-        e.0 += 1;
-        if let Some(&pg) = partial_of.get(&f.id) {
-            let mx = c.partial_max.entry(pg).or_insert(0);
-            *mx = (*mx).max(f.size);
+        c.keys.entry(key).or_insert((0, f.size)).0 += 1;
+        if let Some(&(pg, vi)) = variant_of.get(&f.id) {
+            c.partial.entry(pg).or_default().insert(vi);
         }
     }
 
     let partial_group_of_key = |k: &Key| -> Option<GroupId> {
-        match *k {
-            Key::Full(g) => groups[g]
-                .members
-                .first()
-                .and_then(|m| partial_of.get(m).copied()),
-            Key::Unique(id) => partial_of.get(&id).copied(),
-        }
+        let file = match *k {
+            Key::Full(g) => *groups[g].members.first()?,
+            Key::Unique(id) => id,
+        };
+        variant_of.get(&file).map(|&(pg, _)| pg)
+    };
+    // `x` holds a truncated copy of a version present in `y`, and that version is missing in `x`
+    let has_shorter_of = |pg: GroupId, x: &BTreeSet<usize>, y: &BTreeSet<usize>| -> bool {
+        let variants = &groups[pg].variants;
+        x.iter().any(|&v| {
+            !y.contains(&v)
+                && variants[v]
+                    .prefix_of
+                    .iter()
+                    .any(|l| y.contains(l) && !x.contains(l))
+        })
     };
 
     let empty = FolderContent::default();
@@ -357,9 +365,9 @@ pub(crate) fn analyze(
         let mut touched_partials: BTreeSet<GroupId> = BTreeSet::new();
         let all_keys: BTreeSet<&Key> = ca.keys.keys().chain(cb.keys.keys()).collect();
         for k in all_keys {
-            let (na, size) = ca.keys.get(k).copied().unwrap_or((0, 0));
+            let (na, size_a) = ca.keys.get(k).copied().unwrap_or((0, 0));
             let (nb, size_b) = cb.keys.get(k).copied().unwrap_or((0, 0));
-            let size = size.max(size_b);
+            let size = size_a.max(size_b);
             let common = na.min(nb);
             m.common += common;
             let (sa, sb) = (na - common, nb - common);
@@ -367,7 +375,7 @@ pub(crate) fn analyze(
             if sa > 0 {
                 m.only_a += sa;
                 m.only_a_bytes += sa * size;
-                if let Some(g) = pg.filter(|g| cb.partial_max.contains_key(g)) {
+                if let Some(g) = pg.filter(|g| cb.partial.contains_key(g)) {
                     m.partial_only_a += sa;
                     touched_partials.insert(g);
                 }
@@ -375,18 +383,18 @@ pub(crate) fn analyze(
             if sb > 0 {
                 m.only_b += sb;
                 m.only_b_bytes += sb * size;
-                if let Some(g) = pg.filter(|g| ca.partial_max.contains_key(g)) {
+                if let Some(g) = pg.filter(|g| ca.partial.contains_key(g)) {
                     m.partial_only_b += sb;
                     touched_partials.insert(g);
                 }
             }
         }
         for g in touched_partials {
-            let (xa, xb) = (ca.partial_max[&g], cb.partial_max[&g]);
-            if xa > xb {
-                m.a_more_complete += 1;
-            } else if xb > xa {
-                m.b_more_complete += 1;
+            let (va, vb) = (&ca.partial[&g], &cb.partial[&g]);
+            match (has_shorter_of(g, vb, va), has_shorter_of(g, va, vb)) {
+                (true, false) => m.a_more_complete += 1,
+                (false, true) => m.b_more_complete += 1,
+                _ => {} // diverged versions (edited files) or both directions
             }
         }
         let s = scorer.suggest(&folders[a], &folders[b], &m);

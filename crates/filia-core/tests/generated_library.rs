@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use filia_core::{FolderRelation, MatchKind, ScanOptions};
+use filia_core::{FolderRelation, MatchKind};
 use filia_testkit::{KIB, PREFIX, Rng, Tree, content, generate_library};
 
 #[test]
@@ -69,17 +69,32 @@ fn library_known_relations() {
         group_of(&r, t, MatchKind::Full, "Downloads/setup.exe"),
         Some(set(&["Downloads/setup (1).exe", "Downloads/setup.exe"]))
     );
-    // PDFs sharing a > 50 KiB embedded font are partial, never full matches
+    assert_eq!(
+        truncated_of(&r, t, "Downloads/holiday.mp4.part").as_deref(),
+        Some("Downloads/holiday.mp4")
+    );
+    assert_eq!(
+        truncated_of(&r, t, "Old/Documents/Finance/bank-2026.csv").as_deref(),
+        Some("Documents/Finance/bank-2026.csv")
+    );
+    assert_eq!(
+        truncated_of(&r, t, "Music/Artist/Album (2)/02 - Song.mp3").as_deref(),
+        Some("Music/Artist/Album/02 - Song.mp3")
+    );
+    // PDFs sharing a > 50 KiB embedded font are partial, but neither full matches nor truncations
     let c0 = file(&r, t, "Documents/Contracts/contract-0.pdf");
     assert!(c0.partial_dup && !c0.full_dup);
+    assert!(c0.truncated_of.is_none());
     assert!(!file(&r, t, "Documents/Contracts/terms.pdf").partial_dup);
-    // grown log
-    assert!(file(&r, t, "Projects/app/logs/app.log").partial_dup);
+    // grown log: the backup holds the older beginning
+    assert_eq!(
+        truncated_of(&r, t, "Backup/logs/app.log").as_deref(),
+        Some("Projects/app/logs/app.log")
+    );
     // small identical notes
     assert!(file(&r, t, "Desktop/todo.txt").full_dup);
     // empty markers
     assert_eq!(r.stats.empty_files, 3);
-    #[cfg(unix)]
     assert_eq!(
         group_of(
             &r,
@@ -94,22 +109,6 @@ fn library_known_relations() {
     );
     // the prefix stage saves I/O: far less is read than stored
     assert!(r.stats.bytes_hashed < r.stats.bytes_total, "{:?}", r.stats);
-}
-
-#[test]
-fn library_same_size_only_finds_all_full_duplicates() {
-    let lib = generate_library(11, 1);
-    let fast = scan_opts(
-        &lib.tree,
-        &ScanOptions {
-            same_size_only: true,
-            ..Default::default()
-        },
-    );
-    let want = filia_testkit::oracle(lib.tree.root(), PREFIX);
-    let got = from_report(&fast);
-    assert_eq!(got.full_groups, want.full_groups);
-    assert!(fast.stats.bytes_hashed <= scan(&lib.tree).stats.bytes_hashed);
 }
 
 /// Random operations on random files, with sizes clustered around the prefix
@@ -161,10 +160,7 @@ fn randomized_trees_match_oracle() {
                         t.appended_copy(&src, &name, b"more data");
                     }
                     _ => {
-                        #[cfg(unix)]
                         t.hardlink(&src, &name);
-                        #[cfg(not(unix))]
-                        t.copy(&src, &name);
                     }
                 }
             }

@@ -15,26 +15,20 @@ pub struct Expected {
     pub full_groups: BTreeSet<BTreeSet<PathBuf>>,
     /// Sets of paths sharing a prefix and having at least two distinct contents.
     pub partial_groups: BTreeSet<BTreeSet<PathBuf>>,
+    /// `(shorter, longer)`: within a partial group, the content of `shorter`
+    /// is an exact beginning of the content of `longer`.
+    pub truncations: BTreeSet<(PathBuf, PathBuf)>,
+    /// For every truncated file: the paths holding its longest complete version.
+    pub longest_version: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub empty: BTreeSet<PathBuf>,
     pub reclaimable_bytes: u64,
 }
 
-type Inode = (u64, u64);
+/// File identity (device + inode / volume + file index) on every platform.
+type Inode = same_file::Handle;
 
-#[cfg(unix)]
-fn inode(p: &Path) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    let m = fs::metadata(p).unwrap();
-    (m.dev(), m.ino())
-}
-
-#[cfg(not(unix))]
-fn inode(p: &Path) -> (u64, u64) {
-    // without inode support every path is its own file
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    p.hash(&mut h);
-    (0, h.finish())
+fn inode(p: &Path) -> Inode {
+    same_file::Handle::from_path(p).unwrap()
 }
 
 pub fn oracle(root: &Path, prefix: usize) -> Expected {
@@ -52,7 +46,12 @@ pub fn oracle(root: &Path, prefix: usize) -> Expected {
     }
 
     for (data, paths) in &by_content {
-        let inodes: BTreeSet<_> = paths.iter().map(|(_, i)| *i).collect();
+        let inodes: Vec<&Inode> = paths.iter().map(|(_, i)| i).fold(Vec::new(), |mut v, i| {
+            if !v.contains(&i) {
+                v.push(i);
+            }
+            v
+        });
         if inodes.len() > 1 {
             let set: BTreeSet<PathBuf> = paths.iter().map(|(p, _)| p.clone()).collect();
             exp.full_dup.extend(set.iter().cloned());
@@ -69,13 +68,36 @@ pub fn oracle(root: &Path, prefix: usize) -> Expected {
             .or_default()
             .push(data);
     }
+    let paths_of =
+        |c: &Vec<u8>| -> Vec<PathBuf> { by_content[c].iter().map(|(p, _)| p.clone()).collect() };
     for contents in by_prefix.values().filter(|c| c.len() > 1) {
-        let set: BTreeSet<PathBuf> = contents
-            .iter()
-            .flat_map(|c| by_content[*c].iter().map(|(p, _)| p.clone()))
-            .collect();
+        let set: BTreeSet<PathBuf> = contents.iter().flat_map(|c| paths_of(c)).collect();
         exp.partial_dup.extend(set.iter().cloned());
         exp.partial_groups.insert(set);
+        // byte-wise: is one content the exact beginning of another?
+        for s in contents {
+            let longer: Vec<&&Vec<u8>> = contents
+                .iter()
+                .filter(|l| l.len() > s.len() && l.starts_with(s))
+                .collect();
+            for l in &longer {
+                for sp in paths_of(s) {
+                    for lp in paths_of(l) {
+                        exp.truncations.insert((sp.clone(), lp));
+                    }
+                }
+            }
+            if let Some(max) = longer.iter().map(|l| l.len()).max() {
+                let best: BTreeSet<PathBuf> = longer
+                    .iter()
+                    .filter(|l| l.len() == max)
+                    .flat_map(|l| paths_of(l))
+                    .collect();
+                for sp in paths_of(s) {
+                    exp.longest_version.insert(sp, best.clone());
+                }
+            }
+        }
     }
     exp
 }

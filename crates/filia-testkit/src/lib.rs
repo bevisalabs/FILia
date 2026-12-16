@@ -10,7 +10,7 @@ pub mod oracle;
 pub mod rng;
 pub mod tree;
 
-pub use library::{Library, generate_library};
+pub use library::{BulkStats, Library, generate_bulk, generate_library};
 pub use oracle::{Expected, oracle};
 pub use rng::Rng;
 pub use tree::Tree;

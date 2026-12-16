@@ -20,8 +20,9 @@ impl Tree {
             .prefix("filia-test-")
             .tempdir()
             .expect("tempdir");
-        // the scanner canonicalizes roots (e.g. /var → /private/var on macOS)
-        let root = fs::canonicalize(dir.path()).expect("canonicalize");
+        // the scanner canonicalizes roots (e.g. /var → /private/var on macOS,
+        // 8.3 short names on Windows) the same way
+        let root = dunce::canonicalize(dir.path()).expect("canonicalize");
         Self { _dir: dir, root }
     }
 
@@ -29,8 +30,22 @@ impl Tree {
         &self.root
     }
 
+    /// `rel` uses `/` as separator on every platform.
     pub fn path(&self, rel: impl AsRef<Path>) -> PathBuf {
-        self.root.join(rel)
+        let mut p = self.root.clone();
+        for c in rel.as_ref().components() {
+            p.push(c);
+        }
+        p
+    }
+
+    /// Path relative to the root with `/` separators, for readable assertions.
+    pub fn rel(&self, path: &Path) -> String {
+        let r = path.strip_prefix(&self.root).unwrap_or(path);
+        r.components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
     }
 
     pub fn mkdir(&self, rel: impl AsRef<Path>) -> PathBuf {

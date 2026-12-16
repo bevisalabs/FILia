@@ -7,11 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+dunce.workspace = true
 jwalk.workspace = true
 md-5.workspace = true
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(unix))'.dependencies]
+same-file.workspace = true
 
 [dev-dependencies]
 filia-testkit.workspace = true

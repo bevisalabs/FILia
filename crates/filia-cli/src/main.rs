@@ -6,6 +6,8 @@ use filia_core::{ScanOptions, ScanReport};
 use std::io::Write;
 use std::path::PathBuf;
 
+mod progress;
+
 #[derive(Parser)]
 #[command(name = "filia", version, about = "Find duplicate files and folders")]
 struct Cli {
@@ -33,9 +35,6 @@ struct ScanArgs {
     /// Bytes hashed in the prefix stage (suffixes: K, KiB, M, MiB).
     #[arg(long, default_value = "50KiB", value_parser = size_bytes)]
     prefix_size: u64,
-    /// Only consider files whose size occurs more than once (faster, misses truncated copies).
-    #[arg(long)]
-    same_size_only: bool,
     /// Follow symbolic links (off by default).
     #[arg(long)]
     follow_symlinks: bool,
@@ -48,7 +47,7 @@ struct ScanArgs {
     /// Pretty-print the JSON report.
     #[arg(long)]
     pretty: bool,
-    /// No summary on stderr.
+    /// No progress and no summary on stderr.
     #[arg(short, long)]
     quiet: bool,
 }
@@ -86,12 +85,20 @@ fn scan(a: ScanArgs) -> Result<()> {
     }
     let opts = ScanOptions {
         prefix_size: a.prefix_size,
-        same_size_only: a.same_size_only,
         follow_symlinks: a.follow_symlinks,
         min_size: a.min_size,
         threads: a.threads,
     };
-    let report = filia_core::scan(&a.paths, &opts).context("scan failed")?;
+    let bars = progress::Bars::new(a.quiet);
+    let report = filia_core::scan_with(
+        &a.paths,
+        &opts,
+        &filia_core::Md5Hasher,
+        &filia_core::DefaultScorer::default(),
+        &bars,
+    )
+    .context("scan failed")?;
+    bars.finish();
 
     if to_stdout {
         let mut out = std::io::stdout().lock();
@@ -126,7 +133,7 @@ fn write_json(w: &mut impl Write, r: &ScanReport, pretty: bool) -> Result<()> {
     Ok(())
 }
 
-fn human(b: u64) -> String {
+pub(crate) fn human(b: u64) -> String {
     const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = b as f64;
     let mut i = 0;

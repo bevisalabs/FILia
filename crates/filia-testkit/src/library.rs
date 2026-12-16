@@ -215,3 +215,57 @@ pub fn generate_library(seed: u64, scale: usize) -> Library {
 
     Library { tree: t, folders }
 }
+
+/// What [`generate_bulk`] planted.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BulkStats {
+    pub files: usize,
+    pub bytes: u64,
+    /// Extra identical copies of an existing file.
+    pub copies: usize,
+    /// Truncated copies (each ≥ the 50 KiB prefix).
+    pub truncated: usize,
+}
+
+/// Many files with a realistic size distribution (most small, a long tail of
+/// large ones), spread over nested folders; ~8 % identical copies and ~2 %
+/// truncated copies. For throughput tests at scale.
+pub fn generate_bulk(t: &Tree, seed: u64, files: usize) -> BulkStats {
+    let mut rng = Rng::new(seed);
+    let mut st = BulkStats::default();
+    let mut originals: Vec<(String, usize)> = Vec::new();
+    for i in 0..files {
+        let dir = format!("d{:03}/s{:02}", rng.range(0, 200), rng.range(0, 20));
+        let name = format!("{dir}/f{i:07}.dat");
+        let roll = rng.range(0, 100);
+        if roll < 8 && !originals.is_empty() {
+            let (src, _) = rng.pick(&originals).clone();
+            let n = t.copy(&src, &name).metadata().unwrap().len();
+            st.copies += 1;
+            st.bytes += n;
+        } else if roll < 10 && originals.iter().any(|(_, s)| *s > 2 * PREFIX) {
+            let (src, size) = loop {
+                let c = rng.pick(&originals).clone();
+                if c.1 > 2 * PREFIX {
+                    break c;
+                }
+            };
+            let cut = rng.range(PREFIX, size);
+            t.truncated_copy(&src, &name, cut);
+            st.truncated += 1;
+            st.bytes += cut as u64;
+        } else {
+            // ~70 % < 64 KiB, ~25 % < 1 MiB, ~5 % up to 16 MiB
+            let size = match rng.range(0, 100) {
+                0..70 => rng.range(1, 64 * KIB),
+                70..95 => rng.range(64 * KIB, 1024 * KIB),
+                _ => rng.range(1024 * KIB, 16 * 1024 * KIB),
+            };
+            t.write(&name, &rng.bytes(size));
+            originals.push((name, size));
+            st.bytes += size as u64;
+        }
+        st.files += 1;
+    }
+    st
+}
