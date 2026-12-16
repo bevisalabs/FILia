@@ -3,7 +3,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use filia_core::ScanOptions;
 use filia_store::{Store, write_report};
-use filia_testkit::{Tree, generate_library};
+use filia_testkit::generate_library;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -220,7 +220,8 @@ async fn query_endpoints_and_errors() {
 #[cfg(unix)]
 #[test]
 fn export_is_self_contained_and_escapes_file_names() {
-    let t = Tree::new();
+    // `<` is not allowed in Windows file names
+    let t = filia_testkit::Tree::new();
     // names that would break out of a <script> element if not escaped
     let evil = "x<!--<script>alert(1)<script>.txt";
     t.write(format!("a/{evil}"), b"same content");
