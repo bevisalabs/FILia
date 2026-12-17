@@ -507,6 +507,7 @@ fn inner_name(outer: &str) -> String {
         (".bz2", ""),
         (".xz", ""),
         (".zst", ""),
+        (".zstd", ""),
     ] {
         if lower.ends_with(ext) {
             return format!("{}{repl}", &outer[..outer.len() - ext.len()]);

@@ -251,6 +251,8 @@ pub fn ext_in_scope(ext: &str) -> bool {
                 | "xz"
                 | "txz"
                 | "zst"
+                | "zstd"
+                | "tzst"
                 | "cbz"
                 | "cb7"
                 | "cbr"
