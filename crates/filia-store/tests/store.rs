@@ -566,7 +566,7 @@ fn inspection_findings_round_trip_and_query() {
         b"AT&TFORM\0\0\x01\0DJVU(metadata \"\\c${system('id')};\")",
     );
     t.write("p/real-png.jpg", b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB`\x82");
-    t.write("p/notes.txt", b"not inspected");
+    t.write("p/notes.txt", b"only its name is checked");
     let mut r = scan(&t);
     filia_inspect::inspect_report(
         &mut r,
@@ -582,7 +582,7 @@ fn inspection_findings_round_trip_and_query() {
     );
 
     let s = store.inspection_summary().unwrap().unwrap();
-    assert_eq!(s.inspected, 2);
+    assert_eq!(s.inspected, 3, "notes.txt by name");
     assert_eq!((s.by_severity["high"], s.by_severity["info"]), (2, 1));
     assert_eq!(s.files, 2);
     assert_eq!(s.rules[0].rule.id, "FM-001");

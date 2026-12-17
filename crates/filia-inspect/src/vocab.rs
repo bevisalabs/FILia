@@ -35,10 +35,22 @@ pub const SIGNALS: &[&str] = &[
     "limit",
     "motion-photo",
     "samsung-trailer",
+    "name:shell-substitution",
+    "name:shell-chain",
+    "name:shell-pipe",
+    "name:shell-background",
+    "name:shell-redirect",
+    "name:shell-expansion",
+    "name:shell-ansi-c",
+    "name:hidden-text",
+    "name:mixed-script",
+    "name:confusable",
+    "name:compat-form",
+    "name:invalid-utf8",
 ];
 
 /// Where text rules can search.
-pub const REGIONS: &[&str] = &["metadata", "trailing", "content", "name"];
+pub const REGIONS: &[&str] = &["metadata", "trailing", "content", "name", "shell"];
 
 /// Every content type [`crate::detect::detect`] can report.
 pub const TYPES: &[&str] = &[

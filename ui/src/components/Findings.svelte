@@ -54,7 +54,7 @@
     <div class="font-mono text-xs text-zinc-500">add-on / anomalies</div>
     <h1 class="mt-1 text-2xl font-bold text-zinc-900 dark:text-zinc-50">Anomalies in photos and videos</h1>
     <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-      {num(ins.inspected)} photos and videos checked{ins.reused ? ` (${num(ins.reused)} unchanged, results reused)` : ""} with
+      {num(ins.inspected)} files checked (photos and videos also by content){ins.reused ? ` (${num(ins.reused)} unchanged, results reused)` : ""} with
       {#each ins.rulesets as r, i (r)}<code class="font-mono">{r}</code>{i < ins.rulesets.length - 1 ? ", " : ""}{/each}.
       {num(ins.total)} {ins.total === 1 ? "finding" : "findings"} in {num(ins.files)} {ins.files === 1 ? "file" : "files"}.
       An anomaly is not proof of an attack: it marks files that are not what they claim to be or carry what a photo does not need.

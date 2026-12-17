@@ -97,10 +97,14 @@ fn a_checkout_replaces_the_bundled_ruleset() {
         repo.join("rulesets/media"),
     ] {
         let rules = Ruleset::load(&[p]).unwrap();
-        assert_eq!(rules.names, vec!["filia-media@2099.01.1".to_string()]);
+        assert!(rules.names.contains(&"filia-media@2099.01.1".to_string()));
+        assert_eq!(rules.names.len(), bundled.names.len());
         assert_eq!(rules.rules.len(), bundled.rules.len());
         assert!(
-            rules.notes[0].contains("replaces the bundled filia-media@"),
+            rules
+                .notes
+                .iter()
+                .any(|n| n.contains("replaces the bundled filia-media@")),
             "{:?}",
             rules.notes
         );
@@ -134,7 +138,7 @@ regions = ["name"]
     .unwrap();
     for p in [f.clone(), tmp.path().to_path_buf()] {
         let rules = Ruleset::load(&[p]).unwrap();
-        assert_eq!(rules.names.len(), 2);
+        assert_eq!(rules.names.len(), Ruleset::bundled().names.len() + 1);
         assert!(rules.notes.is_empty());
         assert!(rules.rules.iter().any(|r| r.info.id == "MY-001"));
     }

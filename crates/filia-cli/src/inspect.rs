@@ -19,7 +19,8 @@ pub struct InspectArgs {
     /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH")]
     rules: Vec<PathBuf>,
-    /// Check every file, not only photos and videos (by extension).
+    /// Check the content of every file, not only photos and videos (by
+    /// extension). File names are always checked.
     #[arg(long)]
     all_files: bool,
     /// Show only findings of at least this severity (info, low, medium, high).
@@ -98,15 +99,18 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         files_in(p, &mut files);
     }
     let (mut checked, mut shown, mut worst) = (0u64, 0u64, None::<Severity>);
-    for f in files
-        .iter()
-        .filter(|f| a.all_files || filia_inspect::in_scope(f))
-    {
+    for f in &files {
         checked += 1;
-        let hits = match filia_inspect::inspect_path(f, &rules) {
+        // photos and videos completely, other files by name (all with --all-files)
+        let res = if a.all_files {
+            filia_inspect::inspect_path(f, &rules)
+        } else {
+            filia_inspect::inspect_file(f, &rules)
+        };
+        let hits = match res {
             Ok((_, h)) => h,
             Err(e) => {
-                eprintln!("{}: cannot read: {e}", f.display());
+                eprintln!("{}: cannot read: {e}", shown_path(f));
                 continue;
             }
         };
@@ -123,7 +127,7 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
                 .severity
                 .cmp(&rules.rules[x.rule].info.severity)
         });
-        println!("{}", f.display());
+        println!("{}", shown_path(f));
         for h in &hits {
             let r = &rules.rules[h.rule].info;
             worst = worst.max(Some(r.severity));
@@ -144,11 +148,11 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         }
     }
     eprintln!(
-        "Checked {checked} {} with {} rules ({}): {shown} finding(s).",
+        "Checked {checked} files ({}) with {} rules ({}): {shown} finding(s).",
         if a.all_files {
-            "files"
+            "all by name and content"
         } else {
-            "photos and videos"
+            "photos and videos by name and content, others by name"
         },
         rules.rules.len(),
         rules.names.join(", ")
@@ -203,7 +207,7 @@ pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
     let count = |s: Severity| i.findings.iter().filter(|f| f.severity == s).count();
     eprintln!();
     eprintln!(
-        "Inspected {} photos and videos{}: {} high, {} medium, {} low, {} info",
+        "Inspected {} files{}: {} high, {} medium, {} low, {} info",
         i.inspected,
         if i.reused > 0 {
             format!(" ({} unchanged, results reused)", i.reused)
@@ -245,4 +249,11 @@ pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
             o.display()
         );
     }
+}
+
+/// A path as FILia prints it: characters a terminal would interpret or hide
+/// (escape sequences, direction overrides, invisible characters) are written
+/// as `<U+XXXX>`, because file names are attacker-controlled.
+fn shown_path(p: &std::path::Path) -> String {
+    filia_inspect::visible(&p.to_string_lossy())
 }

@@ -624,11 +624,7 @@ fn inspect_and_rules_commands() {
         out.contains("invoice.jpg") && out.contains("FM-001") && out.contains("DjVu"),
         "{out}"
     );
-    assert!(
-        stderr(&o).contains("Checked 1 photos and videos"),
-        "{}",
-        stderr(&o)
-    );
+    assert!(stderr(&o).contains("Checked 2 files"), "{}", stderr(&o));
     // --fail-on for scripts, --min to hide lower findings
     let o = filia()
         .arg("inspect")

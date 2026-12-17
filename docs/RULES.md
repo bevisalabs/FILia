@@ -4,8 +4,9 @@ The rules of the inspection add-on (`filia scan --inspect`, `filia inspect`) liv
 repository, [FILia-detect](https://github.com/mrwiora/FILia-detect), which FILia includes as
 the git submodule **`detect/`**. There you find:
 
-- the rulesets (`rulesets/media/`: `filia-media`, photos and videos, one file per category);
-- the test cases for every rule (`tests/media/`);
+- the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos and videos by
+  content) and `rulesets/names/` (`filia-names`, the names of all files);
+- the test cases for every rule (`tests/media/`, `tests/names/`);
 - the rule format, severity guide and how to add a rule (`docs/FORMAT.md`, `CONTRIBUTING.md`);
 - the signals, regions and types FILia produces (`schema/vocabulary.toml`).
 
@@ -55,3 +56,20 @@ FILia-detect is private, so the workflows read it with a deploy key
 (`.github/actions/rules`): add a read-only deploy key to FILia-detect and its private key to
 FILia's Actions secrets as `FILIA_DETECT_DEPLOY_KEY`. If FILia-detect becomes public, the key is
 no longer needed.
+
+## File names (`filia-names`)
+
+With `--inspect`, FILia checks the **name of every file**, not only photos and videos; their
+content is still checked only for photos and videos (or every file with `inspect --all-files`).
+`crates/filia-inspect/src/names.rs` gathers the facts and leaves the judgement to the rules:
+
+- **bash's view** (brush-parser): `name:shell-substitution`, `-chain`, `-pipe`, `-redirect`,
+  `-expansion`, `-background`, `-ansi-c`, and a `shell` region with one line per command bash
+  would run, so rules match command words (`rm`, `curl`) rather than characters;
+- **Unicode** (unicode-security, UTS #39; unicode-normalization): `name:mixed-script`,
+  `name:confusable` (with the plain name it imitates), `name:hidden-text` (decoded tag
+  characters), `name:compat-form` and a `name` region with the NFKC form without invisible
+  characters; `name:invalid-utf8`.
+
+Everything FILia prints about a file name shows control, direction and invisible characters
+as `<U+XXXX>`, so hostile names can't rewrite the terminal. About 10 µs per name on one core.

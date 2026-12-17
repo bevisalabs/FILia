@@ -248,7 +248,7 @@ impl Ruleset {
                     .find_map(|g| re.find(&g.bytes).map(|m| (g, m.start(), m.end())));
                 let Some((g, s, e)) = m else { continue };
                 detail.push(format!("{}: {}", g.location, snippet(&g.bytes, s, e)));
-                if offset.is_none() && g.kind != RegionKind::Name {
+                if offset.is_none() && !matches!(g.kind, RegionKind::Name | RegionKind::Shell) {
                     offset = Some(g.offset + s as u64);
                 }
             }
@@ -521,12 +521,15 @@ fn snippet(b: &[u8], s: usize, e: usize) -> String {
     if from > 0 {
         out.push('…');
     }
-    for &c in &b[from..to] {
+    for c in String::from_utf8_lossy(&b[from..to]).chars() {
         match c {
-            b'\n' => out.push_str("\\n"),
-            b'\t' => out.push(' '),
-            0x20..=0x7e => out.push(c as char),
-            _ => out.push('·'),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push(' '),
+            '\u{FFFD}' => out.push('·'),
+            c if c.is_control() || crate::names::is_invisible(c) => {
+                out.push_str(&format!("<U+{:04X}>", c as u32))
+            }
+            c => out.push(c),
         }
     }
     if to < b.len() {
