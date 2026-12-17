@@ -162,8 +162,8 @@ compressed data, models and the sandbox optional, fully offline). Scope: malicio
 | Stage | What | Built from | State |
 |---|---|---|---|
 | 1 Identify | the real type from the content, whatever the name | FILia's own signatures (≈40 types, incl. the dangerous look-alikes), [`file-format`](https://crates.io/crates/file-format) (MIT/Apache, ≈200 types) as fallback; Magika (AI) optional later | done |
-| 2 Unpack and walk (opening archives: opt-in until the sandbox) | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); bitstream checks of JPEG/PNG/H.264 data next |
-| 3 Rules | signals and text become explained findings | FILia-detect TOML rules; [yara-x](https://github.com/VirusTotal/yara-x) (BSD-3) for YARA rule sets the user installs | 18 new rules: FM-060…066 archives, FM-070…079 PDF, FM-080 YARA |
+| 2 Unpack and walk (opening archives: opt-in until the sandbox) | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); coded data of JPEG, PNG and H.264/HEVC checked (FM-090…092) |
+| 3 Rules | signals and text become explained findings | FILia-detect TOML rules; [yara-x](https://github.com/VirusTotal/yara-x) (BSD-3) for YARA rule sets the user installs | 21 new rules: FM-060…066 archives, FM-070…079 PDF, FM-080 YARA, FM-090…092 coded data |
 | 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia features` | features done, model later |
 | 5 Sandbox | opens a file with the real decoders under Linux isolation | Landlock/seccomp, gVisor | later, opt-in |
 
@@ -177,6 +177,21 @@ and a file, with everything inside it, may take `--time-limit` seconds (default 
 (FM-024) that says which guard stopped it, never a silent skip. PDFs up to 64 MiB are also
 parsed by lopdf; larger ones get the keyword and stream scan through the whole file and a
 finding that scripts and attachments were not extracted.
+
+**Coded data.** The checks also look inside the coded image and video data, not only at the
+segments, chunks and boxes around it. JPEG: quantization and Huffman tables, frame and scan
+headers are checked against what the standard allows, and the Huffman data of sequential
+(baseline and extended) JPEGs is decoded block by block with constant memory, without building
+the image; data that does not decode is FM-091, bytes after the last block of a scan (where no
+encoder writes anything) are FM-092. Progressive and lossless scans get the table checks only.
+PNG: the header values, the checksum of every chunk, and the image data inflated as one stream,
+with every row filter checked and the amount compared with what the header needs; more data, or
+data after the end of the zlib stream, is FM-092 (screenshots cropped by tools with the
+acropalypse bug carry the uncropped image there). MP4/MOV/3GP: the H.264 decoder configuration
+(`avcC`) is checked and its sequence and picture parameter sets are parsed with
+[`h264-reader`](https://crates.io/crates/h264-reader) (MIT/Apache); the HEVC configuration
+(`hvcC`) is checked down to every NAL unit header. Values no encoder writes are FM-090. A 24 MP
+JPEG takes about 0.1 s, a 33 MB PNG about 0.3 s.
 
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
 be looked at separately. Whatever was not opened gets a medium finding (FM-066): an archive while
