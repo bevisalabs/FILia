@@ -641,6 +641,35 @@ fn inspect_and_rules_commands() {
         .unwrap();
     assert!(o.status.success(), "a text file is no anomaly");
 
+    // any thread setting prints the same, in the same order
+    {
+        let t2 = Tree::new();
+        for i in 0..40 {
+            t2.write(format!("p/{i:02}.jpg"), DJVU_JPG);
+            t2.write(format!("p/{i:02} $(id).txt"), b"x");
+        }
+        let run = |extra: &[&str]| {
+            let o = filia()
+                .arg("inspect")
+                .arg(t2.root())
+                .args(extra)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", stderr(&o));
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        let one = run(&["--threads", "1"]);
+        assert!(one.matches("FM-001").count() == 40, "{one}");
+        assert_eq!(run(&["--threads", "7", "--split-rules"]), one);
+        // the benchmark checks every setting against the first pass
+        let b = run(&["--benchmark", "--rounds", "1"]);
+        assert!(
+            b.contains("Benchmark: 80 files") && b.contains("Recommended"),
+            "{b}"
+        );
+        assert!(b.contains("All ") && b.contains("found the same"), "{b}");
+    }
+
     let o = filia().arg("rules").output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(

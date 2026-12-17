@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use filia_core::{ScanReport, Severity};
-use filia_inspect::Ruleset;
+use filia_inspect::{Parallelism, Ruleset, Scope};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,31 @@ pub struct InspectArgs {
     /// Exit with status 1 if a finding of at least this severity is found.
     #[arg(long, value_parser = severity)]
     fail_on: Option<Severity>,
+    /// Files inspected at the same time (default: number of CPUs).
+    #[arg(long, value_name = "N")]
+    threads: Option<usize>,
+    /// Also spread the rules of one file over the threads (helps when a few
+    /// large files take most of the time).
+    #[arg(long)]
+    split_rules: bool,
+    /// Measure instead of report: inspect the files with several thread
+    /// settings, check that all give the same findings, and recommend the
+    /// fastest for this machine and these files.
+    #[arg(long)]
+    benchmark: bool,
+    /// With --benchmark: runs per setting (the median counts).
+    #[arg(long, default_value_t = 3, requires = "benchmark", value_parser = clap::value_parser!(u32).range(1..=50))]
+    rounds: u32,
+}
+
+impl InspectArgs {
+    fn scope(&self) -> Scope {
+        if self.all_files {
+            Scope::All
+        } else {
+            Scope::Media
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -73,7 +98,7 @@ fn colored(s: Severity, text: &str) -> String {
     format!("\x1b[{c}m{text}\x1b[0m")
 }
 
-fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => {
             if let Ok(rd) = std::fs::read_dir(p) {
@@ -98,20 +123,22 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         }
         files_in(p, &mut files);
     }
+    if a.benchmark {
+        return crate::bench::run(&files, &rules, a.scope(), a.rounds);
+    }
+    let par = Parallelism {
+        threads: a.threads,
+        split_rules: a.split_rules,
+    };
     let (mut checked, mut shown, mut worst) = (0u64, 0u64, None::<Severity>);
-    for f in &files {
+    // results arrive in path order, so the output is the same for every setting
+    filia_inspect::inspect_files(&files, &rules, a.scope(), par, |f, res| {
         checked += 1;
-        // photos and videos completely, other files by name (all with --all-files)
-        let res = if a.all_files {
-            filia_inspect::inspect_path(f, &rules)
-        } else {
-            filia_inspect::inspect_file(f, &rules)
-        };
         let hits = match res {
-            Ok((_, h)) => h,
+            Ok(h) => h,
             Err(e) => {
                 eprintln!("{}: cannot read: {e}", shown_path(f));
-                continue;
+                return;
             }
         };
         let mut hits: Vec<_> = hits
@@ -119,7 +146,7 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
             .filter(|h| rules.rules[h.rule].info.severity >= a.min)
             .collect();
         if hits.is_empty() {
-            continue;
+            return;
         }
         hits.sort_by(|x, y| {
             rules.rules[y.rule]
@@ -146,7 +173,8 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
                     .unwrap_or_default()
             );
         }
-    }
+    })
+    .context("cannot start the inspection threads")?;
     eprintln!(
         "Checked {checked} files ({}) with {} rules ({}): {shown} finding(s).",
         if a.all_files {
@@ -254,6 +282,6 @@ pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
 /// A path as FILia prints it: characters a terminal would interpret or hide
 /// (escape sequences, direction overrides, invisible characters) are written
 /// as `<U+XXXX>`, because file names are attacker-controlled.
-fn shown_path(p: &std::path::Path) -> String {
+pub(crate) fn shown_path(p: &std::path::Path) -> String {
     filia_inspect::visible(&p.to_string_lossy())
 }

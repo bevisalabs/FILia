@@ -222,55 +222,81 @@ impl Ruleset {
         Ok(set)
     }
 
-    /// The rules that fire on an analysed file.
+    /// The rules that fire on an analysed file, in rule order.
     pub fn evaluate(&self, a: &Analysis) -> Vec<Hit> {
-        let mut out = Vec::new();
-        for (i, r) in self.rules.iter().enumerate() {
-            if !r.types.is_empty() && !a.detected.is_some_and(|t| r.types.iter().any(|x| x == t)) {
-                continue;
-            }
-            let mut detail = Vec::new();
-            let mut offset = None;
-            let mut evidence = None;
-            if !r.signals.is_empty() {
-                let hit = a.signals.iter().find(|s| {
-                    r.signals.iter().any(|p| match p.strip_suffix('*') {
-                        Some(prefix) => s.id.starts_with(prefix),
-                        None => s.id == *p,
-                    })
-                });
-                let Some(s) = hit else { continue };
-                detail.push(s.detail.clone());
-                offset = s.offset;
-                evidence = s.offset.and_then(|o| signal_evidence(a, o));
-            }
-            if let Some(re) = &r.text {
-                let m = a
-                    .regions
-                    .iter()
-                    .filter(|g| r.regions.contains(&g.kind))
-                    .find_map(|g| re.find(&g.bytes).map(|m| (g, m.start(), m.end())));
-                let Some((g, s, e)) = m else { continue };
-                detail.push(format!("{}: {}", g.location, snippet(&g.bytes, s, e)));
-                if offset.is_none() && !matches!(g.kind, RegionKind::Name | RegionKind::Shell) {
-                    offset = Some(g.offset + s as u64);
-                }
-                evidence = Some(Evidence::around(
-                    g.location.clone(),
-                    g.verbatim.then_some(g.offset),
-                    &g.bytes,
-                    s,
-                    e,
-                ));
-            }
-            out.push(Hit {
-                rule: i,
-                detail: detail.join("; "),
-                offset,
-                evidence,
-            });
+        self.rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.evaluate(i, a))
+            .collect()
+    }
+
+    /// Like [`evaluate`](Self::evaluate), but the rules are spread over the
+    /// threads of the current rayon pool. Same hits in the same order; worth it
+    /// when a file has much text to search (many regions, many text rules) and
+    /// there are fewer files than threads.
+    pub fn evaluate_parallel(&self, a: &Analysis) -> Vec<Hit> {
+        use rayon::prelude::*;
+        self.rules
+            .par_iter()
+            .enumerate()
+            .with_min_len(RULES_PER_TASK)
+            .filter_map(|(i, r)| r.evaluate(i, a))
+            .collect()
+    }
+}
+
+/// Fewest rules one thread takes at a time in [`Ruleset::evaluate_parallel`]:
+/// a rule without text is cheaper than handing it to another thread.
+const RULES_PER_TASK: usize = 8;
+
+impl Rule {
+    /// The hit of rule number `i` on `a`, if it fires.
+    fn evaluate(&self, i: usize, a: &Analysis) -> Option<Hit> {
+        let r = self;
+        if !r.types.is_empty() && !a.detected.is_some_and(|t| r.types.iter().any(|x| x == t)) {
+            return None;
         }
-        out
+        let mut detail = Vec::new();
+        let mut offset = None;
+        let mut evidence = None;
+        if !r.signals.is_empty() {
+            let hit = a.signals.iter().find(|s| {
+                r.signals.iter().any(|p| match p.strip_suffix('*') {
+                    Some(prefix) => s.id.starts_with(prefix),
+                    None => s.id == *p,
+                })
+            });
+            let s = hit?;
+            detail.push(s.detail.clone());
+            offset = s.offset;
+            evidence = s.offset.and_then(|o| signal_evidence(a, o));
+        }
+        if let Some(re) = &r.text {
+            let m = a
+                .regions
+                .iter()
+                .filter(|g| r.regions.contains(&g.kind))
+                .find_map(|g| re.find(&g.bytes).map(|m| (g, m.start(), m.end())));
+            let (g, s, e) = m?;
+            detail.push(format!("{}: {}", g.location, snippet(&g.bytes, s, e)));
+            if offset.is_none() && !matches!(g.kind, RegionKind::Name | RegionKind::Shell) {
+                offset = Some(g.offset + s as u64);
+            }
+            evidence = Some(Evidence::around(
+                g.location.clone(),
+                g.verbatim.then_some(g.offset),
+                &g.bytes,
+                s,
+                e,
+            ));
+        }
+        Some(Hit {
+            rule: i,
+            detail: detail.join("; "),
+            offset,
+            evidence,
+        })
     }
 }
 
