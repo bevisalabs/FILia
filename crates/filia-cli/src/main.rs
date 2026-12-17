@@ -16,6 +16,7 @@ mod phase5;
 mod progress;
 mod rescan;
 mod setup;
+mod sandbox;
 
 #[derive(Parser)]
 #[command(
@@ -52,6 +53,9 @@ enum Command {
     /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
     #[command(hide = true)]
     Features(features::FeaturesArgs),
+    /// Add-on, off unless used: open archives and PDFs with the real programs
+    /// in a throw-away container, offline, and report what they tried to change.
+    Sandbox(sandbox::SandboxArgs),
 }
 
 #[derive(clap::Args)]
@@ -166,6 +170,7 @@ fn main() -> Result<()> {
         Command::Bench(args) => inspect::bench(args),
         Command::Features(args) => features::run(args),
         Command::Models(args) => models::run(args),
+        Command::Sandbox(args) => sandbox::sandbox(args),
     }
 }
 

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs one program on the file under strace. The trace goes to the
+# container's stderr (fd 9, closed for the program by `launch`); the
+# program's own output goes to stdout. FILIA_TIME_LIMIT ends the run from
+# inside too, for when FILia itself was stopped and cannot end it.
+cd /sandbox/out || exit 125
+exec 9>&2
+exec timeout -s KILL "${FILIA_TIME_LIMIT:-3600}" strace -f -q -y -tt -s 512 --seccomp-bpf \
+  -e trace=%file,%process,%network,chdir,fchdir,openat2,ftruncate,fchmod,fchown,fsetxattr,fremovexattr,ptrace,unshare,setns,mount,umount2,pivot_root,bpf,memfd_create,io_uring_setup,init_module,finit_module,kexec_load \
+  -e signal=none \
+  -o /proc/self/fd/9 -- /opt/filia/launch "$@" 2>&1

@@ -288,6 +288,20 @@ filia rules test detect/                          # run the FILia-detect test ca
 (from `-c`, `./filia.toml` or `--set`), so `filia inspect` and a scan with
 `inspect.enabled = true` check the same way. `inspect.scope = "all"` checks every file by
 content, not only photos, videos, PDFs and archives.
+### Sandbox: open archives with the real programs (optional add-on, off by default)
+
+`filia sandbox` opens an archive or PDF with unzip, 7-Zip, bsdtar, unrar or poppler inside a
+throw-away container (podman or docker, no network, no capabilities, an unprivileged user) and
+reports what opening it tried to do: change files outside the target folder or the canary files
+in a fake home folder, make links out of it, start programs, open network connections, crash.
+Nothing else in FILia uses it. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
+
+```sh
+filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network
+filia sandbox open suspicious.zip invoice.rar --fail-on high   # a VM per run (Kata Containers);
+                                              # --allow-shared-kernel without it
+filia sandbox run scan.filia --select suspicious # after `scan --inspect`: adds the findings to the result
+```
 
 The rules come from the separate repository
 [FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
