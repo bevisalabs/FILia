@@ -733,14 +733,15 @@ fn stdout(o: &Output) -> String {
 #[test]
 fn config_init_writes_the_documented_example() {
     let dir = tempfile::tempdir().unwrap();
-    let o = in_dir(dir.path(), &["config", "init"]);
+    // --full: every key explained, the documented example
+    let o = in_dir(dir.path(), &["config", "init", "--full"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let written = std::fs::read_to_string(dir.path().join("filia.toml")).unwrap();
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/filia.example.toml");
     assert_eq!(
-        written,
-        std::fs::read_to_string(docs).unwrap(),
-        "docs/filia.example.toml is `filia config init`"
+        written.replace("\r\n", "\n"),
+        std::fs::read_to_string(docs).unwrap().replace("\r\n", "\n"),
+        "docs/filia.example.toml is `filia config init --full`"
     );
     // never silently replaced
     let o = in_dir(dir.path(), &["config", "init", "--preset", "thorough"]);
@@ -751,12 +752,15 @@ fn config_init_writes_the_documented_example() {
         &["config", "init", "--preset", "thorough", "-o", "-"],
     );
     assert!(stdout(&o).contains("scope = \"all\""), "{}", stdout(&o));
-    // a preset is the defaults plus its differences
-    let o = in_dir(
-        dir.path(),
-        &["config", "init", "--preset", "inspect", "-o", "i.toml"],
-    );
+    // without a terminal: the short file with the suggestions, which are
+    // the defaults plus the inspection
+    let o = in_dir(dir.path(), &["config", "init", "-o", "i.toml"]);
     assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Next: filia scan -c i.toml FOLDER"),
+        "{}",
+        stderr(&o)
+    );
     let shown = stdout(&in_dir(dir.path(), &["config", "show", "i.toml"]));
     let want = stdout(&in_dir(
         dir.path(),
@@ -775,6 +779,128 @@ fn config_init_writes_the_documented_example() {
             .join("\n")
     };
     assert_eq!(body(&shown), body(&want));
+    // folders on the command line
+    std::fs::create_dir(dir.path().join("pics")).unwrap();
+    let o = in_dir(
+        dir.path(),
+        &[
+            "config",
+            "init",
+            "pics",
+            "--preset",
+            "duplicates",
+            "-o",
+            "d.toml",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = in_dir(dir.path(), &["config", "check", "d.toml"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        !stdout(&o).contains("scan.paths is empty"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+/// `filia config init` answered through a pipe, with `home` as the home folder.
+fn init_answering(dir: &Path, home: &Path, answers: &str) -> Output {
+    use std::io::Write;
+    let mut child = filia()
+        .current_dir(dir)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .args(["config", "init", "--interactive"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(answers.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn config_init_asks_with_suggestions_enter_takes_them() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    std::fs::create_dir(h.join("Pictures")).unwrap();
+    // Enter everywhere: the picture folder, duplicates and inspection
+    let o = init_answering(h, h, "\n\n\n\n");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let e = stderr(&o);
+    assert!(e.contains("Folder [~/Pictures]"), "{e}");
+    assert!(e.contains("(recommended)"), "{e}");
+    assert!(
+        e.contains("Next: filia scan   (or filia scan --serve to follow it in the browser)"),
+        "{e}"
+    );
+    let text = std::fs::read_to_string(h.join("filia.toml")).unwrap();
+    assert!(text.contains("paths = [\"~/Pictures\"]"), "{text}");
+    assert!(text.contains("enabled = true "), "{text}");
+    let o = filia()
+        .current_dir(h)
+        .env("HOME", h)
+        .env("USERPROFILE", h)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    // the file is there: asked before it is replaced
+    let o = init_answering(h, h, "\n");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("Kept filia.toml"), "{}", stderr(&o));
+    assert_eq!(std::fs::read_to_string(h.join("filia.toml")).unwrap(), text);
+    // other answers
+    std::fs::create_dir(h.join("Backup")).unwrap();
+    let o = init_answering(h, h, "y\nBackup\nPictures\n\n1\nphotos\ny\n");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("Next: filia scan\n"), "{}", stderr(&o));
+    let text = std::fs::read_to_string(h.join("filia.toml")).unwrap();
+    assert!(
+        text.contains("paths = [\"~/Backup\", \"~/Pictures\"]"),
+        "{text}"
+    );
+    assert!(text.contains("file = \"photos.filia\""), "{text}");
+    let o = in_dir(h, &["config", "show"]);
+    let shown = stdout(&o);
+    assert!(shown.contains("[inspect]\nenabled = false"), "{shown}");
+    assert!(shown.contains("[serve]\nenabled = true"), "{shown}");
+}
+
+#[test]
+fn first_steps_without_a_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    // bare `filia`: how to start, not an error
+    let o = in_dir(dir.path(), &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("filia config init"), "{}", stdout(&o));
+    assert!(
+        stdout(&o).contains("filia scan ~/Pictures"),
+        "{}",
+        stdout(&o)
+    );
+    // `filia scan` with nothing to scan
+    let o = in_dir(dir.path(), &["scan"]);
+    assert!(!o.status.success());
+    let e = stderr(&o);
+    assert!(e.contains("no folders to scan"), "{e}");
+    assert!(e.contains("filia config init"), "{e}");
+    assert!(!e.contains("built-in defaults"), "{e}");
+    // a second scan to the same result says how to go on
+    std::fs::create_dir(dir.path().join("pics")).unwrap();
+    std::fs::write(dir.path().join("pics/a"), b"same").unwrap();
+    let o = in_dir(dir.path(), &["scan", "pics", "-q"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = in_dir(dir.path(), &["scan", "pics", "-q"]);
+    assert!(!o.status.success());
+    let e = stderr(&o);
+    assert!(e.contains("--force") && e.contains("--rescan"), "{e}");
 }
 
 #[test]

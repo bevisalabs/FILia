@@ -10,7 +10,9 @@
 //! * [`Config::to_toml`], [`Config::sha256`], [`Config::inspect_sha256`]: the
 //!   canonical form stored with a result and its hashes;
 //! * [`Config::validate`]: every check possible without scanning;
-//! * [`template`]: the commented file written by `filia config init`.
+//! * [`starter`]: the short file written by `filia config init` (the
+//!   answers of its questions); [`template`]: every key, commented
+//!   (`filia config init --full`).
 //!
 //! Precedence: built-in defaults < file < `--set` < dedicated command line
 //! arguments (PATHS, `-o`). Lists are replaced, never merged.
@@ -645,6 +647,19 @@ fn unknown_key(message: &str) -> Option<String> {
             format!("{table}.{k}")
         }
     };
+    // a key of another table, e.g. `paths` above `[scan]`
+    let others: Vec<&str> = KEYS
+        .iter()
+        .filter_map(|k| k.rsplit_once('.'))
+        .filter(|(t, f)| *f == field && *t != table)
+        .map(|(t, _)| t)
+        .collect();
+    if let [other] = others[..] {
+        return Some(format!(
+            "unknown key `{}`: `{field}` belongs in [{other}] (put it below the line [{other}])",
+            full(field)
+        ));
+    }
     Some(match suggest(field, &expected) {
         Some(s) => format!(
             "unknown key `{}` (did you mean `{}`?)",
@@ -659,8 +674,39 @@ fn unknown_key(message: &str) -> Option<String> {
     })
 }
 
+/// serde's wording, for people who do not program.
+fn plain(msg: &str) -> String {
+    // unknown variant `everything`, expected `media` or `all`
+    if let Some(rest) = msg.strip_prefix("unknown variant `")
+        && let Some((v, choices)) = rest.split_once("`, expected ")
+    {
+        return format!(
+            "\"{v}\" is not one of the choices: use {}",
+            choices.replace('`', "\"")
+        );
+    }
+    let mut m = msg.replace("invalid type: ", "wrong kind of value: ");
+    for (from, to) in [
+        (
+            "expected a sequence",
+            "expected a list, e.g. [\"a\", \"b\"]",
+        ),
+        ("expected a boolean", "expected true or false"),
+        ("expected u16", "expected a whole number from 0 to 65535"),
+        ("expected u32", "expected a whole number"),
+        ("expected u64", "expected a whole number"),
+        ("expected usize", "expected a whole number"),
+        ("expected a string", "expected text in quotes"),
+        ("expected struct ", "expected a table "),
+    ] {
+        m = m.replace(from, to);
+    }
+    m
+}
+
 fn describe(e: &toml::de::Error, text: &str, name: &str) -> Error {
-    let msg = e.message().trim_end();
+    let msg = plain(e.message().trim_end());
+    let msg = msg.as_str();
     let msg = unknown_key(msg).unwrap_or_else(|| {
         match e
             .span()
@@ -688,7 +734,7 @@ pub fn parse(text: &str, name: &str) -> Result<Config, Error> {
     match table.get("version") {
         None => {
             return Err(Error(format!(
-                "{name}: `version = {FORMAT_VERSION}` is missing (the format version of the file, required)"
+                "{name}: `version = {FORMAT_VERSION}` is missing: add it as the first line (the format version of the file, required)"
             )));
         }
         Some(toml::Value::Integer(v)) if *v == i64::from(FORMAT_VERSION) => {}
@@ -733,7 +779,8 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn home_dir() -> Option<PathBuf> {
+/// The home folder (`HOME`, else `USERPROFILE`), as `~/` expands it.
+pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
@@ -886,7 +933,7 @@ impl Config {
         if !KEYS.contains(&key) {
             return Err(fail(match suggest(key, KEYS) {
                 Some(s) => format!("unknown key `{key}` (did you mean `{s}`?)"),
-                None => format!("unknown key `{key}` (see `filia config init` for all keys)"),
+                None => format!("unknown key `{key}` (every key: `filia config init --full -o -`)"),
             }));
         }
         if TABLES.contains(&key) {
@@ -989,7 +1036,10 @@ impl Config {
         }
         for p in &self.scan.paths {
             if !p.exists() {
-                v.push(format!("scan.paths: {} does not exist", p.display()));
+                v.push(format!(
+                    "scan.paths: the folder {} does not exist",
+                    p.display()
+                ));
             }
         }
         match self.exclude_patterns() {
@@ -1036,25 +1086,118 @@ impl Config {
 }
 
 /// The starting points of `filia config init`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preset {
-    /// Duplicates only (the defaults).
+    /// Duplicates only (the built-in defaults, as without a file).
     Duplicates,
-    /// Duplicates and the anomaly checks of photos, videos, PDFs and archives.
+    /// Duplicates and the anomaly checks of photos, videos, PDFs and archives
+    /// (archives not unpacked). The suggestion of `filia config init`.
+    #[default]
     Inspect,
-    /// Every file checked by content, archives opened.
+    /// Every file checked by content, archives unpacked.
     Thorough,
+}
+
+impl Preset {
+    /// `inspect.enabled`, `inspect.scope`, `inspect.open_archives`.
+    fn settings(self) -> (bool, &'static str, bool) {
+        match self {
+            Preset::Duplicates => (false, "media", false),
+            Preset::Inspect => (true, "media", false),
+            Preset::Thorough => (true, "all", true),
+        }
+    }
+}
+
+/// The answers of `filia config init`, for [`starter`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Starter {
+    /// `scan.paths`, as they are written (e.g. `~/Pictures`).
+    pub paths: Vec<String>,
+    pub preset: Preset,
+    /// `output.file`; empty: [`DEFAULT_OUTPUT`].
+    pub output: String,
+    /// `serve.enabled`.
+    pub serve: bool,
+}
+
+/// A TOML string: a literal one ('…') where possible, so Windows paths stay
+/// readable.
+fn toml_str(s: &str) -> String {
+    if !s.contains(['\'', '\n', '\r']) && s.contains('\\') {
+        format!("'{s}'")
+    } else {
+        toml::Value::String(s.to_string()).to_string()
+    }
+}
+
+/// The short configuration file of `filia config init`: the answers, with a
+/// line of explanation each. Every other key keeps its default
+/// (`filia config show` lists them, `filia config init --full` explains them).
+pub fn starter(s: &Starter) -> String {
+    let (enabled, scope, open) = s.preset.settings();
+    let mut t = String::from(
+        "# FILia scan configuration, written by `filia config init`.\n\
+         # `filia scan` in this folder uses it automatically; elsewhere: filia scan -c FILE.\n\
+         # Check it after a change:  filia config check\n\
+         # Every setting in effect:  filia config show\n\
+         # Every setting explained:  filia config init --full -o -\n\
+         version = 1\n\n[scan]\n\
+         # The folders to scan; duplicates are found across all of them.\n",
+    );
+    if s.paths.is_empty() {
+        t.push_str("# e.g. paths = [\"~/Pictures\", \"/mnt/backup/Pictures\"]\n");
+    }
+    let paths: Vec<String> = s.paths.iter().map(|p| toml_str(p)).collect();
+    t.push_str(&format!("paths = [{}]\n", paths.join(", ")));
+    t.push_str(
+        "# Skip matching files and folders, e.g. [\"*.tmp\", \"node_modules\", \"Photos/cache\"]\n\
+         exclude = []\n\n[output]\n",
+    );
+    let output = if s.output.is_empty() {
+        DEFAULT_OUTPUT
+    } else {
+        &s.output
+    };
+    // `key = value` and its comment, aligned as in the full template
+    let kv =
+        |k: &str, v: &str, comment: &str| format!("{:<31} # {comment}\n", format!("{k} = {v}"));
+    t.push_str(&kv(
+        "file",
+        &toml_str(output),
+        "the result; look at it with `filia serve FILE`",
+    ));
+    t.push_str("\n[inspect]                       # check files for hidden content\n");
+    t.push_str(&kv(
+        "enabled",
+        &enabled.to_string(),
+        "false: duplicates only",
+    ));
+    t.push_str(&kv(
+        "scope",
+        &format!("\"{scope}\""),
+        "\"media\": photos, videos, PDFs, archives; \"all\": every file",
+    ));
+    t.push_str(&kv(
+        "open_archives",
+        &open.to_string(),
+        "unpack archives too (riskier: no sandbox yet)",
+    ));
+    t.push_str("\n[serve]\n");
+    t.push_str(&kv(
+        "enabled",
+        &s.serve.to_string(),
+        "true: every scan shows its live page (as --serve); not for scheduled scans",
+    ));
+    t
 }
 
 const TEMPLATE: &str = include_str!("template.toml");
 
-/// The commented configuration file of `filia config init --preset …`.
+/// The full commented configuration file of `filia config init --full`:
+/// every key with its explanation and default, and the preset's settings.
 pub fn template(preset: Preset) -> String {
-    let (enabled, scope, open) = match preset {
-        Preset::Duplicates => (false, "media", false),
-        Preset::Inspect => (true, "media", false),
-        Preset::Thorough => (true, "all", true),
-    };
+    let (enabled, scope, open) = preset.settings();
     TEMPLATE
         .replace("{{enabled}}", &enabled.to_string())
         .replace("{{scope}}", scope)

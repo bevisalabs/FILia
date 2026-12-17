@@ -406,7 +406,10 @@ rule format: [RULES.md](RULES.md).
 ### 6.5 Scan configuration files  [0.2]
 
 Every setting of a scan and of the inspection lives in one TOML file (`version = 1`), written by
-`filia config init [--preset duplicates|inspect|thorough]` (the same text as
+`filia config init`: in a terminal it asks four questions (folders, what to look for, the result
+file, the live page; Enter takes the suggestions, the `inspect` preset among them) and writes a
+short file with the answers; `--yes`, `--preset duplicates|inspect|thorough` or PATHS write it
+without questions, and `--full` writes every key with its explanation (the same text as
 [filia.example.toml](filia.example.toml)). The command line keeps only what changes from one
 run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-q`, and
 `--set KEY=VALUE` for one-off changes of any key (value in TOML syntax; a bare word is a string).

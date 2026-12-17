@@ -4,8 +4,8 @@
 #
 # Not started by installing the package. To scan ~/Pictures every day:
 #   mkdir -p ~/.config/filia
-#   filia config init --preset inspect -o ~/.config/filia/photos.toml
-#   # edit it: scan.paths = ["~/Pictures"], output.file = "~/photos.filia", output.keep = 7
+#   filia config init ~/Pictures -o ~/.config/filia/photos.toml
+#   # edit it: output.file = "~/photos.filia"; add keep = 7 under [output]
 #   filia config check ~/.config/filia/photos.toml
 #   systemctl --user enable --now filia-scan@photos.timer
 # The summary of each run is in the journal:

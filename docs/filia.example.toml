@@ -33,7 +33,7 @@ keep = 1                        # with --rescan: result files kept (current + ol
 json_pretty = false             # pretty-print a .json result
 
 [inspect]                       # the anomaly add-on
-enabled = false
+enabled = true                  # without a file: false (duplicates only)
 # "media": photos, videos, PDFs and archives by content, every other file by
 # name; "all": every file by name and content.
 scope = "media"

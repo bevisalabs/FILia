@@ -384,6 +384,69 @@ fn templates_parse_and_differ_from_the_defaults_only_by_the_preset() {
     want.inspect.open_archives = true;
     assert_eq!(t, want);
     assert!(!template(Preset::Duplicates).contains("{{"));
+    assert_eq!(Preset::default(), Preset::Inspect);
+}
+
+#[test]
+fn the_starter_file_is_short_and_holds_the_answers() {
+    // the suggestions: the defaults and the inspection, nothing else
+    let text = starter(&Starter::default());
+    assert!(text.lines().count() < 30, "{text}");
+    let mut want = Config::default();
+    want.inspect.enabled = true;
+    assert_eq!(ok(&text), want);
+    // every answer, and paths that need quoting
+    let s = Starter {
+        paths: vec![
+            "~/Pictures".into(),
+            r"C:\Users\me\Fotos".into(),
+            "it's \"here\"".into(),
+        ],
+        preset: Preset::Thorough,
+        output: "photos.filia".into(),
+        serve: true,
+    };
+    let text = starter(&s);
+    assert!(text.contains(r"'C:\Users\me\Fotos'"), "{text}");
+    let c = ok(&text);
+    want.scan.paths = vec![
+        "~/Pictures".into(),
+        r"C:\Users\me\Fotos".into(),
+        "it's \"here\"".into(),
+    ];
+    want.inspect.scope = Scope::All;
+    want.inspect.open_archives = true;
+    want.output.file = "photos.filia".into();
+    want.serve.enabled = true;
+    assert_eq!(c, want);
+    let d = ok(&starter(&Starter {
+        preset: Preset::Duplicates,
+        ..Starter::default()
+    }));
+    assert!(!d.inspect.enabled);
+}
+
+#[test]
+fn errors_are_worded_for_people() {
+    let e = err("version = 1\n[scan]\npaths = \"x\"\n");
+    assert!(e.contains("expected a list, e.g. [\"a\", \"b\"]"), "{e}");
+    let e = err("version = 1\n[scan]\nfollow_symlinks = \"yes\"\n");
+    assert!(e.contains("expected true or false"), "{e}");
+    let e = err("version = 1\n[inspect]\nscope = \"everything\"\n");
+    assert!(
+        e.contains(
+            "inspect.scope: \"everything\" is not one of the choices: use \"media\" or \"all\""
+        ),
+        "{e}"
+    );
+    let e = err("version = 1\n[serve]\nport = 99999\n");
+    assert!(e.contains("a whole number from 0 to 65535"), "{e}");
+    // a key above its table
+    let e = err("version = 1\npaths = [\"a\"]\n[scan]\n");
+    assert!(
+        e.contains("unknown key `paths`: `paths` belongs in [scan]"),
+        "{e}"
+    );
 }
 
 #[test]
