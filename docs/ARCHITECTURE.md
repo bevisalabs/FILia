@@ -84,7 +84,8 @@ filia/
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
 │   ├── filia-manager/         # watches, scheduled rescans, history (6.3)          [M5]
 │   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
-│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules
+│   ├── filia-models/          # optional third-party models: manifest, bundle, install
+│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules, models
 ├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
@@ -398,12 +399,14 @@ and Playwright tests for the Watches page and browsing a watch's result.
 
 ### 6.4 Anomaly inspection add-on  [M6]
 
-Optional (`--inspect`). Crate `filia-inspect`: content type detection, read-only format walkers
-(JPEG, PNG, GIF, RIFF, ISO BMFF, TIFF) that produce *signals* and text *regions*, and a TOML rule
-engine that turns them into findings. The rules live in the repository FILia-detect, included as
+Optional (`--inspect`). Crate `filia-inspect`, in stages: content type detection (own signatures,
+the `file-format` crate as fallback), read-only walks through the whole file (JPEG including its
+scans, PNG, GIF, RIFF, ISO BMFF, TIFF, PDF) that open archives, compressed streams, attached files
+and appended data and check each of them the same way, producing *signals* and text *regions*,
+and a TOML rule engine that turns them into findings. The rules live in the repository FILia-detect, included as
 the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
-in parallel, with an 8 MiB read budget per file; on a rescan, unchanged files keep their findings
+in parallel, with no size limit but a time limit per file (`--time-limit`, default 300 s); on a rescan, unchanged files keep their findings
 if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
 `/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
 bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in
@@ -412,7 +415,11 @@ exact copy of the file (not for names or text decoded from UTF-16 or GIF sub-blo
 signal, the evidence is the region that starts there (appended data, a disguised file's
 content). `/api/findings/<id>/evidence[?at&len]` returns it with a live window of the file
 (512 bytes, at most 4 KiB) around the match; the Findings page shows it as text with the match
-highlighted, as a hex dump, and as the file on disk now (server only). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
+highlighted, as a hex dump, and as the file on disk now (server only). Third-party models and
+YARA rule sets are never bundled: crate `filia-models` holds the pinned manifest
+(`models.toml`) and builds and installs the bundle the user fetches with `filia models bundle`
+(online, ureq + rustls) and `filia models install` (offline, SHA-256 checked); installed YARA
+rule sets run through yara-x on every file (signal `yara:match`). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
 rule format: [RULES.md](RULES.md).
 
 ## 7. Web UI  [M3]
@@ -541,6 +548,8 @@ filia manager [--port 7676] [--bind 127.0.0.1] [--no-open] [--home DIR]
 filia scan ... --inspect [--rules PATH]...           # optional anomaly add-on
 filia inspect <PATH>... [--rules PATH]... [--all-files] [--min SEV] [--fail-on SEV]
 filia rules [--rules PATH]... [--test DIR]
+filia models list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
+                    [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia watch add ... --inspect [--rules PATH]...
 
 planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia

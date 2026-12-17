@@ -119,12 +119,21 @@ folded hex dump shows the bytes (with `filia serve` / `filia manager`).
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
 
-### Anomalies in photos and videos (optional add-on)
+### Anomalies in photos, videos, PDFs and archives (optional add-on)
 
 FILia can check photos and videos for anomalies that can be dangerous for programs which
 process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
-metadata, data appended after the end of the image, broken length fields. It only reports; it
-never changes files and never runs other programs on them. Details:
+metadata, data appended after the end of the image, broken length fields. PDFs are checked for
+active content (JavaScript, launch and submit actions, attached files, XFA forms): most PDFs have
+none, and although each has legitimate uses, it is how a PDF attacks its reader, so it is
+reported for review. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, xz, zstd, RAR) get
+a finding of their own. With `--open-archives` they are also opened: every file inside, and
+inside those, is checked the same way, and its findings say where it is (`in photos.tar ›
+a/b.jpg: …`); PDF attachments too. Opening is **off by default**, because unpackers are a
+favourite target of exploits and opening does not run in a sandbox yet; an archive that was not
+opened gets a medium finding, so `--fail-on medium` does not pass it silently. There is no size limit;
+`--time-limit SECS` (default 300) bounds the time per file and `--temp-limit GIB` (default 64) the
+temporary disk space for what is unpacked from it; a file that hits either gets a finding. It only reports; it never changes files and never runs other programs on them. Details:
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
 
 ```sh
@@ -133,6 +142,7 @@ filia scan ~/Pictures --inspect -o photos.filia   # duplicates + anomalies; Find
 filia inspect ~/Pictures                          # anomalies only, printed to the terminal
 filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
 filia inspect ~/Pictures --benchmark              # find the fastest --threads for this machine
+filia inspect ~/Downloads --open-archives --time-limit 900   # check inside archives too
 filia rules                                       # list the bundled rules
 filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
 ```
@@ -142,6 +152,32 @@ The rules come from the separate repository
 the binary. A newer checkout, or your own rule files, load with `--rules PATH` (repeatable) on
 `scan`, `inspect`, `rules` and `watch add`; a checkout replaces the bundled ruleset of the same
 name. Details: [docs/RULES.md](docs/RULES.md).
+
+#### Third-party models and YARA rule sets (optional)
+
+FILia ships no third-party models or rule sets, so their licences stay between you and their
+authors, and it never downloads anything while it scans. You fetch them yourself, once, on a
+machine with internet access, and copy the bundle to the scanning machine:
+
+```sh
+filia models list                                  # what FILia can use, and what is installed
+filia models bundle --out filia-models.tar         # online: shows each licence, asks to accept
+                                                   # it, downloads from the original source and
+                                                   # checks the SHA-256
+filia models install filia-models.tar              # offline: checks every file again, installs
+```
+
+`bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
+company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
+`--manifest FILE` uses your own list instead of the one built into FILia (same format as
+[crates/filia-models/models.toml](crates/filia-models/models.toml)); `install` records it, so
+scans trust only what was checked at install time. Models live in `models` in FILia's data
+folder, or `--models DIR` / `$FILIA_MODELS`.
+
+Installed YARA rule sets (role `yara-rules`, `.yar` files or a ZIP of them) are run by the
+built-in [yara-x](https://github.com/VirusTotal/yara-x) engine on every inspected file and every
+file inside it; a match is finding FM-080. Without installed rule sets nothing changes. The
+built-in manifest is still empty: no rule set has finished the licence review yet.
 
 Files are inspected in parallel: `--threads N` (default: number of CPUs) on `inspect` and
 `scan --inspect`, and `--split-rules` also spreads the rules of one file over the threads, for

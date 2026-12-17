@@ -9,7 +9,7 @@ pub enum Phase {
     /// Full comparison of files whose prefixes match.
     Full,
     FolderAnalysis,
-    /// The optional inspection add-on: looking for anomalies in photos and videos.
+    /// The optional inspection add-on: looking for anomalies in photos, videos, PDFs and archives.
     Inspect,
 }
 

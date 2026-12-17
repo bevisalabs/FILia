@@ -4,8 +4,8 @@ The rules of the inspection add-on (`filia scan --inspect`, `filia inspect`) liv
 repository, [FILia-detect](https://github.com/mrwiora/FILia-detect), which FILia includes as
 the git submodule **`detect/`**. There you find:
 
-- the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos and videos by
-  content) and `rulesets/names/` (`filia-names`, the names of all files);
+- the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos, videos, PDFs and
+  archives by content) and `rulesets/names/` (`filia-names`, the names of all files);
 - the test cases for every rule (`tests/media/`, `tests/names/`);
 - the rule format, severity guide and how to add a rule (`docs/FORMAT.md`, `CONTRIBUTING.md`);
 - the signals, regions and types FILia produces (`schema/vocabulary.toml`).
@@ -59,8 +59,8 @@ no longer needed.
 
 ## File names (`filia-names`)
 
-With `--inspect`, FILia checks the **name of every file**, not only photos and videos; their
-content is still checked only for photos and videos (or every file with `inspect --all-files`).
+With `--inspect`, FILia checks the **name of every file**, including the files inside archives;
+content is checked for photos, videos, PDFs and archives (or every file with `inspect --all-files`).
 `crates/filia-inspect/src/names.rs` gathers the facts and leaves the judgement to the rules:
 
 - **bash's view** (brush-parser): `name:shell-substitution`, `-chain`, `-pipe`, `-redirect`,

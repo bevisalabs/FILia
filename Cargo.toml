@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit"]
+members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-inspect", "crates/filia-models", "crates/filia-cli", "crates/filia-testkit"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -16,6 +16,7 @@ filia-store = { path = "crates/filia-store" }
 filia-web = { path = "crates/filia-web" }
 filia-manager = { path = "crates/filia-manager" }
 filia-inspect = { path = "crates/filia-inspect" }
+filia-models = { path = "crates/filia-models" }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 brush-parser = { version = "0.5.0", default-features = false }
@@ -37,6 +38,21 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
+# inspection stage 1 (type identification) and 2 (containers, compressed streams, PDF)
+file-format = { version = "0.29.0", default-features = false }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz", "aes-crypto"] }
+sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+tar = { version = "0.4.47", default-features = false }
+flate2 = "1.1.11"
+bzip2 = "0.6.1"
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "optimization"] }
+ruzstd = "0.9.1"
+# optional YARA engine (feature `yara`) for rule sets the user installs
+yara-x = { version = "1.25.0" }
+lopdf = { version = "0.48.0", default-features = false }
+# `filia models bundle` only (the download on an online machine; the scanner never downloads)
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 thiserror = "2.0.21"
 unicode-normalization = "0.1.26"
 unicode-security = "0.1.3"

@@ -7,6 +7,22 @@ use filia_inspect::{Parallelism, Ruleset, Scope};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
+/// Default of `--time-limit`, in seconds.
+pub const DEFAULT_TIME_LIMIT: u64 = filia_inspect::source::DEFAULT_TIME_LIMIT.as_secs();
+
+/// Default of `--temp-limit`, in GiB.
+pub const DEFAULT_TEMP_LIMIT_GIB: u64 = filia_inspect::source::DEFAULT_TEMP_LIMIT >> 30;
+
+/// Sets the temporary disk space per file, in GiB; 0: none.
+pub fn set_temp_limit(gib: u64) {
+    filia_inspect::source::set_temp_limit((gib > 0).then(|| gib.saturating_mul(1 << 30)));
+}
+
+/// Sets the time limit per file of the checks; 0: none.
+pub fn set_time_limit(secs: u64) {
+    filia_inspect::source::set_time_limit((secs > 0).then(|| std::time::Duration::from_secs(secs)));
+}
+
 fn severity(s: &str) -> Result<Severity, String> {
     Severity::parse(s).ok_or_else(|| format!("{s:?}: use info, low, medium or high"))
 }
@@ -19,10 +35,23 @@ pub struct InspectArgs {
     /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH")]
     rules: Vec<PathBuf>,
-    /// Check the content of every file, not only photos and videos (by
-    /// extension). File names are always checked.
+    /// Check the content of every file, not only photos, videos, PDFs and
+    /// archives (by extension). File names are always checked.
     #[arg(long)]
     all_files: bool,
+    /// Most seconds one file may take, with everything inside it (0: no
+    /// limit). A file that takes longer gets a finding.
+    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_TIME_LIMIT)]
+    time_limit: u64,
+    /// With --open-archives: most temporary disk space, in GiB, that what is
+    /// unpacked from one file may use (0: no limit). Reaching it is a finding.
+    #[arg(long, value_name = "GIB", default_value_t = DEFAULT_TEMP_LIMIT_GIB)]
+    temp_limit: u64,
+    /// Open archives, compressed files and PDF attachments and check the files
+    /// inside. Off by default: unpackers are a favourite target of exploits,
+    /// and opening does not run in a sandbox yet.
+    #[arg(long)]
+    open_archives: bool,
     /// Show only findings of at least this severity (info, low, medium, high).
     #[arg(long, default_value = "info", value_parser = severity)]
     min: Severity,
@@ -69,11 +98,46 @@ pub struct RulesArgs {
 
 /// Loads the rules and tells about replaced bundled rulesets (on stderr).
 pub fn load_rules(paths: &[PathBuf]) -> Result<Ruleset> {
-    let rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+    let mut rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+    attach_yara(&mut rules);
     for n in &rules.notes {
         eprintln!("Rules: {n}");
     }
     Ok(rules)
+}
+
+/// The YARA rule sets installed with `filia models` (role `yara-rules`), if
+/// this FILia has the engine. Missing or changed sets only leave it off.
+fn attach_yara(rules: &mut Ruleset) {
+    use filia_models::State;
+    if !filia_inspect::yara::AVAILABLE {
+        return;
+    }
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return;
+    };
+    let m = dir.installed();
+    for e in m.models.iter().filter(|e| e.role == "yara-rules") {
+        if let State::Changed(p) = dir.state(e) {
+            eprintln!(
+                "YARA: {} changed since it was installed ({}); not used",
+                e.id,
+                p.display()
+            );
+        }
+    }
+    let sets: Vec<(String, PathBuf)> = dir
+        .verified_installed("yara-rules")
+        .into_iter()
+        .map(|(e, p)| (e.id, p))
+        .collect();
+    if sets.is_empty() {
+        return;
+    }
+    if let Some(y) = filia_inspect::yara::Yara::load(&sets) {
+        eprintln!("YARA: rule sets {}", y.names.join(", "));
+        rules.attach_yara(y);
+    }
 }
 
 fn label(s: Severity) -> &'static str {
@@ -99,23 +163,39 @@ fn colored(s: Severity, text: &str) -> String {
 }
 
 pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
+    files_in_noting(p, out, &mut Vec::new());
+}
+
+/// Like [`files_in`], and notes the folders and entries that could not be read.
+pub(crate) fn files_in_noting(p: &Path, out: &mut Vec<PathBuf>, unreadable: &mut Vec<String>) {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        Ok(m) if m.is_dir() => match std::fs::read_dir(p) {
+            Ok(rd) => {
+                let mut v = Vec::new();
+                for e in rd {
+                    match e {
+                        Ok(e) => v.push(e.path()),
+                        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+                    }
+                }
                 v.sort();
                 for c in v {
-                    files_in(&c, out);
+                    files_in_noting(&c, out, unreadable);
                 }
             }
-        }
+            Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+        },
         Ok(m) if m.is_file() => out.push(p.to_path_buf()),
-        _ => {}
+        Ok(_) => {}
+        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
     }
 }
 
 pub fn inspect(a: InspectArgs) -> Result<()> {
     let rules = load_rules(&a.rules)?;
+    set_time_limit(a.time_limit);
+    set_temp_limit(a.temp_limit);
+    filia_inspect::containers::set_open(a.open_archives);
     let mut files = Vec::new();
     for p in &a.paths {
         if !p.exists() {
@@ -180,7 +260,7 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         if a.all_files {
             "all by name and content"
         } else {
-            "photos and videos by name and content, others by name"
+            "photos, videos, PDFs and archives by name and content, others by name"
         },
         rules.rules.len(),
         rules.names.join(", ")

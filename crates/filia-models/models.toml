@@ -1,0 +1,25 @@
+# Third-party models and rule sets that FILia's optional add-ons can use.
+#
+# FILia never ships or downloads these while it scans. The user fetches them with
+# `filia models bundle` on a machine with internet access, which shows each licence and asks
+# to accept it, downloads from the original source only and checks the SHA-256 below; the
+# bundle is then installed on the scanning machine with `filia models install`, which checks
+# every file against this list again. This file is compiled into each FILia release.
+#
+# The list and the licence review of every entry are maintained in FILia-detect-train
+# (docs/PLAN.md, "Third-party models: the user's bundle command"); copy changes from there.
+#
+# Fields per [[model]]:
+#   id               stable id, used by --only and in reports
+#   role             which optional add-on uses it: "yara-rules" (YARA rule sets for the
+#                    optional yara-x engine), later "type-detection" (Magika), "llm-explain", …
+#   url              the original source, at a pinned revision
+#   sha256           of the downloaded file
+#   bytes            its size
+#   licence          SPDX id or name; licence_url: where its text is
+#   gated            true: the source needs a sign-in first; bundle explains how to add the file
+#   redistributable  informational: FILia never re-hosts any entry
+#   notes            free text
+#
+# No entry has passed the licence review yet; until one has, use your own list with
+# `--manifest FILE` (same format) on both bundle and install.

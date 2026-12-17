@@ -8,7 +8,9 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod bench;
+mod features;
 mod inspect;
+mod models;
 mod progress;
 mod watch;
 
@@ -35,10 +37,15 @@ enum Command {
     Watch(watch::WatchArgs),
     /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
     Manager(watch::ManagerArgs),
-    /// Add-on: check file names, and photos and videos by content, for anomalies, without a scan.
+    /// Add-on: check file names, and photos, videos, PDFs and archives by content, for anomalies, without a scan.
     Inspect(inspect::InspectArgs),
     /// Add-on: list the rules of the anomaly checks.
     Rules(inspect::RulesArgs),
+    /// Optional third-party models and rule sets: list, bundle (online), install (offline).
+    Models(models::ModelsArgs),
+    /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
+    #[command(hide = true)]
+    Features(features::FeaturesArgs),
 }
 
 #[derive(clap::Args)]
@@ -54,10 +61,24 @@ struct ScanArgs {
     #[arg(long, requires = "update")]
     rehash: bool,
     /// Add-on: also check for anomalies: tricks in file names (shell commands,
-    /// Unicode, fake extensions) in every file, and disguised formats, appended
-    /// data, broken structures and code in metadata of photos and videos.
+    /// Unicode, fake extensions) in every file; disguised formats, appended
+    /// data, broken structures and code in metadata of photos and videos;
+    /// active content in PDFs; and the same in every file inside archives.
     #[arg(long)]
     inspect: bool,
+    /// With --inspect: most seconds one file may take, with everything inside
+    /// it (0: no limit). A file that takes longer gets a finding.
+    #[arg(long, value_name = "SECS", requires = "inspect", default_value_t = inspect::DEFAULT_TIME_LIMIT)]
+    time_limit: u64,
+    /// With --inspect --open-archives: most temporary disk space, in GiB, that
+    /// what is unpacked from one file may use (0: no limit).
+    #[arg(long, value_name = "GIB", requires = "inspect", default_value_t = inspect::DEFAULT_TEMP_LIMIT_GIB)]
+    temp_limit: u64,
+    /// With --inspect: open archives, compressed files and PDF attachments and
+    /// check the files inside. Off by default: unpackers are a favourite target
+    /// of exploits, and opening does not run in a sandbox yet.
+    #[arg(long, requires = "inspect")]
+    open_archives: bool,
     /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH", requires = "inspect")]
     rules: Vec<PathBuf>,
@@ -163,6 +184,8 @@ fn main() -> Result<()> {
         Command::Manager(args) => watch::manager(args),
         Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
+        Command::Features(args) => features::run(args),
+        Command::Models(args) => models::run(args),
     }
 }
 
@@ -259,6 +282,9 @@ fn scan(a: ScanArgs) -> Result<()> {
     }
     .context("scan failed")?;
     if let Some(rules) = &rules {
+        inspect::set_time_limit(a.time_limit);
+        inspect::set_temp_limit(a.temp_limit);
+        filia_inspect::containers::set_open(a.open_archives);
         let par = filia_inspect::Parallelism {
             threads: a.threads,
             split_rules: a.split_rules,

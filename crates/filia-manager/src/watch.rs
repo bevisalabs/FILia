@@ -118,7 +118,7 @@ pub struct Watch {
     /// Number of result files kept (the oldest are deleted).
     #[serde(default = "default_keep")]
     pub keep: usize,
-    /// Add-on: check photos and videos for anomalies on every scan.
+    /// Add-on: check file names, and photos, videos, PDFs and archives by content, for anomalies on every scan.
     #[serde(default)]
     pub inspect: bool,
     /// More rule folders for the anomaly checks.
@@ -199,7 +199,7 @@ impl Watch {
              # the manager picks up changes on its next check.\n\
              # every: 30m, 6h, 1d, 1w | exclude: patterns as `filia scan --exclude`\n\
              # prefix_size, min_size: bytes | keep: result files kept\n\
-             # inspect: check photos and videos for anomalies | rules: more rule folders\n\n{body}",
+             # inspect: check photos, videos, PDFs and archives for anomalies | rules: more rule folders\n\n{body}",
             self.name, self.name
         )
     }
