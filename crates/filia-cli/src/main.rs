@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 mod bench;
 mod inspect;
 mod progress;
+mod sandbox;
 mod watch;
 
 #[derive(Parser)]
@@ -39,6 +40,9 @@ enum Command {
     Inspect(inspect::InspectArgs),
     /// Add-on: list the rules of the anomaly checks.
     Rules(inspect::RulesArgs),
+    /// Add-on, off unless used: open archives and PDFs with the real programs
+    /// in a throw-away container, offline, and report what they tried to change.
+    Sandbox(sandbox::SandboxArgs),
 }
 
 #[derive(clap::Args)]
@@ -163,6 +167,7 @@ fn main() -> Result<()> {
         Command::Manager(args) => watch::manager(args),
         Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
+        Command::Sandbox(args) => sandbox::sandbox(args),
     }
 }
 

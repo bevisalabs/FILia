@@ -560,6 +560,7 @@ dependencies = [
  "filia-core",
  "filia-inspect",
  "filia-manager",
+ "filia-sandbox",
  "filia-store",
  "filia-testkit",
  "filia-web",
@@ -618,6 +619,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "filia-sandbox"
+version = "0.1.4"
+dependencies = [
+ "filia-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

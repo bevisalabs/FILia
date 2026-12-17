@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit"]
+members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit", "crates/filia-sandbox"]
 
 [workspace.package]
 version = "0.1.4"
@@ -16,6 +16,7 @@ filia-store = { path = "crates/filia-store" }
 filia-web = { path = "crates/filia-web" }
 filia-manager = { path = "crates/filia-manager" }
 filia-inspect = { path = "crates/filia-inspect" }
+filia-sandbox = { path = "crates/filia-sandbox" }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 brush-parser = { version = "0.5.0", default-features = false }

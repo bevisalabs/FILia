@@ -137,6 +137,19 @@ filia rules                                       # list the bundled rules
 filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
 ```
 
+### Sandbox: open archives with the real programs (optional add-on, off by default)
+
+`filia sandbox` opens an archive or PDF with unzip, 7-Zip, bsdtar, unrar or poppler inside a
+throw-away container (podman or docker, no network, no capabilities, an unprivileged user) and
+reports what opening it tried to do: change files outside the target folder or the canary files
+in a fake home folder, make links out of it, start programs, open network connections, crash.
+Nothing else in FILia uses it. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
+
+```sh
+filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network
+filia sandbox open suspicious.zip invoice.rar --fail-on high
+```
+
 The rules come from the separate repository
 [FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
 the binary. A newer checkout, or your own rule files, load with `--rules PATH` (repeatable) on
