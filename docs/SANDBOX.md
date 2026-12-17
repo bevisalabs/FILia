@@ -61,6 +61,52 @@ RAM), never on the machine whose files are scanned. That changes the trade-offs:
 * A compromised analysis VM or machine must not reach the scanned data: the file is copied in,
   results come back as text, and the analysis machine has no access to the libraries it checks.
 
+## Cost and run model (300,000 files, 1 TB on HDD)
+
+Measured on the build machine (4 vCPU, Docker with runc, no VM; Kata numbers still to measure):
+
+| Step | Time |
+|---|---|
+| a container run, nothing in it (`docker run --rm … true`) | 0.18 s |
+| one `filia sandbox open` of a small archive with one program (create, copy in, run, diff, link walk, remove) | 0.7 s |
+| bsdtar extracting a 500 MB tar of 2,000 files, plain | 0.27 s |
+| the same under strace with `--seccomp-bpf` (only traced calls stop) / without it | 1.0 s / 2.9 s |
+| the same through `filia sandbox open` end to end (500 MB in, extract, 500 MB out for the link walk) | 5.2 s |
+| a Firecracker microVM boot, from its [specification](https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md) | ≤ 125 ms to init, ≤ 5 MiB overhead |
+
+Reading 1 TB from an HDD at 150–250 MB/s takes 1.2–2 hours; the static scan is bound by that.
+The sandbox must not add a second pass of that size, so it runs **after** the static scan, on a
+selection, from copies on NVMe or RAM:
+
+| Selection | Files (estimate) | Cold VM per run, 2 programs, 8 in parallel | Warm pool (~0.15 s fixed) |
+|---|---|---|---|
+| suspicious: static findings ≥ medium | a few hundred | 1–3 min | < 1 min |
+| all archives, compressed files and PDFs | ~5,000 (2 % of 300k) | ~20 min | ~5 min |
+| all files | 300,000 | ~21 h | ~3 h |
+
+Run model:
+
+1. `filia scan --inspect` (static stages, archives opened by FILia's own pure-Rust code) writes
+   the result. Archive opening there goes on by default once the sandbox approach is settled.
+2. Optionally afterwards: `filia sandbox run result.filia --select suspicious|containers|all`
+   (`--min medium` for "suspicious") copies the selected files from the HDD to NVMe/RAM once,
+   runs them in parallel VMs, and adds the sandbox findings to the same result. Proposed config
+   keys: `sandbox.enabled`, `sandbox.select`, `sandbox.min_severity`, `sandbox.parallel`,
+   `sandbox.runtime`, `sandbox.timeout`, `sandbox.disk`. Not built yet: today `filia sandbox open`
+   takes files.
+
+Pre-warmed and reused VMs:
+
+| Option | Fixed cost per file | Security |
+|---|---|---|
+| a new VM per run (Kata today) | ~0.5–1 s (to measure) | each file in a pristine VM: strongest |
+| **pool of VMs restored from a snapshot per file** (Firecracker or Cloud Hypervisor snapshots; libvirt snapshots for Windows) | milliseconds to ~0.1 s for Linux; seconds for Windows | as strong as a new VM, if memory and disk are both restored: **recommended target** |
+| long-lived VM, new container per file inside it | ~0.2 s | an escape from one container owns the VM and can falsify later results until it is recycled; recycle every N files and at once after any high finding |
+| long-lived VM, no reset | ~0 | a file can plant something that changes every later verdict: not acceptable |
+
+A snapshot pool needs FILia to drive the VMM directly instead of through Docker; that is the next
+backend after the container one.
+
 ## Use
 
 ```sh
