@@ -95,15 +95,17 @@ crates/filia-sandbox/vm/bundle-image.sh 0.1 /path/to/out
 # sha256: <hash>      <- note it, compare it on the analysis host
 ```
 
-It builds, from Ubuntu 24.04 packages, the same programs as the container image plus an Ubuntu
-kernel and FILia's own init (`vm/init`, PID 1 of every VM), and writes one uncompressed tar
-(≈ 0.9 GB) with:
+It builds two images from Ubuntu 24.04 packages and writes one uncompressed tar (≈ 1.2 GB):
 
-* `rootfs.ext4`: the read-only root file system (made from the image's tar, no root needed);
-* `vmlinuz`: the kernel of the same image;
-* `MANIFEST`: version, build date and engine, kernel, a hash of the recipe, and every package
-  with its version (for review and for reproducing the image);
-* `SHA256SUMS`: of the three files above.
+* `rootfs.ext4` and `vmlinuz`: the **sample image** (`vm/Dockerfile`): the same programs as the
+  container image, an Ubuntu kernel, iproute2 and FILia's own init (`vm/init`, PID 1 of every
+  VM); about 0.9 GB, 340 packages;
+* `sink.ext4` and `sink-vmlinuz`: the **sink image** (`vm/Dockerfile.sink`): only a kernel,
+  iproute2, nftables, dnsmasq, python3-minimal and the sink's scripts; about 0.26 GB, 119
+  packages, most of it kernel modules;
+* `MANIFEST`: version, build date and engine, both kernels, a hash of the recipes, and every
+  package of both images with its version (for review and for reproducing the images);
+* `SHA256SUMS`: of the five files above.
 
 Move the file to the analysis host (removable media or a one-way transfer) and:
 
@@ -169,58 +171,95 @@ Rust version by FILia's own tar reader); the scratch disk is kept for a user-spa
 (next step). Control lines come on a channel the program cannot write to, so a sample cannot
 fake the end of its run.
 
-## 7. Network runs: the sink VM and both ends of the wire
+## 7. Network runs: a sink VM, both ends of the wire
 
-With `NET=1` the sample VM gets one network card. It leads to nothing but a second single-use
-VM, the **sink**, which pretends to be the whole internet and the local network. Every attempt
-to reach out, look up a name or scan the network shows what it wants, and is recorded on both
-ends of the wire by QEMU, outside both guests. Nothing reaches the host's network stack.
+With `NET=1` the sample VM gets one network card. It leads to nothing but a **sink**: a VM that
+pretends to be the whole internet and the local network. Every attempt to reach out, look up a
+name or scan the network shows what it wants, and is recorded on both ends of the wire by QEMU,
+outside both guests. Nothing reaches the host's network stack.
 
 ```
- sample VM (10.0.2.15) ─ virtio-net ─ QEMU ══ Unix socket ══ QEMU ─ virtio-net ─ sink VM (10.0.2.1)
-          sample.pcap (written by the sample's QEMU) ┘           └ sink.pcap (written by the sink's QEMU)
+ sample VM (10.0.2.15) ─ virtio-net ─ QEMU ══ Unix socket ══ QEMU ─ virtio-net ─ sink (10.0.2.1, one namespace per slot)
+          sample.pcap (written by the sample's QEMU) ┘           └ slotN.pcap (written by the sink's QEMU)
 ```
 
-```sh
-NET=1 crates/filia-sandbox/vm/run-one.sh some.pdf open pdf
-NET=1 crates/filia-sandbox/vm/run-one.sh x netprobe          # the test program: DNS, HTTP, TLS, SMB sweep, UDP
-NET=1 UIDSLOT=20 crates/filia-sandbox/vm/run-one.sh x netprobe   # sample uid base+19, sink uid base+20
-```
-
-* **The wire:** QEMU `-netdev stream` over a Unix socket in the run's folder: no tap device, no
-  bridge, no host interface; both QEMUs stay in empty network namespaces, and FILia's seccomp
-  filter allows them `AF_UNIX` sockets only. Userspace virtio-net, no vhost.
-* **The sink** (`vm/sink`, `vm/catchall.py`; same image, `filia.role=sink`), jailed exactly like
-  the sample VM, with its own host uid (`UIDSLOT + 1`):
-  * owns every IPv4 address (AnyIP) except the sample's: ARP is answered for every address in
-    10.0.2.0/24, and connections to any internet address land on it;
+* **The wire:** QEMU `-netdev stream` over a Unix socket: no tap device, no bridge, no host
+  interface; every QEMU stays in an empty network namespace, and FILia's seccomp filter allows
+  it `AF_UNIX` sockets only. Userspace virtio-net, no vhost.
+* **The sink** (`vm/sink`, `vm/catchall.py`, its own small image), jailed exactly like a sample
+  VM under its own host uid. Each **slot** is one network card in **its own network namespace**
+  inside the sink, with its own routes, nftables, dnsmasq and catch-all; there is no forwarding
+  between slots, so samples never reach each other. In each slot:
+  * every IPv4 address is the sink's (AnyIP) except the sample's: ARP is answered for every
+    address in 10.0.2.0/24, and connections to any internet address land on it;
   * dnsmasq answers every name with 10.0.2.1 and logs the query;
   * every TCP connection, any address and port, is redirected (nftables) to a catch-all that
     logs the original target and the first 4 KiB, and answers HTTP with an empty 200;
   * UDP other than DNS, ICMP and IPv6 are seen in the captures.
-* **Both ends recorded:** QEMU's `filter-dump` on each card. The sample's capture is written by
-  the sample's QEMU, the sink's by the sink's QEMU under another uid; `net-report.sh` compares
-  them, so a capture that differs (frames lost, or one side tampered with) is itself reported.
-* **The report** (`net-report.sh`, run after both VMs are gone): DNS names (wire and sink log),
-  TCP connection attempts, ARP requests, UDP, ICMP, IPv6 beyond the kernel's own link-local
-  discovery, what the sink received (target and first bytes, escaped), and a verdict: network
-  used, IPv6 used, scans (TCP to ≥ 5 hosts or ≥ 10 ports, ARP for ≥ 3 local addresses besides the
-  gateway), the two captures differ. `tcpdump -r` reads the captures in bubblewrap with the
+
+  Every log line carries slot and run; a heartbeat every 2 s shows the sink is alive.
+* **The report** (`net-report.sh`, after the run): DNS names (wire and sink log), TCP connection
+  attempts, ARP requests, UDP, ICMP, IPv6 beyond the kernel's own link-local discovery, what the
+  sink received (target and first bytes, escaped), and a verdict: network used, IPv6 used,
+  scans (TCP to ≥ 5 hosts or ≥ 10 ports, ARP for ≥ 3 local addresses besides the gateway), and
+  whether the two ends of the wire differ. `tcpdump -r` reads the captures in bubblewrap with the
   seccomp filter (the Rust version reads pcap itself).
 
-Results on the test host (`netprobe` as the sample):
+### 7.1 Shared sink (default when running) or a sink per run
+
+```sh
+crates/filia-sandbox/vm/sink-pool.sh start 4        # one long-running sink with 4 slots (≈ 3 s)
+NET=1 crates/filia-sandbox/vm/run-one.sh some.pdf open pdf      # uses it: SINK=shared
+NET=1 SINK=own crates/filia-sandbox/vm/run-one.sh some.pdf open pdf   # a sink VM of its own
+crates/filia-sandbox/vm/sink-pool.sh status | maintain | stop
+```
+
+| | `SINK=shared` (sink-pool.sh) | `SINK=own` |
+|---|---|---|
+| What | one jailed sink VM, `SLOTS` cards, long-running | a sink VM per run, used once |
+| Per run | lock a free slot; the host sends `reset SLOT RUN` on a console only it writes to; the sink deletes the slot's namespace and builds it anew (fresh network stack, fresh services) and confirms | boot it, wait until it answers |
+| Sink side of the run | its log lines with slot and run; its capture cut to the run's time window (`pcap-slice.py`) | its own logs and capture |
+| Isolation | samples in separate namespaces of one VM; a sample that takes over the sink can affect the answers later runs get until the sink is recycled | nothing shared |
+
+**Why sharing is acceptable** (owner's decision, 17 Dec 2026, weighed here):
+
+| Risk | Answer |
+|---|---|
+| A sample takes over the sink (its kernel network stack, dnsmasq, the catch-all) and falsifies later runs | The verdict of a run comes from the capture **written by that run's own sample QEMU**, outside both guests; the sink only answers and adds detail. A taken-over sink can lie in its log or answer differently; it cannot erase what a sample sent. If the two ends differ, the run says so and the sink is retired. |
+| The taken-over sink attacks the sample VMs of later runs through its answers | Every sample VM is single-use and reaches nothing else; the worst case is a changed verdict for later files, bounded by the recycling below. |
+| Samples reach each other | Each slot is its own card and namespace; no forwarding. Checked: 4 parallel runs each saw only their own traffic. |
+| State left from an earlier run (DNS cache, connections) | The slot's namespace and services are rebuilt before every run. |
+
+**Recycling** (`sink-pool.sh maintain`, called before every shared run): a new sink after
+`SINK_MAX_RUNS` runs (500) or `SINK_MAX_AGE` seconds (3600), and as soon as a run flags an
+anomaly (the two captures differ, a slot does not reset); only when no slot is in use. A new
+sink takes about 3 s. The pool's folder is `${TMPDIR:-/tmp}/filia-sink-$USER` (mode 2770), not
+`/run/user`, which the sink's own uid cannot reach.
+
+### 7.2 Results on the test host
 
 | Run | What the report shows |
 |---|---|
-| `netprobe` | DNS `c2.evil-tracker.example` (wire and sink log); HTTP `GET /beacon?id=42` with its Host header and the 200 answer; the bytes sent to 8.8.8.8:443; SYN and ARP for all 11 hosts of the 445 sweep; UDP to 1.2.3.4:123; verdict NETWORK, SCAN (tcp to 13 hosts), SCAN (arp for 11 addresses); 125 frames on each end; 3.0 s |
-| same, `UIDSLOT=20` | the same, sample as host uid 100019 and sink as 100020 |
+| `netprobe` | DNS `c2.evil-tracker.example` (wire and sink log); HTTP `GET /beacon?id=42` with its Host header and the 200 answer; the bytes sent to 8.8.8.8:443; SYN and ARP for all 11 hosts of the 445 sweep; UDP to 1.2.3.4:123; verdict NETWORK, SCAN (tcp to 13 hosts), SCAN (arp for 11 addresses); the same frames on both ends |
+| same, 4 in parallel on a shared sink with 4 slots, each sample its own host uid | each report exactly its own: 3 DNS queries, 13 connections, both ends equal |
 | `ok.zip` with bsdtar | "no network traffic (only the guest kernel's link-local discovery)" |
+| recycling | due by runs or age: a new sink in ≈ 3 s; with a slot in use: "later"; a false wire mismatch (a bug, since fixed) retired the sink as designed |
+
+Per file, whole script, `ok.zip` with bsdtar, each sample its own host uid:
+
+| | one at a time | 4 in parallel |
+|---|---|---|
+| no network | 2.69 s | |
+| `NET=1`, shared sink | **3.95 s** | **0.94 s** |
+| `NET=1`, sink per run | 5.29 s | 1.23 s |
 
 Found on the way: the kernel merges the local and main routing tables while there are no policy
 rules, so AnyIP must be built from prefixes (`local 0.0.0.0/0`, `local 10.0.2.0/24`, a /32 back
 to the sample), not with a `throw` route; MLD reports come behind a hop-by-hop header, so the
 kernel's IPv6 housekeeping is recognised by address, not by `icmp6`; the minimal init has to
-create `/dev/stdin`, `/dev/fd` and friends (nft reads rules from stdin, and so may programs).
+create `/dev/stdin`, `/dev/fd` and friends (nft reads rules from stdin, and so may programs); a
+QEMU stream server accepts the next sample after the previous one disconnected; resolving the
+64 libraries of QEMU's view one `readlink` at a time cost 0.4 s per script start.
 
 ## 8. Measurements
 
@@ -269,8 +308,9 @@ the setup script.
 | the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
 | the scratch disk is not read yet | a user-space ext4 reader (`ext4-view`, read-only, no unsafe) in a confined process: every file written outside the extraction folder becomes FM-101 |
 | the strace log comes from inside and can be forged | an eBPF sensor as root in the guest with sequenced events and a heartbeat on its own channel |
-| network runs are opt-in (`NET=1`) | decide the default (every run, or files the static checks flag); the sink VM costs about one boot per run |
-| the sink is built from the sample's image, so the sample VM carries dnsmasq, nftables and python3 (root only, unused) | a separate, smaller sink image |
+| network runs are opt-in (`NET=1`) | decide the default (every run, or files the static checks flag); with the shared sink a network run costs ≈ 1.3 s more than one without |
+| the sink image carries all kernel modules (most of its 0.26 GB) | keep only the netfilter modules it loads |
+| the sink's capture runs for its lifetime and is cut per run | the Rust version keeps per-slot captures and rotates them at each reset |
 | the captures have no size guard | a disk guard on the run folder, reported as a finding (no truncation) |
 | TLS: only the first bytes are kept | extract the server name (SNI) in the report; interception stays out (it needs a CA in the guest) |
 | the sink answers TCP; UDP services (NTP, QUIC, SSDP) do not answer | small UDP responders where the corpus shows a benefit |

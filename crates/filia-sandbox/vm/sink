@@ -1,44 +1,77 @@
 #!/bin/sh
-# The sink VM (prototype): the only "network" a sample VM ever reaches. It
+# The sink VM (prototype): the only "network" sample VMs ever reach. It
 # pretends to be the whole internet and the local network, so that every
-# attempt shows what it wants, and records it:
-#   * it owns every IPv4 address (AnyIP), so ARP for any address in
-#     10.0.2.0/24 is answered and connections to any internet address land
-#     here; only the sample's own address (10.0.2.15) is excluded;
+# attempt shows what it wants, and records it. One sink serves SLOTS sample
+# VMs at a time (filia.slots, default 1): slot i is its own network card
+# (MAC 52:54:00:00:03:<i>) in its own network namespace with its own
+# routes, nftables, dnsmasq and catch-all, so samples never reach each
+# other. In each slot:
+#   * every IPv4 address is the sink's (AnyIP; ARP answered for all of
+#     10.0.2.0/24), except the sample's own 10.0.2.15;
 #   * dnsmasq answers every DNS name with 10.0.2.1 and logs the query;
 #   * every TCP connection (any address, any port but 53) is redirected to
 #     catchall.py, which logs the original target and the first bytes;
-#   * UDP other than DNS and everything else is seen in the packet captures.
-# The host records the wire on both ends (QEMU filter-dump); these logs are
-# the sink's view. Started by init with filia.role=sink, as root, until the
-# host stops the VM. Consoles: hvc0 control, hvc1 dnsmasq, hvc2 catchall.
+#   * UDP other than DNS and everything else is seen in the captures.
+# The host resets a slot before each run ("reset SLOT RUN" on hvc3): the
+# slot's namespace is deleted and built anew (fresh network stack, fresh
+# services), so nothing carries over from one run to the next. Every log
+# line carries slot and run. Consoles: hvc0 control (FILIA: lines and a
+# heartbeat), hvc1 dnsmasq, hvc2 catch-all, hvc3 commands from the host.
 say() { echo "FILIA:$*" >/dev/hvc0; }
+arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^filia\.$1=//p" | head -1; }
+SLOTS=$(arg slots); case $SLOTS in ''|*[!0-9]*) SLOTS=1 ;; esac
 for m in nf_tables nft_redir nf_nat nf_conntrack; do modprobe "$m" 2>/dev/hvc0; done
-# no IPv6 of its own (the sample keeps IPv6: its attempts stay visible)
-sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 net.ipv6.conf.eth0.disable_ipv6=1
+# no IPv6 of its own (the samples keep IPv6: their attempts stay visible)
+sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
 ip link set lo up
-ip link set eth0 up
-# The kernel merges the local and main routing tables (no policy rules), so
-# the longest prefix decides: every address is local (AnyIP, ARP answered
-# for all of 10.0.2.0/24), except the sample's, which is reached on eth0.
-ip addr add 10.0.2.1/32 dev eth0
-ip route add local 0.0.0.0/0 dev lo
-ip route add local 10.0.2.0/24 dev lo
-ip route add 10.0.2.15/32 dev eth0 scope link
-sysctl -qw net.ipv4.conf.all.arp_ignore=0 net.ipv4.ip_nonlocal_bind=1
-nft -f - <<'NFT' || say "error nft"
-table ip filia_sink {
-  chain pre {
-    type nat hook prerouting priority dstnat;
-    iifname "eth0" tcp dport != 53 redirect to :9
-  }
+mkdir -p /run/netns
+
+nic() { # slot -> the interface with the slot's MAC, wherever it is now
+  mac=$(printf '52:54:00:00:03:%02x' "$1")
+  for d in /sys/class/net/*; do [ "$(cat "$d/address")" = "$mac" ] && { basename "$d"; return; }; done
 }
-NFT
-dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts --no-poll --bind-dynamic \
-  --address=/#/10.0.2.1 --log-queries=extra --log-facility=- --user=nobody --group=nogroup \
-  >/dev/hvc1 2>&1 &
-python3 -I /opt/filia/catchall.py >/dev/hvc2 2>&1 &
-for a in 10.0.2.15 10.0.2.7 8.8.8.8; do say "route $a: $(ip route get $a 2>&1 | head -1)"; done
-say "local table: $(ip route show table local | tr '\n' ';')"
-say "sink ready $(cut -d' ' -f1 /proc/uptime)"
+slot_up() { # slot run
+  i=$1; run=$2; ns=s$i
+  # end the old services, delete the namespace (the card returns here)
+  if ip netns list | grep -qw "$ns"; then
+    ip netns pids "$ns" | xargs -r kill -9 2>/dev/null
+    ip netns del "$ns"; sleep 0.05
+  fi
+  dev=$(nic "$i"); [ -n "$dev" ] || { say "error slot $i: no card"; return 1; }
+  ip netns add "$ns"
+  ip link set "$dev" down; ip link set "$dev" netns "$ns"
+  ip netns exec "$ns" sh -c "
+    sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+    ip link set lo up; ip link set $dev name eth0; ip link set eth0 up
+    # local and main tables are merged (no policy rules): longest prefix wins
+    ip addr add 10.0.2.1/32 dev eth0
+    ip route add local 0.0.0.0/0 dev lo
+    ip route add local 10.0.2.0/24 dev lo
+    ip route add 10.0.2.15/32 dev eth0 scope link
+    printf '%s\n' 'table ip filia_sink {' ' chain pre {' '  type nat hook prerouting priority dstnat;' \
+      '  iifname \"eth0\" tcp dport != 53 redirect to :9' ' }' '}' | nft -f -
+  " 2>/dev/hvc0 || { say "error slot $i: network"; return 1; }
+  ip netns exec "$ns" dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts --no-poll \
+    --bind-dynamic --address=/#/10.0.2.1 --log-queries=extra --log-facility=- \
+    --user=nobody --group=nogroup 2>&1 | sed -u "s/^/s$i $run /" >/dev/hvc1 &
+  ip netns exec "$ns" python3 -I /opt/filia/catchall.py "s$i $run" >/dev/hvc2 2>&1 &
+  say "slot $i ready $run"
+}
+
+i=0; while [ "$i" -lt "$SLOTS" ]; do slot_up "$i" boot; i=$((i + 1)); done
+( while sleep 2; do say "alive $(cut -d' ' -f1 /proc/uptime)"; done ) &
+say "sink ready $(cut -d' ' -f1 /proc/uptime) slots $SLOTS"
+
+# commands from the host (trusted: only the host writes to hvc3)
+if [ -e /dev/hvc3 ]; then
+  stty -F /dev/hvc3 raw -echo 2>/dev/null
+  while read -r cmd slot run <&3; do
+    case "$cmd $slot $run" in
+      "reset "[0-9]*" "*)
+        case $slot$run in *[!A-Za-z0-9._-]*) say "error bad command"; continue ;; esac
+        [ "$slot" -lt "$SLOTS" ] && slot_up "$slot" "$run" || say "error slot $slot" ;;
+      *) say "error unknown command" ;;
+    esac
+  done 3</dev/hvc3
+fi
 wait

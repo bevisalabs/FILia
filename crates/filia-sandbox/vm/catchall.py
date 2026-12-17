@@ -1,9 +1,11 @@
 """The sink's TCP catch-all (prototype): every connection the sample VM
 makes, to any address and port, lands here (nft redirect to :9). Logs one
-line per connection: the original target (SO_ORIGINAL_DST) and the first
-bytes, hex-escaped. Answers what looks like HTTP with an empty 200, so a
+line per connection, tagged with slot and run: the original target
+(SO_ORIGINAL_DST) and the first bytes, hex-escaped. Answers what looks like HTTP with an empty 200, so a
 downloader shows its next step. Runs as root in the throw-away sink VM."""
-import socket, struct, threading, time
+import socket, struct, sys, threading, time
+
+TAG = sys.argv[1] if len(sys.argv) > 1 else "s0 run"   # "slot run", from the sink
 
 SO_ORIGINAL_DST = 80
 
@@ -24,7 +26,7 @@ def handle(c, peer):
         pass
     finally:
         c.close()
-    print(f"FILIA-TCP {time.time():.3f} from={peer[0]}:{peer[1]} to={dst} "
+    print(f"FILIA-TCP {TAG} {time.time():.3f} from={peer[0]}:{peer[1]} to={dst} "
           f"len={len(data)} first={data[:512].hex()}", flush=True)
 
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

@@ -46,7 +46,7 @@ echo "udp (not dns):"
 awk '{print $5}' "$T/udp" | sed 's/:$//' | sort | uniq -c | cat -v
 echo "icmp: $(wc -l <"$T/icmp")   ipv6 frames: $(wc -l <"$T/ip6") (and $(wc -l <"$T/nd") of the guest kernel's own link-local discovery)"
 echo "tcp received by the sink (target, first bytes):"
-grep -a '^FILIA-TCP' "$D/sink-tcp.log" 2>/dev/null | while read -r _ _ _ to len first; do
+grep -a '^FILIA-TCP' "$D/sink-tcp.log" 2>/dev/null | while read -r _ _ _ _ _ to len first; do
   printf '  %s %s %s\n' "$to" "$len" "$(python3 -I -c 'import sys; b = bytes.fromhex(sys.argv[1][:120]); print("".join(chr(c) if 32 <= c < 127 else "." for c in b))' "${first#first=}" 2>/dev/null)"
 done | cat -v
 # scan heuristics: many targets or ports, ARP for many local addresses

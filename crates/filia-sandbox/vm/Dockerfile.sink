@@ -1,0 +1,11 @@
+# FILia sink VM image (prototype): the only "network" a sample VM reaches.
+# As small as it can be: a kernel, the network tools, dnsmasq and the
+# catch-all; no analysis programs. Built by bundle-image.sh next to the
+# sample image and shipped in the same bundle (sink.ext4, sink-vmlinuz).
+FROM ubuntu:24.04
+RUN apt-get update -q \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+      linux-image-virtual iproute2 nftables dnsmasq-base python3-minimal kmod \
+ && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale
+COPY init sink catchall.py /opt/filia/
+RUN chmod 0755 /opt/filia/*

@@ -10,7 +10,7 @@ B=$1
 NAME=$(basename "$B" .tar)
 case $NAME in filia-sandbox-vm-*) V=${NAME#filia-sandbox-vm-} ;; *) echo "not a bundle name: $B" >&2; exit 2 ;; esac
 DEST=${2:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/vm/$V}
-FILES="rootfs.ext4 vmlinuz SHA256SUMS MANIFEST"
+FILES="rootfs.ext4 vmlinuz sink.ext4 sink-vmlinuz SHA256SUMS MANIFEST"
 want=$(printf '%s\n' $FILES | sort); have=$(tar -tf "$B" | sort)
 [ "$want" = "$have" ] || { echo "unexpected bundle contents:" >&2; tar -tvf "$B" | cat -v >&2; exit 1; }
 [ ! -e "$DEST" ] || { echo "already installed: $DEST (remove it first)" >&2; exit 1; }
