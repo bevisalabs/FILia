@@ -1,6 +1,7 @@
 //! Runs real containers. Skipped (with a note) when no engine or no image is
 //! there: build it with `filia sandbox build` to run these. CI builds the
 //! image and runs them with `FILIA_SANDBOX_TESTS=require`.
+#![cfg(target_os = "linux")]
 
 use filia_sandbox::{Engine, Options, Tool, tar};
 use std::time::Duration;

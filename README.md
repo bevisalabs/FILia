@@ -378,7 +378,8 @@ ExifTool, djpeg for photos, videos and audio) in throw-away VMs or containers wi
 and reports what opening them tried to change, start or connect to: files changed outside the
 target folder or in a fake home folder, links out of it, programs started, network attempts,
 crashes (findings FM-100 … FM-110, rule set `filia-sandbox`). In a scan it is phase 5, after the
-static scan, on a selection of the files:
+static scan, on a selection of the files. Linux only: on macOS and Windows FILia finds
+duplicates and runs the static checks, and the sandbox says it needs Linux.
 
 ```toml
 [sandbox]

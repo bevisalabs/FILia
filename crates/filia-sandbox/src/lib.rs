@@ -20,6 +20,7 @@
 //! Nothing here is used unless asked for (`filia sandbox open`), and only
 //! Linux containers are supported. With `--runtime runsc` the programs run on
 //! gVisor's user-space kernel instead of the host kernel.
+#![cfg(target_os = "linux")]
 
 pub mod diff;
 pub mod links;

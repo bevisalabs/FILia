@@ -81,6 +81,32 @@ const INCOMPLETE: &[&str] = &[
     "limit",
 ];
 
+/// A rule of the sandbox itself (its findings never make a file suspicious).
+#[cfg(target_os = "linux")]
+fn is_sandbox_rule(id: &str) -> bool {
+    filia_sandbox::is_rule(id)
+}
+
+/// Outside Linux (no `filia-sandbox`): the sandbox's id range, FM-100…FM-119,
+/// for results made on Linux.
+#[cfg(not(target_os = "linux"))]
+fn is_sandbox_rule(id: &str) -> bool {
+    id.strip_prefix("FM-")
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| (100..=119).contains(&n))
+}
+
+#[cfg(target_os = "linux")]
+fn sandbox_rule_infos(findings: &[Finding]) -> Vec<filia_core::RuleInfo> {
+    filia_sandbox::rule_infos(findings)
+}
+
+/// Outside Linux the runner never runs, so there are no sandbox findings.
+#[cfg(not(target_os = "linux"))]
+fn sandbox_rule_infos(_: &[Finding]) -> Vec<filia_core::RuleInfo> {
+    Vec::new()
+}
+
 /// The first bytes of a file as a container kind, as the sandbox add-on
 /// tells them apart (archives, compressed files, PDFs).
 fn container_kind(head: &[u8]) -> Option<&'static str> {
@@ -146,7 +172,7 @@ pub fn select(report: &ScanReport, s: &Sandbox, ctx: &Context) -> (u64, Vec<Sand
             .inspection
             .iter()
             .flat_map(|i| &i.findings)
-            .filter(|f| !filia_sandbox::is_rule(&f.rule))
+            .filter(|f| !is_sandbox_rule(&f.rule))
     };
     // per file: the worst static finding, and whether its check was incomplete
     let mut worst: HashMap<FileId, &Finding> = HashMap::new();
@@ -369,7 +395,7 @@ fn merge(report: &mut ScanReport, outcomes: &[Opened], found: Vec<Finding>) {
         .collect();
     let i = report.inspection.get_or_insert_with(Default::default);
     i.findings
-        .retain(|f| !(redone.contains(&f.file) && filia_sandbox::is_rule(&f.rule)));
+        .retain(|f| !(redone.contains(&f.file) && is_sandbox_rule(&f.rule)));
     i.findings.extend(found);
     i.findings.sort_by(|a, b| {
         b.severity
@@ -380,14 +406,14 @@ fn merge(report: &mut ScanReport, outcomes: &[Opened], found: Vec<Finding>) {
     let sandbox: Vec<Finding> = i
         .findings
         .iter()
-        .filter(|f| filia_sandbox::is_rule(&f.rule))
+        .filter(|f| is_sandbox_rule(&f.rule))
         .cloned()
         .collect();
     // the sandbox rules name their ruleset (`filia-sandbox@VERSION`) in
     // `RuleInfo::ruleset`; `rulesets` stays the list the inspection compares
     // on a rescan
-    i.rules.retain(|x| !filia_sandbox::is_rule(&x.id));
-    i.rules.extend(filia_sandbox::rule_infos(&sandbox));
+    i.rules.retain(|x| !is_sandbox_rule(&x.id));
+    i.rules.extend(sandbox_rule_infos(&sandbox));
     i.rules
         .sort_by(|a, b| b.severity.cmp(&a.severity).then(a.id.cmp(&b.id)));
 }
@@ -729,7 +755,7 @@ mod tests {
         let rules = filia_inspect::Ruleset::load(&[]).unwrap();
         for r in &rules.rules {
             assert!(
-                !filia_sandbox::is_rule(&r.info.id),
+                !is_sandbox_rule(&r.info.id),
                 "{} is a sandbox id",
                 r.info.id
             );

@@ -15,6 +15,10 @@ mod models;
 mod phase5;
 mod progress;
 mod rescan;
+#[cfg(target_os = "linux")]
+mod sandbox;
+#[cfg(not(target_os = "linux"))]
+#[path = "sandbox_other.rs"]
 mod sandbox;
 mod setup;
 

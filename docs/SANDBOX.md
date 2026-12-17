@@ -1,8 +1,11 @@
 # FILia – Sandbox: opening archives and media with the real programs
 
 Status: **phase 5 of a scan, off unless `[sandbox] enabled = true`** (the `analysis` profile of
-`filia config init` turns it on), and the one-off commands `filia sandbox open|run`. Linux
-containers only, run by podman or docker (on macOS and Windows through their Linux VM). Every
+`filia config init` turns it on), and the one-off commands `filia sandbox open|run`.
+**Linux hosts only** (the deep analysis): FILia builds the sandbox only on Linux; on macOS and
+Windows `filia sandbox` says so, phase 5 records its selection as `not-run` and opens nothing,
+while duplicate finding and the static checks work there as usual. Containers run by podman or
+docker. Windows *guests* (a Windows VM on the Linux analysis machine) stay planned. Every
 option is a key of the `[sandbox]` table of the scan configuration (`docs/filia.example.toml`),
 for the scan and the one-off commands alike.
 With Kata Containers (a VM per run) the engine is Docker: Kata does not support Podman, so
