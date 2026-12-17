@@ -114,8 +114,12 @@ split_rules = true
 
 #[test]
 fn every_key_is_listed() {
-    // KEYS (used for --set and the messages) matches the structure
-    let t = toml::Table::try_from(Config::default()).unwrap();
+    // KEYS (used for --set and the messages) matches the structure (the
+    // optional keys set, so that they are written)
+    let mut c = Config::default();
+    c.inspect.models = Some("m.tar".into());
+    c.inspect.models_manifest = Some("m.toml".into());
+    let t = toml::Table::try_from(c).unwrap();
     fn walk(prefix: &str, t: &toml::Table, out: &mut Vec<String>) {
         for (k, v) in t {
             let full = if prefix.is_empty() {
@@ -609,4 +613,29 @@ fn sizes_and_durations() {
     assert_eq!(parse_duration("0"), Ok(0));
     assert_eq!(parse_duration("5m"), Ok(300));
     assert!(parse_duration("5 minutes").is_err());
+}
+
+#[test]
+fn models_keys_parse_resolve_and_change_the_hash() {
+    let c = ok("version = 1\n[inspect]\nmodels = \"b.tar\"\nmodels_manifest = \"m.toml\"");
+    assert_eq!(c.inspect.models.as_deref(), Some(Path::new("b.tar")));
+    let mut r = c.clone();
+    r.resolve_paths(Path::new("/base"));
+    assert_eq!(
+        r.inspect.models.as_deref(),
+        Some(Path::new("/base").join("b.tar").as_path())
+    );
+    assert_ne!(c.sha256(), Config::default().sha256());
+    assert_ne!(c.inspect_sha256(&[]), Config::default().inspect_sha256(&[]));
+    // unset: not written, so the hash of a configuration without them is unchanged
+    assert!(!Config::default().to_toml().contains("models"));
+    // a manifest without models is a problem
+    let c = ok("version = 1\n[inspect]\nmodels_manifest = \"m.toml\"");
+    assert!(
+        c.models_problems()
+            .iter()
+            .any(|p| p.contains("only used with inspect.models")),
+        "{:?}",
+        c.models_problems()
+    );
 }

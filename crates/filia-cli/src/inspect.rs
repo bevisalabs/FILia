@@ -100,7 +100,10 @@ pub(crate) fn collect_noting(
 /// `[inspect.yara]`) and tells about replaced bundled rulesets (on stderr).
 pub fn load_rules(c: &filia_config::Inspect) -> Result<Ruleset> {
     let mut rules = Ruleset::load(&c.rules).context("cannot load the inspection rules")?;
-    attach_yara(&mut rules, &c.yara);
+    match &c.models {
+        None => attach_yara(&mut rules, &c.yara),
+        Some(p) => attach_given(&mut rules, p, c.models_manifest.as_deref(), &c.yara)?,
+    }
     for n in &rules.notes {
         eprintln!("Rules: {n}");
     }
@@ -112,6 +115,10 @@ pub fn load_rules(c: &filia_config::Inspect) -> Result<Ruleset> {
 pub fn yara_problems(c: &filia_config::Config) -> Vec<String> {
     let y = &c.inspect.yara;
     if !y.enabled || y.rulesets.is_empty() {
+        return Vec::new();
+    }
+    if c.inspect.models.is_some() && filia_inspect::yara::AVAILABLE {
+        // checked when the bundle or folder is opened (see `attach_given`)
         return Vec::new();
     }
     if !filia_inspect::yara::AVAILABLE {
@@ -145,18 +152,105 @@ pub fn yara_problems(c: &filia_config::Config) -> Vec<String> {
         .collect()
 }
 
+/// `inspect.models`: a bundle is unpacked into a temporary folder, every
+/// file checked against the manifest, and used for this run only; a folder
+/// is used as the model folder. Asked for explicitly, so anything refused is
+/// an error.
+fn attach_given(
+    rules: &mut Ruleset,
+    p: &Path,
+    manifest: Option<&Path>,
+    y: &filia_config::Yara,
+) -> Result<()> {
+    if p.is_dir() {
+        let dir = filia_models::ModelDir::new(p);
+        if dir.installed().models.is_empty() {
+            bail!(
+                "inspect.models: {} holds no installed models (install a bundle there with `filia models install --models {}`)",
+                p.display(),
+                p.display()
+            );
+        }
+        check_named(&dir, y, p)?;
+        attach_from(rules, &dir, y);
+        return Ok(());
+    }
+    let m = match manifest {
+        Some(f) => {
+            filia_models::Manifest::load(f).context("cannot read inspect.models_manifest")?
+        }
+        None => filia_models::Manifest::pinned(),
+    };
+    let tmp = tempfile::tempdir().context("cannot create a temporary folder")?;
+    let dir = filia_models::ModelDir::new(tmp.path());
+    let mut f = std::fs::File::open(p).with_context(|| format!("cannot open {}", p.display()))?;
+    let r = filia_models::install(&mut f, &m, &dir).with_context(|| {
+        format!(
+            "inspect.models: {} is not a usable model bundle",
+            p.display()
+        )
+    })?;
+    if !r.refused.is_empty() {
+        let list: Vec<String> = r
+            .refused
+            .iter()
+            .map(|(f, why)| format!("{f}: {why}"))
+            .collect();
+        bail!(
+            "inspect.models: the bundle {} has files that do not match the manifest: {}",
+            p.display(),
+            list.join("; ")
+        );
+    }
+    eprintln!(
+        "Models: {} from {} (not installed)",
+        r.installed.join(", "),
+        p.display()
+    );
+    check_named(&dir, y, p)?;
+    // the rule sets are compiled now; the temporary folder goes after this
+    attach_from(rules, &dir, y);
+    Ok(())
+}
+
+/// `inspect.yara.rulesets` named with `inspect.models`: each must be in it.
+fn check_named(dir: &filia_models::ModelDir, y: &filia_config::Yara, p: &Path) -> Result<()> {
+    if !y.enabled || !filia_inspect::yara::AVAILABLE {
+        return Ok(());
+    }
+    let verified = dir.verified_installed("yara-rules");
+    let missing: Vec<&str> = y
+        .rulesets
+        .iter()
+        .filter(|id| !verified.iter().any(|(e, _)| &e.id == *id))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "inspect.yara.rulesets: {} not in {} (inspect.models)",
+            missing.join(", "),
+            p.display()
+        );
+    }
+    Ok(())
+}
+
 /// The YARA rule sets installed with `filia models` (role `yara-rules`), if
 /// `inspect.yara.enabled` and this FILia has the engine; with
 /// `inspect.yara.rulesets`, only those. Missing or changed sets leave them
 /// out (a scan checks named ones first, see [`yara_problems`]).
 fn attach_yara(rules: &mut Ruleset, c: &filia_config::Yara) {
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return;
+    };
+    attach_from(rules, &dir, c);
+}
+
+fn attach_from(rules: &mut Ruleset, dir: &filia_models::ModelDir, c: &filia_config::Yara) {
     use filia_models::State;
     if !c.enabled || !filia_inspect::yara::AVAILABLE {
         return;
     }
-    let Ok(dir) = crate::models::model_dir(None) else {
-        return;
-    };
     let wanted = |id: &str| c.rulesets.is_empty() || c.rulesets.iter().any(|r| r == id);
     let m = dir.installed();
     for e in m

@@ -308,6 +308,12 @@ filia models bundle --out filia-models.tar         # online: shows each licence,
 filia models install filia-models.tar              # offline: checks every file again, installs
 ```
 
+Or skip the install: `inspect.models = "filia-models.tar"` in the configuration (or
+`--set inspect.models=filia-models.tar` on `scan`, `inspect` and `features`) checks the bundle
+against the manifest and uses it for that run only, from a temporary folder; nothing is
+installed. A folder there is used as another model folder; `inspect.models_manifest` checks a
+bundle against your own manifest. Both are part of the stored configuration of a result.
+
 `bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
 company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
 `--manifest FILE` uses your own list instead of the one built into FILia (same format as

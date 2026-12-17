@@ -186,6 +186,7 @@ pub fn check_inspect(e: &Effective) -> Result<()> {
         .filter(|p| !p.exists())
         .map(|p| format!("inspect.rules: {} does not exist", p.display()))
         .collect();
+    v.extend(e.config.models_problems());
     v.extend(e.config.reserved());
     v.extend(crate::inspect::yara_problems(&e.config));
     fail_on(&v, e)

@@ -49,6 +49,15 @@ open_archives = false
 # may use ("64GiB"; a number = bytes; 0 = no limit). Reaching it is a finding.
 temp_limit = "64GiB"
 
+# Models and YARA rule sets to use instead of the installed ones (`filia
+# models`): a bundle from `filia models bundle` (used directly, nothing is
+# installed; every file is checked against the manifest) or a model folder.
+# Unset: the installed ones.
+#models = "models-bundle.tar"
+# With a bundle: check it against this manifest instead of the one built into
+# FILia (as `filia models install --manifest` does).
+#models_manifest = "manifest.toml"
+
 # YARA rule sets installed offline with `filia models install` (role
 # "yara-rules"), run by the built-in yara-x engine on every inspected file and
 # every file inside it; a match is finding FM-080. Without installed rule sets

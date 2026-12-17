@@ -168,6 +168,16 @@ pub struct Inspect {
     /// from one file may use; 0 = no limit.
     #[serde(deserialize_with = "de_temp_limit")]
     pub temp_limit: u64,
+    /// Models and YARA rule sets to use instead of the installed ones: a
+    /// bundle from `filia models bundle` (used directly, nothing installed;
+    /// every file checked against the manifest) or a model folder. Unset:
+    /// the installed ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<PathBuf>,
+    /// With `models` (a bundle): check it against this manifest instead of
+    /// the one built into FILia.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models_manifest: Option<PathBuf>,
     /// YARA rule sets installed with `filia models`.
     pub yara: Yara,
     /// Reserved: Magika file type model (`filia models`, planned).
@@ -185,6 +195,8 @@ impl Default for Inspect {
             time_limit: DEFAULT_TIME_LIMIT,
             open_archives: false,
             temp_limit: DEFAULT_TEMP_LIMIT,
+            models: None,
+            models_manifest: None,
             yara: Yara::default(),
             magika: Toggle::default(),
             model: Toggle::default(),
@@ -434,6 +446,8 @@ pub const KEYS: &[&str] = &[
     "inspect.time_limit",
     "inspect.open_archives",
     "inspect.temp_limit",
+    "inspect.models",
+    "inspect.models_manifest",
     "inspect.yara",
     "inspect.yara.enabled",
     "inspect.yara.rulesets",
@@ -915,6 +929,12 @@ impl Config {
         {
             *p = resolve_path(p, base);
         }
+        for p in [&mut self.inspect.models, &mut self.inspect.models_manifest]
+            .into_iter()
+            .flatten()
+        {
+            *p = resolve_path(p, base);
+        }
         if self.output.file.as_os_str() != "-" {
             self.output.file = resolve_path(&self.output.file, base);
         }
@@ -1055,6 +1075,7 @@ impl Config {
                 v.push(format!("inspect.rules: {} does not exist", p.display()));
             }
         }
+        v.extend(self.models_problems());
         if self.sandbox.enabled
             && self.sandbox.select == SandboxSelect::Suspicious
             && !self.inspect.enabled
@@ -1065,6 +1086,39 @@ impl Config {
             );
         }
         v.extend(self.reserved());
+        v
+    }
+
+    /// Problems of `inspect.models` / `inspect.models_manifest` that can be
+    /// seen without opening them.
+    pub fn models_problems(&self) -> Vec<String> {
+        let i = &self.inspect;
+        let mut v = Vec::new();
+        if let Some(p) = &i.models
+            && !p.exists()
+        {
+            v.push(format!("inspect.models: {} does not exist", p.display()));
+        }
+        match (&i.models, &i.models_manifest) {
+            (None, Some(_)) => v.push(
+                "inspect.models_manifest: only used with inspect.models (a bundle); set inspect.models or remove it"
+                    .to_string(),
+            ),
+            (Some(m), Some(f)) => {
+                if !f.is_file() {
+                    v.push(format!(
+                        "inspect.models_manifest: {} is not a file",
+                        f.display()
+                    ));
+                } else if m.is_dir() {
+                    v.push(
+                        "inspect.models_manifest: inspect.models is a model folder, whose files were checked when they were installed; the manifest is only for a bundle"
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
         v
     }
 
