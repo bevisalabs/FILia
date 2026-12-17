@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 mod bench;
 mod features;
 mod inspect;
+mod models;
 mod progress;
 mod watch;
 
@@ -40,6 +41,8 @@ enum Command {
     Inspect(inspect::InspectArgs),
     /// Add-on: list the rules of the anomaly checks.
     Rules(inspect::RulesArgs),
+    /// Optional third-party models and rule sets: list, bundle (online), install (offline).
+    Models(models::ModelsArgs),
     /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
     #[command(hide = true)]
     Features(features::FeaturesArgs),
@@ -178,6 +181,7 @@ fn main() -> Result<()> {
         Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
         Command::Features(args) => features::run(args),
+        Command::Models(args) => models::run(args),
     }
 }
 

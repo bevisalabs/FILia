@@ -84,7 +84,8 @@ filia/
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
 │   ├── filia-manager/         # watches, scheduled rescans, history (6.3)          [M5]
 │   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
-│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules
+│   ├── filia-models/          # optional third-party models: manifest, bundle, install
+│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules, models
 ├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
@@ -414,7 +415,11 @@ exact copy of the file (not for names or text decoded from UTF-16 or GIF sub-blo
 signal, the evidence is the region that starts there (appended data, a disguised file's
 content). `/api/findings/<id>/evidence[?at&len]` returns it with a live window of the file
 (512 bytes, at most 4 KiB) around the match; the Findings page shows it as text with the match
-highlighted, as a hex dump, and as the file on disk now (server only). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
+highlighted, as a hex dump, and as the file on disk now (server only). Third-party models and
+YARA rule sets are never bundled: crate `filia-models` holds the pinned manifest
+(`models.toml`) and builds and installs the bundle the user fetches with `filia models bundle`
+(online, ureq + rustls) and `filia models install` (offline, SHA-256 checked); installed YARA
+rule sets run through yara-x on every file (signal `yara:match`). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
 rule format: [RULES.md](RULES.md).
 
 ## 7. Web UI  [M3]
@@ -543,6 +548,8 @@ filia manager [--port 7676] [--bind 127.0.0.1] [--no-open] [--home DIR]
 filia scan ... --inspect [--rules PATH]...           # optional anomaly add-on
 filia inspect <PATH>... [--rules PATH]... [--all-files] [--min SEV] [--fail-on SEV]
 filia rules [--rules PATH]... [--test DIR]
+filia models list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
+                    [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia watch add ... --inspect [--rules PATH]...
 
 planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia

@@ -86,11 +86,46 @@ pub struct RulesArgs {
 
 /// Loads the rules and tells about replaced bundled rulesets (on stderr).
 pub fn load_rules(paths: &[PathBuf]) -> Result<Ruleset> {
-    let rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+    let mut rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+    attach_yara(&mut rules);
     for n in &rules.notes {
         eprintln!("Rules: {n}");
     }
     Ok(rules)
+}
+
+/// The YARA rule sets installed with `filia models` (role `yara-rules`), if
+/// this FILia has the engine. Missing or changed sets only leave it off.
+fn attach_yara(rules: &mut Ruleset) {
+    use filia_models::State;
+    if !filia_inspect::yara::AVAILABLE {
+        return;
+    }
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return;
+    };
+    let m = dir.installed();
+    for e in m.models.iter().filter(|e| e.role == "yara-rules") {
+        if let State::Changed(p) = dir.state(e) {
+            eprintln!(
+                "YARA: {} changed since it was installed ({}); not used",
+                e.id,
+                p.display()
+            );
+        }
+    }
+    let sets: Vec<(String, PathBuf)> = dir
+        .verified_installed("yara-rules")
+        .into_iter()
+        .map(|(e, p)| (e.id, p))
+        .collect();
+    if sets.is_empty() {
+        return;
+    }
+    if let Some(y) = filia_inspect::yara::Yara::load(&sets) {
+        eprintln!("YARA: rule sets {}", y.names.join(", "));
+        rules.attach_yara(y);
+    }
 }
 
 fn label(s: Severity) -> &'static str {

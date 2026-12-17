@@ -62,6 +62,7 @@ pub const SIGNALS: &[&str] = &[
     "pdf:encrypted",
     "pdf:obfuscated-name",
     "pdf:damaged",
+    "yara:match",
     "samsung-trailer",
     "name:shell-substitution",
     "name:shell-chain",

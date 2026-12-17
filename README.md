@@ -151,6 +151,32 @@ the binary. A newer checkout, or your own rule files, load with `--rules PATH` (
 `scan`, `inspect`, `rules` and `watch add`; a checkout replaces the bundled ruleset of the same
 name. Details: [docs/RULES.md](docs/RULES.md).
 
+#### Third-party models and YARA rule sets (optional)
+
+FILia ships no third-party models or rule sets, so their licences stay between you and their
+authors, and it never downloads anything while it scans. You fetch them yourself, once, on a
+machine with internet access, and copy the bundle to the scanning machine:
+
+```sh
+filia models list                                  # what FILia can use, and what is installed
+filia models bundle --out filia-models.tar         # online: shows each licence, asks to accept
+                                                   # it, downloads from the original source and
+                                                   # checks the SHA-256
+filia models install filia-models.tar              # offline: checks every file again, installs
+```
+
+`bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
+company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
+`--manifest FILE` uses your own list instead of the one built into FILia (same format as
+[crates/filia-models/models.toml](crates/filia-models/models.toml)); `install` records it, so
+scans trust only what was checked at install time. Models live in `models` in FILia's data
+folder, or `--models DIR` / `$FILIA_MODELS`.
+
+Installed YARA rule sets (role `yara-rules`, `.yar` files or a ZIP of them) are run by the
+built-in [yara-x](https://github.com/VirusTotal/yara-x) engine on every inspected file and every
+file inside it; a match is finding FM-080. Without installed rule sets nothing changes. The
+built-in manifest is still empty: no rule set has finished the licence review yet.
+
 Files are inspected in parallel: `--threads N` (default: number of CPUs) on `inspect` and
 `scan --inspect`, and `--split-rules` also spreads the rules of one file over the threads, for
 folders where a few large files take most of the time. Every setting finds the same, in the

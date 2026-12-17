@@ -163,7 +163,7 @@ compressed data, models and the sandbox optional, fully offline). Scope: malicio
 |---|---|---|---|
 | 1 Identify | the real type from the content, whatever the name | FILia's own signatures (≈40 types, incl. the dangerous look-alikes), [`file-format`](https://crates.io/crates/file-format) (MIT/Apache, ≈200 types) as fallback; Magika (AI) optional later | done |
 | 2 Unpack and walk (opening archives: opt-in until the sandbox) | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); bitstream checks of JPEG/PNG/H.264 data next |
-| 3 Rules | signals and text become explained findings | FILia-detect TOML rules; yara-x optional (later) | 17 new rules: FM-060…066 archives, FM-070…079 PDF |
+| 3 Rules | signals and text become explained findings | FILia-detect TOML rules; [yara-x](https://github.com/VirusTotal/yara-x) (BSD-3) for YARA rule sets the user installs | 18 new rules: FM-060…066 archives, FM-070…079 PDF, FM-080 YARA |
 | 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia features` | features done, model later |
 | 5 Sandbox | opens a file with the real decoders under Linux isolation | Landlock/seccomp, gVisor | later, opt-in |
 
@@ -201,3 +201,14 @@ the facts of stages 1–2 as numbers (name statistics, every signal as a count, 
 and trailing data, members and unpack ratio, an entropy profile in 64 KiB windows through the
 whole file) and the rules that fire. FILia-detect-train builds its training data with it, so
 the models see exactly what FILia computes. `schema` is raised when a feature changes meaning.
+
+**Third-party models and rule sets.** FILia bundles none (their licences stay with the user)
+and downloads nothing while it scans. `filia models bundle` runs on a machine with internet
+access: it shows each entry's licence and records the acceptance, downloads from the original
+source only, checks the pinned SHA-256 and writes a tar. `filia models install` on the scanning
+machine checks every file again and records what it installed (`installed.toml`); scans only use
+files that still match it. The list is `crates/filia-models/models.toml`, compiled in, and is
+maintained with the licence review in FILia-detect-train. Role `yara-rules`: YARA rule sets
+(`.yar`, or a ZIP of them) compiled by yara-x at start and run on every file and every file
+inside it (scanned from disk when it is one, otherwise in memory); each matching rule is
+FM-080 (medium), naming the rule and the rule set. Magika (stage 1) will come the same way.

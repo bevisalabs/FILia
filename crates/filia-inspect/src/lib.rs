@@ -30,6 +30,7 @@ pub mod names;
 pub mod rules;
 pub mod source;
 pub mod vocab;
+pub mod yara;
 
 pub use analysis::{
     Analysis, Member, Region, RegionKind, Signal, analyze, analyze_name, analyze_with,
@@ -96,13 +97,19 @@ fn inspect_one(
     if scope == Scope::All || in_scope(path) {
         let mut src = source::FileBytes::open(path)?;
         let mut inner = Vec::new();
-        let a = analysis::analyze_with(&mut src, &name, lossless, &mut |m| {
-            inner.extend(
-                par.evaluate(rules, &m.analysis)
-                    .into_iter()
-                    .map(|h| h.inside(&m)),
-            );
-        })?;
+        let a = analysis::analyze_with_yara(
+            &mut src,
+            &name,
+            lossless,
+            rules.yara.as_deref(),
+            &mut |m| {
+                inner.extend(
+                    par.evaluate(rules, &m.analysis)
+                        .into_iter()
+                        .map(|h| h.inside(&m)),
+                );
+            },
+        )?;
         let mut hits = par.evaluate(rules, &a);
         hits.extend(inner);
         Ok(hits)
@@ -154,14 +161,15 @@ pub fn inspect_path(path: &Path, rules: &Ruleset) -> std::io::Result<(Analysis, 
     let mut src = source::FileBytes::open(path)?;
     let (name, lossless) = name_of(path);
     let mut inner = Vec::new();
-    let a = analysis::analyze_with(&mut src, &name, lossless, &mut |m| {
-        inner.extend(
-            rules
-                .evaluate(&m.analysis)
-                .into_iter()
-                .map(|h| h.inside(&m)),
-        );
-    })?;
+    let a =
+        analysis::analyze_with_yara(&mut src, &name, lossless, rules.yara.as_deref(), &mut |m| {
+            inner.extend(
+                rules
+                    .evaluate(&m.analysis)
+                    .into_iter()
+                    .map(|h| h.inside(&m)),
+            );
+        })?;
     let mut hits = rules.evaluate(&a);
     hits.extend(inner);
     Ok((a, hits))

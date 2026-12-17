@@ -1,0 +1,378 @@
+//! `filia models`: optional third-party models and rule sets.
+//!
+//! `bundle` runs on a machine with internet access: it shows each licence,
+//! asks to accept it, downloads from the original source only and writes a
+//! tar. `install` runs on the scanning machine, offline, and checks every file
+//! against the manifest compiled into FILia. Scans never download anything.
+
+use anyhow::{Context, Result, bail};
+#[cfg(feature = "download")]
+use filia_models::Bundle;
+use filia_models::{Entry, Manifest, ModelDir, State};
+#[cfg(feature = "download")]
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(clap::Args)]
+pub struct ModelsArgs {
+    #[command(subcommand)]
+    command: ModelsCommand,
+}
+
+#[derive(clap::Args, Clone)]
+pub struct Where {
+    /// The model folder (default: `models` in FILia's data folder, or $FILIA_MODELS).
+    #[arg(long, value_name = "DIR")]
+    pub models: Option<PathBuf>,
+    /// Use this manifest instead of the one compiled into FILia (same TOML format).
+    #[arg(long, value_name = "FILE")]
+    pub manifest: Option<PathBuf>,
+}
+
+impl Where {
+    pub fn dir(&self) -> Result<ModelDir> {
+        model_dir(self.models.as_deref())
+    }
+    pub fn manifest(&self) -> Result<Manifest> {
+        match &self.manifest {
+            Some(p) => Manifest::load(p).context("cannot read the manifest"),
+            None => Ok(Manifest::pinned()),
+        }
+    }
+}
+
+/// `--models DIR`, `$FILIA_MODELS`, or `<FILia home>/models`.
+pub fn model_dir(given: Option<&Path>) -> Result<ModelDir> {
+    if let Some(d) = given {
+        return Ok(ModelDir::new(d));
+    }
+    if let Some(d) = std::env::var_os("FILIA_MODELS").filter(|v| !v.is_empty()) {
+        return Ok(ModelDir::new(PathBuf::from(d)));
+    }
+    let home = filia_manager::Home::default_root()
+        .context("no home folder found: use --models DIR or set FILIA_MODELS")?;
+    Ok(ModelDir::new(home.join("models")))
+}
+
+#[derive(clap::Subcommand)]
+enum ModelsCommand {
+    /// List the models and rule sets FILia can use, and which are installed.
+    List(Where),
+    /// On a machine with internet access: download models and rule sets from their
+    /// original sources into a bundle file, after you accept each licence.
+    Bundle(BundleArgs),
+    /// On the scanning machine (offline): install a bundle after checking every file.
+    Install(InstallArgs),
+}
+
+#[derive(clap::Args)]
+struct BundleArgs {
+    /// The bundle file to write (a tar).
+    #[arg(long, value_name = "FILE", default_value = "filia-models.tar")]
+    out: PathBuf,
+    /// Only these ids (comma-separated or repeated); default: all.
+    #[arg(long, value_name = "IDS", value_delimiter = ',')]
+    only: Vec<String>,
+    /// Accept the licences of these ids without asking (comma-separated, or `all`),
+    /// for scripts. You still accept each licence; this only records it.
+    #[arg(long, value_name = "IDS", value_delimiter = ',')]
+    accept_licences: Vec<String>,
+    /// Use a file you downloaded yourself (e.g. from a source that needs a sign-in)
+    /// instead of downloading it: ID=PATH, repeatable. Its SHA-256 is checked the same way.
+    #[arg(long, value_name = "ID=PATH")]
+    from_file: Vec<String>,
+    /// Trust these root certificates (PEM) instead of Mozilla's, e.g. the one of a
+    /// company proxy that inspects TLS.
+    #[arg(long, value_name = "FILE")]
+    ca_cert: Option<PathBuf>,
+    /// Also install the bundle on this machine.
+    #[arg(long)]
+    install: bool,
+    #[command(flatten)]
+    at: Where,
+}
+
+#[derive(clap::Args)]
+struct InstallArgs {
+    /// A bundle written by `filia models bundle`.
+    bundle: PathBuf,
+    #[command(flatten)]
+    at: Where,
+}
+
+pub fn run(a: ModelsArgs) -> Result<()> {
+    match a.command {
+        ModelsCommand::List(w) => list(&w),
+        ModelsCommand::Bundle(b) => bundle(b),
+        ModelsCommand::Install(i) => install(&i.bundle, &i.at),
+    }
+}
+
+fn list(w: &Where) -> Result<()> {
+    let m = w.manifest()?;
+    let dir = w.dir()?;
+    println!("Model folder: {}", dir.root.display());
+    println!("Manifest: {}", m.origin);
+    if m.models.is_empty() {
+        println!(
+            "No models or rule sets are listed yet. Use your own list with --manifest FILE (see `filia models bundle --help`)."
+        );
+    }
+    let installed = dir.installed();
+    let extra: Vec<&Entry> = installed
+        .models
+        .iter()
+        .filter(|e| m.get(&e.id).is_none())
+        .collect();
+    for e in m.models.iter().chain(extra) {
+        let state = match dir.state(e) {
+            State::Missing => "not installed",
+            State::Installed(_) => "installed",
+            State::Changed(_) => "CHANGED, not used",
+        };
+        println!(
+            "{:<28} {:<14} {:<18} {:>12}  {}",
+            e.id,
+            e.role,
+            e.licence,
+            human(e.bytes),
+            state
+        );
+    }
+    Ok(())
+}
+
+fn human(b: u64) -> String {
+    match b {
+        b if b >= 1 << 30 => format!("{:.1} GiB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MiB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.1} KiB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
+fn install(bundle: &Path, w: &Where) -> Result<()> {
+    let m = w.manifest()?;
+    let dir = w.dir()?;
+    let mut f =
+        std::fs::File::open(bundle).with_context(|| format!("cannot open {}", bundle.display()))?;
+    let r = filia_models::install(&mut f, &m, &dir).context("cannot install the bundle")?;
+    for id in &r.installed {
+        println!("installed {id}");
+    }
+    for (p, why) in &r.refused {
+        eprintln!("not installed: {p}: {why}");
+    }
+    println!(
+        "{} installed into {}, {} refused.",
+        r.installed.len(),
+        dir.root.display(),
+        r.refused.len()
+    );
+    if !r.refused.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Asks to accept the licence of `e`; `None` if it is declined.
+#[cfg(feature = "download")]
+fn accept(e: &Entry, licence_text: &str, flags: &[String]) -> Result<Option<&'static str>> {
+    println!();
+    println!("{}  ({})", e.id, e.role);
+    println!("  source:  {}", e.url);
+    println!("  licence: {}  {}", e.licence, e.licence_url);
+    if !e.notes.is_empty() {
+        println!("  notes:   {}", e.notes);
+    }
+    if flags.iter().any(|f| f == "all" || f == &e.id) {
+        println!("  licence accepted with --accept-licences");
+        return Ok(Some("--accept-licences"));
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "the licence of {} needs your acceptance: run in a terminal, or pass --accept-licences {}",
+            e.id,
+            e.id
+        );
+    }
+    let preview: String = licence_text
+        .lines()
+        .take(12)
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    if !preview.is_empty() {
+        println!("    {preview}");
+        println!("    … (full text: {})", e.licence_url);
+    }
+    print!("Accept the {} licence for {}? [y/N] ", e.licence, e.id);
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes" | "Yes").then_some("prompt"))
+}
+
+#[cfg(feature = "download")]
+fn bundle(a: BundleArgs) -> Result<()> {
+    let m = a.at.manifest()?;
+    let chosen = m.select(&a.only).context("unknown id in --only")?;
+    if chosen.is_empty() {
+        bail!(
+            "{} lists no models or rule sets; use your own list with --manifest FILE",
+            m.origin
+        );
+    }
+    let local: Vec<(String, PathBuf)> = a
+        .from_file
+        .iter()
+        .map(|s| {
+            s.split_once('=')
+                .map(|(i, p)| (i.to_string(), PathBuf::from(p)))
+                .with_context(|| format!("--from-file {s:?}: use ID=PATH"))
+        })
+        .collect::<Result<_>>()?;
+    let net = download::Net::new(a.ca_cert.as_deref())?;
+    let work = tempfile_dir(&a.out)?;
+    let out = std::fs::File::create(&a.out)
+        .with_context(|| format!("cannot create {}", a.out.display()))?;
+    let mut b = Bundle::new(std::io::BufWriter::new(out));
+    let stamp = filia_manager::utc_display(filia_manager::now_unix());
+    let mut added = 0;
+    for e in chosen {
+        let licence_text = net.text(&e.licence_url).unwrap_or_else(|err| {
+            eprintln!("  (could not fetch the licence text: {err})");
+            String::new()
+        });
+        let Some(how) = accept(e, &licence_text, &a.accept_licences)? else {
+            println!("  skipped: licence not accepted");
+            continue;
+        };
+        let file = match local.iter().find(|(i, _)| i == &e.id) {
+            Some((_, p)) => p.clone(),
+            None if e.gated => {
+                println!(
+                    "  {} needs a sign-in at its source. Download {} yourself, then add it with --from-file {}=PATH",
+                    e.id, e.url, e.id
+                );
+                continue;
+            }
+            None => {
+                let p = work.join(e.file_name());
+                println!("  downloading {} …", human(e.bytes));
+                net.download(&e.url, &p)
+                    .with_context(|| format!("cannot download {}", e.url))?;
+                p
+            }
+        };
+        let (h, n) = filia_models::sha256_file(&file)
+            .with_context(|| format!("cannot read {}", file.display()))?;
+        if !filia_models::matches(e, &h) {
+            bail!(
+                "{}: SHA-256 {h} ({n} bytes) differs from {} in {}; the source changed or the download was altered, nothing was added",
+                e.id,
+                e.sha256,
+                m.origin
+            );
+        }
+        b.add(e, &file, &licence_text, how, &stamp, filia_core::VERSION)?;
+        println!("  added (SHA-256 checked)");
+        added += 1;
+    }
+    b.finish()?.flush()?;
+    let _ = std::fs::remove_dir_all(&work);
+    println!();
+    println!(
+        "{added} item(s) in {}. Copy it to the scanning machine and run `filia models install {}`.",
+        a.out.display(),
+        a.out.display()
+    );
+    if a.install && added > 0 {
+        install(&a.out, &a.at)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "download"))]
+fn bundle(_: BundleArgs) -> Result<()> {
+    bail!(
+        "this FILia was built without the download client (feature `download`); make the bundle with another FILia build on a machine with internet access"
+    )
+}
+
+/// A work folder next to the output, for the downloads.
+#[cfg(feature = "download")]
+fn tempfile_dir(out: &Path) -> Result<PathBuf> {
+    let base = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let d = base.join(format!(".filia-models-{}", std::process::id()));
+    std::fs::create_dir_all(&d).with_context(|| format!("cannot create {}", d.display()))?;
+    Ok(d)
+}
+
+#[cfg(feature = "download")]
+mod download {
+    use anyhow::{Context, Result, bail};
+    use std::path::Path;
+    use std::sync::Arc;
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+    pub struct Net {
+        agent: ureq::Agent,
+    }
+
+    impl Net {
+        pub fn new(ca: Option<&Path>) -> Result<Self> {
+            // ring: pure Rust and assembly, builds for every release target without
+            // a C toolchain (aws-lc-rs would add one and post-quantum key exchange)
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut tls = TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(provider);
+            if let Some(ca) = ca {
+                let pem =
+                    std::fs::read(ca).with_context(|| format!("cannot read {}", ca.display()))?;
+                let mut certs: Vec<ureq::tls::Certificate<'static>> = Vec::new();
+                for item in ureq::tls::parse_pem(&pem) {
+                    if let Ok(ureq::tls::PemItem::Certificate(c)) = item {
+                        certs.push(c);
+                    }
+                }
+                if certs.is_empty() {
+                    bail!("{} holds no PEM certificate", ca.display());
+                }
+                tls = tls.root_certs(RootCerts::new_with_certs(&certs));
+            }
+            let agent = ureq::Agent::config_builder()
+                .tls_config(tls.build())
+                .user_agent(format!("filia/{} (models bundle)", filia_core::VERSION))
+                .build()
+                .new_agent();
+            Ok(Self { agent })
+        }
+
+        pub fn text(&self, url: &str) -> Result<String> {
+            Ok(self
+                .agent
+                .get(url)
+                .call()?
+                .body_mut()
+                .with_config()
+                .limit(1 << 20)
+                .read_to_string()?)
+        }
+
+        pub fn download(&self, url: &str, to: &Path) -> Result<()> {
+            let mut resp = self.agent.get(url).call()?;
+            if !resp.status().is_success() {
+                bail!("HTTP {}", resp.status());
+            }
+            let mut r = resp.body_mut().with_config().limit(u64::MAX).reader();
+            let mut f = std::fs::File::create(to)?;
+            std::io::copy(&mut r, &mut f)?;
+            Ok(())
+        }
+    }
+}

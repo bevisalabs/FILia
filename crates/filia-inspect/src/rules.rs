@@ -144,6 +144,8 @@ pub struct Ruleset {
     pub names: Vec<String>,
     /// Things worth telling the user, e.g. that a checkout replaced a bundled ruleset.
     pub notes: Vec<String>,
+    /// Optional YARA rule sets the user installed (`filia models`).
+    pub yara: Option<std::sync::Arc<crate::yara::Yara>>,
 }
 
 /// One ruleset as parsed, before it joins the others.
@@ -228,6 +230,7 @@ impl Ruleset {
             rules: Vec::new(),
             names: Vec::new(),
             notes,
+            yara: None,
         };
         for s in sets {
             for r in &s.rules {
@@ -242,6 +245,14 @@ impl Ruleset {
             set.rules.extend(s.rules);
         }
         Ok(set)
+    }
+
+    /// Adds YARA rule sets: they run on every inspected file, and their names
+    /// join [`names`](Self::names), so a rescan re-checks files when they change.
+    pub fn attach_yara(&mut self, y: crate::yara::Yara) {
+        self.names.extend(y.names.iter().cloned());
+        self.notes.extend(y.notes.iter().cloned());
+        self.yara = Some(std::sync::Arc::new(y));
     }
 
     /// The rules that fire on an analysed file, in rule order.

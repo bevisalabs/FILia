@@ -69,6 +69,13 @@ impl Drop for Clock {
     }
 }
 
+/// Time left for the current file, if a clock runs.
+pub fn time_left() -> Option<Duration> {
+    DEADLINE
+        .with(Cell::get)
+        .map(|d| d.saturating_duration_since(Instant::now()))
+}
+
 /// Fails with a [`guard_error`] once the file's time is up.
 pub fn check_time() -> io::Result<()> {
     match DEADLINE.with(Cell::get) {
@@ -111,6 +118,11 @@ pub trait Bytes {
     }
     /// Up to `len` bytes from `off` (fewer at the end).
     fn read(&mut self, off: u64, len: usize) -> io::Result<Vec<u8>>;
+    /// The file on disk that holds exactly these bytes, if there is one (for
+    /// engines that read files themselves, such as YARA).
+    fn path(&self) -> Option<&Path> {
+        None
+    }
 }
 
 fn check_read(len: usize) -> io::Result<()> {
@@ -127,22 +139,33 @@ fn check_read(len: usize) -> io::Result<()> {
 pub struct FileBytes {
     file: File,
     size: u64,
+    path: Option<std::path::PathBuf>,
 }
 
 impl FileBytes {
     pub fn open(p: &Path) -> io::Result<Self> {
-        Self::from_file(File::open(p)?)
+        let mut f = Self::from_file(File::open(p)?)?;
+        f.path = Some(p.to_path_buf());
+        Ok(f)
     }
 
     pub fn from_file(file: File) -> io::Result<Self> {
         let size = file.metadata()?.len();
-        Ok(Self { file, size })
+        Ok(Self {
+            file,
+            size,
+            path: None,
+        })
     }
 }
 
 impl Bytes for FileBytes {
     fn len(&self) -> u64 {
         self.size
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     fn read(&mut self, off: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -302,7 +325,7 @@ impl<'a> Cursor<'a> {
 /// no size limit; the time guard is checked on every write.
 pub struct Spool {
     mem: Vec<u8>,
-    file: Option<File>,
+    file: Option<tempfile::NamedTempFile>,
     len: u64,
 }
 
@@ -330,7 +353,13 @@ impl Spool {
     pub fn finish(self) -> io::Result<SpoolBytes> {
         Ok(match self.file {
             None => SpoolBytes::Mem(self.mem),
-            Some(f) => SpoolBytes::File(FileBytes::from_file(f)?),
+            Some(mut f) => {
+                f.flush()?;
+                let mut b = FileBytes::from_file(f.reopen()?)?;
+                b.path = Some(f.path().to_path_buf());
+                // the file is deleted when `f` is dropped, after the check
+                SpoolBytes::File(b, f)
+            }
         })
     }
 }
@@ -347,7 +376,7 @@ impl Write for Spool {
         if let Some(f) = &mut self.file {
             f.write_all(buf)?;
         } else if self.mem.len() + buf.len() > SPOOL_MEMORY {
-            let mut f = tempfile::tempfile()?;
+            let mut f = tempfile::NamedTempFile::new()?;
             f.write_all(&self.mem)?;
             f.write_all(buf)?;
             self.mem = Vec::new();
@@ -370,20 +399,26 @@ impl Write for Spool {
 /// The bytes of a finished [`Spool`].
 pub enum SpoolBytes {
     Mem(Vec<u8>),
-    File(FileBytes),
+    File(FileBytes, tempfile::NamedTempFile),
 }
 
 impl Bytes for SpoolBytes {
     fn len(&self) -> u64 {
         match self {
             Self::Mem(v) => v.len() as u64,
-            Self::File(f) => f.len(),
+            Self::File(f, _) => f.len(),
+        }
+    }
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Mem(_) => None,
+            Self::File(f, _) => f.path(),
         }
     }
     fn read(&mut self, off: u64, len: usize) -> io::Result<Vec<u8>> {
         match self {
             Self::Mem(v) => SliceBytes(v).read(off, len),
-            Self::File(f) => f.read(off, len),
+            Self::File(f, _) => f.read(off, len),
         }
     }
 }

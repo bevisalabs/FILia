@@ -130,6 +130,8 @@ pub struct Ctx<'s> {
     pub(crate) stream_child: bool,
     /// What that archive found, for the stream's finding.
     pub(crate) child_summary: Option<String>,
+    /// YARA rule sets to run on every file (optional add-on).
+    pub yara: Option<&'s crate::yara::Yara>,
 }
 
 impl<'s> Ctx<'s> {
@@ -141,6 +143,7 @@ impl<'s> Ctx<'s> {
             profiles: false,
             stream_child: false,
             child_summary: None,
+            yara: None,
         }
     }
 
@@ -282,8 +285,21 @@ pub fn analyze_with(
     lossless: bool,
     sink: &mut dyn FnMut(Member),
 ) -> io::Result<Analysis> {
+    analyze_with_yara(src, name, lossless, None, sink)
+}
+
+/// [`analyze_with`], also running YARA rule sets on the file and every file
+/// inside it.
+pub fn analyze_with_yara(
+    src: &mut dyn Bytes,
+    name: &str,
+    lossless: bool,
+    yara: Option<&crate::yara::Yara>,
+    sink: &mut dyn FnMut(Member),
+) -> io::Result<Analysis> {
     let _clock = source::start_clock();
     let mut ctx = Ctx::new(sink);
+    ctx.yara = yara;
     analyze_in(src, name, lossless, &mut ctx)
 }
 
@@ -298,6 +314,7 @@ pub fn analyze_for_features(
     let _clock = source::start_clock();
     let mut ctx = Ctx::new(sink);
     ctx.profiles = true;
+    ctx.yara = None;
     let a = analyze_in(src, name, lossless, &mut ctx)?;
     let p = crate::features::entropy_profile(src)?;
     Ok((a, p))
@@ -312,7 +329,14 @@ pub fn analyze_in(
 ) -> io::Result<Analysis> {
     let mut a = analyze_name(name, lossless);
     a.size = src.len();
-    if let Err(e) = walk(src, &mut a, ctx) {
+    let mut res = walk(src, &mut a, ctx);
+    if res.is_ok()
+        && let Some(y) = ctx.yara
+        && !src.is_empty()
+    {
+        res = y.scan(src, &mut a);
+    }
+    if let Err(e) = res {
         match source::guard_reason(&e) {
             Some(why) => a.signal("limit", format!("the check {why}"), None),
             None => return Err(e),
