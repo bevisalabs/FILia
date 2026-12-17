@@ -22,6 +22,7 @@
 //! gVisor's user-space kernel instead of the host kernel.
 
 pub mod diff;
+pub mod links;
 pub mod tar;
 pub mod tools;
 pub mod trace;
@@ -204,6 +205,19 @@ pub fn build_image(engine: &Engine) -> io::Result<String> {
     }
 }
 
+/// Removes every container this add-on made (label `filia-sandbox=1`),
+/// e.g. after an `open` was interrupted; returns how many.
+pub fn clean(engine: &Engine) -> io::Result<usize> {
+    let ids = engine.output(&["ps", "-aq", "--filter", "label=filia-sandbox=1"])?;
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    if !ids.is_empty() {
+        let mut args = vec!["rm", "-f"];
+        args.extend(&ids);
+        engine.output(&args)?;
+    }
+    Ok(ids.len())
+}
+
 /// Settings of one `open`.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -216,6 +230,9 @@ pub struct Options {
     /// Memory limit, e.g. `2g`; `None` leaves it to the engine.
     pub memory: Option<String>,
     pub pids: u32,
+    /// Bytes the run may write into the container before it is stopped
+    /// (checked every 2 s, from outside); `None` = no limit.
+    pub disk: Option<u64>,
 }
 
 impl Options {
@@ -227,6 +244,7 @@ impl Options {
             timeout: Duration::from_secs(300),
             memory: Some("2g".into()),
             pids: 256,
+            disk: Some(20 << 30),
         }
     }
 }
@@ -236,7 +254,7 @@ impl Options {
 pub struct Finding {
     /// Signal name, e.g. `sandbox:canary`.
     pub signal: String,
-    /// Proposed rule ID (FM-080 to FM-089; to be added to FILia-detect).
+    /// Proposed rule ID (FM-080 to FM-090; to be added to FILia-detect).
     pub rule: String,
     pub severity: Severity,
     /// The program that was running.
@@ -253,6 +271,8 @@ pub struct Run {
     pub command: Vec<String>,
     pub exit_code: Option<i64>,
     pub timed_out: bool,
+    /// Stopped because it wrote more than [`Options::disk`].
+    pub disk_limit: bool,
     pub out_of_memory: bool,
     pub seconds: f64,
     /// Files and folders it created in the extraction folder.
@@ -343,6 +363,8 @@ fn run_one(
         "--security-opt=no-new-privileges",
         "--pull=never",
         "--label=filia-sandbox=1",
+        // the trace must not also pile up in the engine's log files
+        "--log-driver=none",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -428,26 +450,72 @@ fn run_one(
         let mut p = trace::Parser::new(&h);
         let mut r = BufReader::new(stderr);
         let mut line = Vec::new();
-        while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-            p.line(&String::from_utf8_lossy(&line));
+        loop {
             line.clear();
+            // at most 64 KiB of a line is kept; the rest of it is skipped
+            let n = (&mut r).take(64 << 10).read_until(b'\n', &mut line);
+            match n {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if !line.ends_with(b"\n") {
+                let mut rest = Vec::new();
+                loop {
+                    rest.clear();
+                    match (&mut r).take(64 << 10).read_until(b'\n', &mut rest) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if rest.ends_with(b"\n") => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
+            p.line(&String::from_utf8_lossy(&line));
         }
         p.finish()
     });
     let mut timed_out = false;
+    let mut disk_limit = false;
+    let mut last_size_check = Instant::now();
     loop {
         if child.try_wait()?.is_some() {
             break;
         }
-        if started.elapsed() > opts.timeout {
-            timed_out = true;
+        if let Some(limit) = opts.disk
+            && last_size_check.elapsed() > Duration::from_secs(2)
+        {
+            last_size_check = Instant::now();
+            let used = e
+                .output(&[
+                    "inspect",
+                    "--size",
+                    "--format",
+                    "{{.SizeRw}}",
+                    &container.id,
+                ])
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok());
+            if used.is_some_and(|u| u > limit) {
+                disk_limit = true;
+            }
+        }
+        if disk_limit || started.elapsed() > opts.timeout {
+            timed_out = !disk_limit;
             let _ = e
                 .cmd()
                 .args(["kill", &container.id])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            let _ = child.wait();
+            // the client should end with the container; if it hangs, end it
+            let stop = Instant::now();
+            while child.try_wait()?.is_none() {
+                if stop.elapsed() > Duration::from_secs(10) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -472,9 +540,28 @@ fn run_one(
     let out_of_memory = st.next() == Some("true");
     let after = diff::parse(&e.output(&["diff", &container.id])?);
     let changes = diff::classify(&after, &before);
+    // links left behind, followed from outside (`cp` streams the folder as tar)
+    let escapes = {
+        let mut cp = e
+            .cmd()
+            .args(["cp", &format!("{}:/sandbox/out", container.id), "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdout = cp
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("no stdout"))?;
+        let found = links::escapes(&mut stdout);
+        // read to the end, so that cp is not stopped halfway by a closed pipe
+        let _ = io::copy(&mut stdout, &mut io::sink());
+        let _ = cp.wait();
+        found.unwrap_or_default()
+    };
     drop(container);
 
-    let findings = judge(
+    let mut findings = judge(
         &tool.name,
         &trace,
         &changes,
@@ -483,11 +570,27 @@ fn run_one(
         out_of_memory,
         opts,
     );
+    findings.extend(judge_links(&tool.name, &escapes, &trace));
+    if disk_limit {
+        findings.push(finding(
+            "FM-087",
+            "sandbox:disk-limit",
+            Severity::Medium,
+            &tool.name,
+            format!(
+                "{} was stopped after writing more than {} bytes",
+                tool.name,
+                opts.disk.unwrap_or(0)
+            ),
+            Vec::new(),
+        ));
+    }
     let run = Run {
         tool: tool.name.clone(),
         command,
         exit_code,
         timed_out,
+        disk_limit,
         out_of_memory,
         seconds,
         extracted: changes.extracted.len(),
@@ -601,45 +704,54 @@ pub fn judge(
                 .collect(),
         ));
     }
-    if !trace.links_out.is_empty() {
-        let l = &trace.links_out[0];
-        f.push(finding(
-            "FM-083",
-            "sandbox:link-out",
-            Severity::High,
-            tool,
-            format!(
-                "{tool} made {} link(s) pointing out of the target folder, e.g. {} → {}",
-                trace.links_out.len(),
-                l.path,
-                l.target
-            ),
-            trace
-                .links_out
-                .iter()
-                .map(|l| format!("{} {} → {} ({})", l.syscall, l.path, l.target, l.result))
-                .collect(),
-        ));
-    }
     if !trace.execs.is_empty() {
+        let mut paths: Vec<String> = Vec::new();
+        for x in &trace.execs {
+            let p = if x.result == "ok" {
+                x.path.clone()
+            } else {
+                format!("{} ({})", x.path, x.result)
+            };
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
         f.push(finding(
             "FM-084",
             "sandbox:exec",
             Severity::High,
             tool,
             format!(
-                "opening the file with {tool} started other programs: {}",
-                trace
-                    .execs
-                    .iter()
-                    .map(|x| x.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "opening the file with {tool} started or tried to start other programs: {}",
+                paths.join(", ")
             ),
             trace
                 .execs
                 .iter()
-                .map(|x| format!("{} {}", x.path, x.argv))
+                .map(|x| format!("{} {} → {}", x.path, x.argv, x.result))
+                .collect(),
+        ));
+    }
+    if !trace.odd.is_empty() {
+        let mut names: Vec<&str> = Vec::new();
+        for o in &trace.odd {
+            if !names.contains(&o.syscall.as_str()) {
+                names.push(&o.syscall);
+            }
+        }
+        f.push(finding(
+            "FM-090",
+            "sandbox:escape-call",
+            Severity::High,
+            tool,
+            format!(
+                "{tool} made system calls that only an escape attempt needs: {}",
+                names.join(", ")
+            ),
+            trace
+                .odd
+                .iter()
+                .map(|o| format!("{}({}) → {}", o.syscall, o.args, o.result))
                 .collect(),
         ));
     }
@@ -729,11 +841,20 @@ pub fn judge(
             Vec::new(),
         ));
     }
-    if trace.lines == 0 && !timed_out {
+    if let Some(code @ (126 | 127)) = exit_code {
+        f.push(finding(
+            "FM-088",
+            "sandbox:not-run",
+            Severity::Medium,
+            tool,
+            format!("{tool} could not be started in the sandbox (exit status {code}): the file was not checked with it"),
+            Vec::new(),
+        ));
+    } else if trace.lines == 0 && !timed_out {
         f.push(finding(
             "FM-088",
             "sandbox:no-trace",
-            Severity::Low,
+            Severity::Medium,
             tool,
             format!("no system-call log came back from the {tool} run: the monitor did not work, only the file changes were checked"),
             Vec::new(),
@@ -752,9 +873,9 @@ pub fn judge(
             changes.temp.iter().map(show).collect(),
         ));
     }
-    if let Some(code) =
-        exit_code.filter(|c| *c != 0 && !timed_out && !out_of_memory && main_signal.is_none())
-    {
+    if let Some(code) = exit_code.filter(|c| {
+        *c != 0 && *c != 126 && *c != 127 && !timed_out && !out_of_memory && main_signal.is_none()
+    }) {
         f.push(finding(
             "FM-089",
             "sandbox:tool-error",
@@ -765,6 +886,44 @@ pub fn judge(
         ));
     }
     f
+}
+
+/// Links that leave the extraction folder: as followed from outside after
+/// the run, plus those the trace saw being made that are no longer there.
+pub fn judge_links(
+    tool: &str,
+    escapes: &(Vec<links::Escape>, u64),
+    trace: &trace::Trace,
+) -> Vec<Finding> {
+    let (esc, more) = escapes;
+    let mut evidence: Vec<String> = esc
+        .iter()
+        .map(|x| match &x.ends {
+            Some(end) => format!("{} → {} (ends at {end})", x.link, x.target),
+            None => format!("{} → {} (a loop)", x.link, x.target),
+        })
+        .collect();
+    for l in &trace.links_out {
+        if !esc.iter().any(|x| x.link == l.path) {
+            evidence.push(format!(
+                "{} {} → {} ({})",
+                l.syscall, l.path, l.target, l.result
+            ));
+        }
+    }
+    if evidence.is_empty() {
+        return Vec::new();
+    }
+    let count = evidence.len() as u64 + more;
+    let first = evidence[0].clone();
+    vec![finding(
+        "FM-083",
+        "sandbox:link-out",
+        Severity::High,
+        tool,
+        format!("{tool} made {count} link(s) pointing out of the target folder, e.g. {first}"),
+        evidence,
+    )]
 }
 
 /// Writes a short human-readable report.
@@ -798,6 +957,8 @@ pub fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {
             r.syscalls,
             if r.timed_out {
                 ", stopped at the time limit"
+            } else if r.disk_limit {
+                ", stopped at the disk limit"
             } else {
                 ""
             }
@@ -807,6 +968,10 @@ pub fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {
         writeln!(
             out,
             "  nothing remarkable: no changes outside the target folder, no programs started, no network use"
+        )?;
+        writeln!(
+            out,
+            "  (no proof that the file is safe: an exploit for another program or version would not show here)"
         )?;
     }
     for f in &report.findings {

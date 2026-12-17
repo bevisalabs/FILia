@@ -30,6 +30,8 @@ enum SandboxCommand {
     /// Open files with the real programs in throw-away containers and report
     /// what they tried to change, start or connect to.
     Open(OpenArgs),
+    /// Remove containers left behind by an interrupted `open` (Ctrl-C).
+    Clean(EngineArgs),
 }
 
 #[derive(clap::Args)]
@@ -39,7 +41,9 @@ struct OpenArgs {
     files: Vec<PathBuf>,
     #[command(flatten)]
     engine: EngineArgs,
-    /// OCI runtime, e.g. runsc to run the programs on gVisor instead of the host kernel.
+    /// OCI runtime. Default: runsc (gVisor, a user-space kernel between the
+    /// programs and the host) when the engine has it, else the engine's
+    /// default; `--runtime runc` to choose that explicitly.
     #[arg(long, value_name = "NAME")]
     runtime: Option<String>,
     /// Program to open the files with (repeatable): unzip, 7z, bsdtar, unrar,
@@ -52,6 +56,10 @@ struct OpenArgs {
     /// Memory limit per run (e.g. 2g); "none" for the engine's default.
     #[arg(long, default_value = "2g")]
     memory: String,
+    /// Stop a run that writes more than this many GiB into its container
+    /// (checked from outside every 2 s; reported, never silent); 0 = no limit.
+    #[arg(long, value_name = "GIB", default_value_t = 20)]
+    disk: u64,
     /// Print the reports as JSON (one object per file and line).
     #[arg(long)]
     json: bool,
@@ -136,13 +144,38 @@ pub fn sandbox(args: SandboxArgs) -> Result<()> {
             Ok(())
         }
         SandboxCommand::Open(a) => open(a),
+        SandboxCommand::Clean(a) => {
+            let e = engine(&a)?;
+            let n = filia_sandbox::clean(&e).context("cannot list the sandbox containers")?;
+            eprintln!("Removed {n} sandbox container(s).");
+            Ok(())
+        }
     }
 }
 
 fn open(a: OpenArgs) -> Result<()> {
     let mut e = engine(&a.engine)?;
-    e.runtime = a.runtime.clone();
     let status = filia_sandbox::check(Some(&e));
+    e.runtime = match a.runtime.as_deref() {
+        Some("default") => None,
+        Some(r) => Some(r.to_string()),
+        None => status
+            .runtimes
+            .iter()
+            .any(|r| r == "runsc")
+            .then(|| "runsc".to_string()),
+    };
+    if status.rootless == Some(false) {
+        eprintln!(
+            "Warning: {} runs as root here: a program that escaped its container would be root on this machine. Prefer rootless podman or rootless Docker.",
+            e.program
+        );
+    }
+    if e.runtime.is_none() {
+        eprintln!(
+            "Note: running on the host kernel (no gVisor); a container is a weaker boundary than a VM."
+        );
+    }
     if let Some(p) = status.problem {
         bail!("the container engine does not work: {p}");
     }
@@ -155,6 +188,7 @@ fn open(a: OpenArgs) -> Result<()> {
     let mut opts = Options::new(e);
     opts.timeout = Duration::from_secs(a.timeout.max(1));
     opts.memory = (a.memory != "none").then(|| a.memory.clone());
+    opts.disk = (a.disk > 0).then_some(a.disk << 30);
     if !a.command.is_empty() {
         opts.tools.push(Tool::custom(&a.command));
     }

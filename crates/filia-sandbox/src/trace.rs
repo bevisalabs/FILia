@@ -39,7 +39,37 @@ pub struct Exec {
     pub pid: u32,
     pub path: String,
     pub argv: String,
+    /// `ok`, or the error (`ENOENT`: the program was not there).
+    pub result: String,
 }
+
+/// A system call an archive or media program never needs, but an exploit
+/// on its way out of the container does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Odd {
+    pub syscall: String,
+    pub args: String,
+    pub result: String,
+}
+
+/// Calls reported as [`Odd`].
+pub const ODD_CALLS: &[&str] = &[
+    "ptrace",
+    "unshare",
+    "setns",
+    "mount",
+    "umount2",
+    "pivot_root",
+    "bpf",
+    "memfd_create",
+    "io_uring_setup",
+    "init_module",
+    "finit_module",
+    "kexec_load",
+];
+
+/// Entries kept per list; the rest is only counted.
+pub const KEEP: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
@@ -85,12 +115,24 @@ pub struct Trace {
     pub net: Vec<Net>,
     /// Processes killed by a signal: (pid, signal).
     pub killed: Vec<(u32, String)>,
+    /// Calls that only an escape attempt needs.
+    pub odd: Vec<Odd>,
+    /// Entries not kept because a list was full ([`KEEP`]).
+    pub dropped: u64,
+}
+
+fn keep<T>(list: &mut Vec<T>, item: T, dropped: &mut u64) {
+    if list.len() < KEEP {
+        list.push(item);
+    } else {
+        *dropped += 1;
+    }
 }
 
 /// Places a program may write to without that being remarkable.
 fn harmless(path: &str) -> bool {
     under(path, OUT)
-        || ["/tmp", "/var/tmp", "/dev/shm", "/dev/pts", "/proc/self/fd"]
+        || ["/tmp", "/var/tmp", "/dev/shm", "/dev/pts"]
             .iter()
             .any(|p| under(path, p))
         || matches!(
@@ -360,12 +402,13 @@ impl Parser {
         if under(&path, OUT) {
             self.trace.writes_inside += 1;
         } else if !harmless(&path) {
-            self.trace.writes_outside.push(Access {
+            let a = Access {
                 pid: c.pid,
                 syscall: c.name.clone(),
                 path,
                 result: Self::result(c),
-            });
+            };
+            keep(&mut self.trace.writes_outside, a, &mut self.trace.dropped);
         }
     }
 
@@ -374,12 +417,13 @@ impl Parser {
             return;
         };
         if !under(&target, OUT) {
-            self.trace.links_out.push(Link {
+            let l = Link {
                 syscall: c.name.clone(),
                 target,
                 path,
                 result: Self::result(c),
-            });
+            };
+            keep(&mut self.trace.links_out, l, &mut self.trace.dropped);
         }
     }
 
@@ -396,10 +440,21 @@ impl Parser {
                 let Some(path) = p.and_then(|p| unquote(p)) else {
                     return;
                 };
+                let path = resolve(&self.cwd(pid), &path);
                 if !c.ok() {
+                    // before the program itself runs, failures are the PATH
+                    // search for it; after that, every attempt counts
+                    if self.program.is_some() {
+                        let x = Exec {
+                            pid,
+                            path,
+                            argv: argv.cloned().unwrap_or_default(),
+                            result: Self::result(c),
+                        };
+                        keep(&mut self.trace.execs, x, &mut self.trace.dropped);
+                    }
                     return;
                 }
-                let path = resolve(&self.cwd(pid), &path);
                 let expected = if !self.launched && path == LAUNCH {
                     self.launched = true;
                     true
@@ -410,11 +465,13 @@ impl Parser {
                     self.helpers.contains(&path)
                 };
                 if !expected {
-                    self.trace.execs.push(Exec {
+                    let x = Exec {
                         pid,
                         path,
                         argv: argv.cloned().unwrap_or_default(),
-                    });
+                        result: "ok".into(),
+                    };
+                    keep(&mut self.trace.execs, x, &mut self.trace.dropped);
                 }
             }
             "clone" | "clone3" | "fork" | "vfork" => {
@@ -437,9 +494,9 @@ impl Parser {
                     self.cwd.insert(pid, p.to_string());
                 }
             }
-            "openat" | "open" | "creat" => {
+            "openat" | "openat2" | "open" | "creat" => {
                 let (dirfd, path, flags) = match c.name.as_str() {
-                    "openat" => (a.first().map(String::as_str), a.get(1), a.get(2)),
+                    "openat" | "openat2" => (a.first().map(String::as_str), a.get(1), a.get(2)),
                     "open" => (None, a.first(), a.get(1)),
                     _ => (None, a.first(), None),
                 };
@@ -450,7 +507,14 @@ impl Parser {
                             .any(|w| f.contains(w))
                     });
                 if writes {
-                    let p = self.path(pid, dirfd, path);
+                    // the kernel's own answer (`= 3</real/path>`) follows
+                    // every link; fall back to the path as asked for
+                    let real = fd_path(&c.ret).filter(|p| p.starts_with('/'));
+                    let p = match real {
+                        Some(r) => Some(r.to_string()),
+                        None => self.path(pid, dirfd, path),
+                    };
+                    let p = p.filter(|p| !(under(p, "/proc/self/fd") && real.is_none() && c.ok()));
                     self.write(c, p);
                 }
             }
@@ -510,24 +574,38 @@ impl Parser {
                 self.write(c, path.clone());
                 self.link(c, target, path);
             }
+            "ftruncate" | "fchmod" | "fchown" | "fsetxattr" | "fremovexattr" => {
+                let p = a.first().and_then(|t| fd_path(t)).map(str::to_string);
+                self.write(c, p.filter(|p| p.starts_with('/')));
+            }
+            n if ODD_CALLS.contains(&n) => {
+                let o = Odd {
+                    syscall: c.name.clone(),
+                    args: a.join(", ").chars().take(200).collect(),
+                    result: Self::result(c),
+                };
+                keep(&mut self.trace.odd, o, &mut self.trace.dropped);
+            }
             "socket" | "socketpair" => {
                 let family = a.first().map(String::as_str).unwrap_or("");
                 if family != "AF_UNIX" && family != "AF_LOCAL" && family.starts_with("AF_") {
-                    self.trace.net.push(Net {
+                    let n = Net {
                         syscall: c.name.clone(),
                         detail: family.to_string(),
                         result: Self::result(c),
-                    });
+                    };
+                    keep(&mut self.trace.net, n, &mut self.trace.dropped);
                 }
             }
             "connect" | "sendto" | "sendmsg" | "bind" => {
                 let all = a.join(", ");
                 if let Some(addr) = inet_addr(&all) {
-                    self.trace.net.push(Net {
+                    let n = Net {
                         syscall: c.name.clone(),
                         detail: addr,
                         result: Self::result(c),
-                    });
+                    };
+                    keep(&mut self.trace.net, n, &mut self.trace.dropped);
                 }
             }
             _ => {}
@@ -654,6 +732,28 @@ mod tests {
             ]
         );
         assert_eq!(t.killed, [(10, "SIGSEGV".to_string())]);
+    }
+
+    #[test]
+    fn failed_starts_odd_calls_and_real_paths() {
+        let log = r#"9 15:00:00.000001 execve("/opt/filia/launch", [], 0x1 /* 1 var */) = 0
+9 15:00:00.000002 execve("/usr/local/bin/tool", [], 0x1 /* 1 var */) = -1 ENOENT (No such file or directory)
+9 15:00:00.000003 execve("/usr/bin/tool", [], 0x1 /* 1 var */) = 0
+9 15:00:00.000004 execve("/usr/bin/curl", ["curl"], 0x1 /* 1 var */) = -1 ENOENT (No such file or directory)
+9 15:00:00.000005 openat(AT_FDCWD</sandbox/out>, "d/s/x", O_WRONLY|O_CREAT, 0666) = 3</home/sandbox/.profile>
+9 15:00:00.000006 openat2(AT_FDCWD</sandbox/out>, "/etc/x", {flags=O_WRONLY|O_CREAT, mode=0644}, 24) = -1 EACCES (Permission denied)
+9 15:00:00.000007 memfd_create("x", MFD_CLOEXEC) = 4</memfd:x (deleted)>
+9 15:00:00.000008 ftruncate(5</home/sandbox/.bashrc>, 0) = 0"#;
+        let t = parse(log, &[]);
+        assert_eq!(t.execs.len(), 1, "{:?}", t.execs);
+        assert_eq!(t.execs[0].result, "ENOENT");
+        let w: Vec<&str> = t.writes_outside.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(
+            w,
+            ["/home/sandbox/.profile", "/etc/x", "/home/sandbox/.bashrc"]
+        );
+        assert_eq!(t.odd.len(), 1);
+        assert_eq!(t.odd[0].syscall, "memfd_create");
     }
 
     #[test]

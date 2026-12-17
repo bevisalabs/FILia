@@ -82,3 +82,25 @@ fn time_limit_stops_the_run() {
     assert!(r.runs[0].timed_out);
     assert!(signals(&r).contains(&"sandbox:timeout"), "{:?}", r.findings);
 }
+
+#[test]
+fn disk_limit_stops_the_run() {
+    let Some(mut opts) = ready() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.bin");
+    std::fs::write(&p, b"data").unwrap();
+    opts.disk = Some(20 << 20);
+    opts.tools = vec![Tool::custom(&[
+        "sh".into(),
+        "-c".into(),
+        "head -c 100000000 /dev/zero > big; sleep 30 # {in}".into(),
+    ])];
+    let r = filia_sandbox::open(&p, &opts).unwrap();
+    assert!(r.runs[0].disk_limit, "{:?}", r.runs[0]);
+    assert!(!r.runs[0].timed_out);
+    assert!(
+        signals(&r).contains(&"sandbox:disk-limit"),
+        "{:?}",
+        r.findings
+    );
+}

@@ -5,5 +5,6 @@
 cd /sandbox/out || exit 125
 exec 9>&2
 exec strace -f -q -y -tt -s 512 \
-  -e trace=%file,%process,%network,chdir,fchdir -e signal=none \
+  -e trace=%file,%process,%network,chdir,fchdir,openat2,ftruncate,fchmod,fchown,fsetxattr,fremovexattr,ptrace,unshare,setns,mount,umount2,pivot_root,bpf,memfd_create,io_uring_setup,init_module,finit_module,kexec_load \
+  -e signal=none \
   -o /proc/self/fd/9 -- /opt/filia/launch "$@" 2>&1
