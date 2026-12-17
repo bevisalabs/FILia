@@ -1535,3 +1535,95 @@ fn scan_serve_shows_the_scan_then_serves_the_result_until_interrupted() {
     assert!(status.success(), "{status}");
     assert!(lines.any(|l| l.is_ok_and(|l| l == "Stopped.")));
 }
+
+/// A tar archive (ustar) of `files`, for tests that open archives.
+fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in files {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn features_lines_sum_up_the_files_inside() {
+    let t = Tree::new();
+    let jpg: &[u8] = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0\xFF\xD9";
+    t.write("ok.jpg", jpg);
+    t.write(
+        "a.tar",
+        &tar_of(&[("p/ok.jpg", jpg), ("p/invoice.jpg", DJVU_JPG)]),
+    );
+    let o = filia()
+        .args([
+            "features",
+            "--no-config",
+            "--set",
+            "inspect.open_archives=true",
+        ])
+        .arg(t.path("ok.jpg"))
+        .arg(t.path("a.tar"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let lines: Vec<Value> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let top = |name: &str| {
+        lines
+            .iter()
+            .find(|l| {
+                l["path"].as_str().unwrap().ends_with(name)
+                    && l["inside"].as_array().unwrap().is_empty()
+            })
+            .unwrap()
+    };
+    let ok = top("ok.jpg");
+    assert_eq!(ok["schema"], 2);
+    assert_eq!(ok["severity"], Value::Null);
+    assert_eq!(ok["values"]["bytes.jpeg.soi"], 1.0);
+    assert_eq!(ok["values"]["bytes.jpeg.eoi.from_end"], 2.0);
+    let tar = top("a.tar");
+    assert_eq!(tar["values"]["inner.files"], 2.0);
+    assert_eq!(tar["values"]["inner.signal.disguised:djvu"], 1.0);
+    // the member's rule is on the member's line, with its severity
+    let bad = lines
+        .iter()
+        .find(|l| l["inside"].as_array().unwrap().len() == 1 && l["severity"] == "high")
+        .expect("the DjVu member fires a high rule");
+    assert!(
+        bad["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "FM-001"),
+        "{bad}"
+    );
+    // every line has the same columns
+    let cols = |l: &Value| {
+        l["values"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(lines.iter().all(|l| cols(l) == cols(ok)));
+}
