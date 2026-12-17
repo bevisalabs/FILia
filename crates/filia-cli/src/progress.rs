@@ -3,13 +3,13 @@
 //! overall progress. It is drawn on stderr, and only when stderr is a terminal.
 //!
 //! ```text
-//!  Scan · step 2 of 4 ▕█████████▏░░░░░░░░░░░░░░░░░░  35%            0:01:42
-//!  ✔ Listing files         184,302 files · 1.2 TiB                     0:12
-//!  ⠹ Hashing first bytes   ███████████▊░░░░░░░░░░░░░░░░░░   41%       1:30
-//!                          75,604 / 184,302 files · 2.1 / 5.0 GiB · 23.8 MiB/s · ETA 2:05
+//!  Scan · step 2 of 4 ███████████▍░░░░░░░░░░░░░░░░░░   38%               0:05
+//!  ✔ Listing files           85,692 files · 4.9 GiB                      0:00
+//!  ⠦ Hashing first bytes     ███████████████▋░░░░░░░░░░░░░░   52%        0:04
+//!                            56,290 / 85,184 files · ETA 0:05 · 362.4 / 697.6 MiB · 76.6 MiB/s
 //!  · Comparing candidates
 //!  · Analyzing folders
-//!    Found 184,302 files (1.2 TiB) · read 2.1 GiB
+//!    Found 85,692 files (4.9 GiB) · read 362.4 MiB
 //! ```
 
 use filia_core::{Event, Phase, Progress};
@@ -212,6 +212,15 @@ fn right_align(left: &str, right: &str, width: usize) -> String {
     format!("{left}{}{right}", " ".repeat(width - used))
 }
 
+/// "2.1 / 5.0 GiB", with the unit once when both use the same one.
+fn of(done: u64, total: u64) -> String {
+    let (a, b) = (crate::human(done), crate::human(total));
+    match (a.split_once(' '), b.split_once(' ')) {
+        (Some((n, u)), Some((_, v))) if u == v => format!("{n} / {b}"),
+        _ => format!("{a} / {b}"),
+    }
+}
+
 fn per_second(amount: u64, d: Duration) -> Option<f64> {
     let s = d.as_secs_f64();
     (s >= 0.5 && amount > 0).then(|| amount as f64 / s)
@@ -326,19 +335,18 @@ fn render(st: &State, now: Instant, width: usize, paint: Paint) -> Vec<String> {
                 } else {
                     format!("{} files", count(s.done))
                 }];
+                // the ETA right after the counts: on a narrow terminal the
+                // last parts are left out
+                let mut more = Vec::new();
                 let eta = if s.total_bytes > 0 {
-                    parts.push(format!(
-                        "{} / {}",
-                        crate::human(s.bytes),
-                        crate::human(s.total_bytes)
-                    ));
+                    more.push(of(s.bytes, s.total_bytes));
                     per_second(s.bytes, elapsed).map(|r| {
-                        parts.push(format!("{}/s", crate::human(r as u64)));
+                        more.push(format!("{}/s", crate::human(r as u64)));
                         s.total_bytes.saturating_sub(s.bytes) as f64 / r
                     })
                 } else {
                     per_second(s.done, elapsed).map(|r| {
-                        parts.push(format!("{} files/s", count(r as u64)));
+                        more.push(format!("{} files/s", count(r as u64)));
                         s.total.saturating_sub(s.done) as f64 / r
                     })
                 };
@@ -348,6 +356,7 @@ fn render(st: &State, now: Instant, width: usize, paint: Paint) -> Vec<String> {
                         clock(Duration::from_secs_f64(eta.ceil()))
                     ));
                 }
+                parts.extend(more);
                 lines.push(paint.dim(&fit(&pad, &parts, width)));
             }
         }
@@ -500,6 +509,8 @@ mod tests {
         assert_eq!(clock(Duration::from_secs(5)), "0:05");
         assert_eq!(clock(Duration::from_secs(102)), "1:42");
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
+        assert_eq!(of(3 << 29, 5 << 30), "1.5 / 5.0 GiB");
+        assert_eq!(of(1000, 4000), "1000 B / 3.9 KiB");
     }
 
     #[test]
@@ -542,7 +553,7 @@ mod tests {
         assert!(lines[2].contains("Hashing first bytes"), "{lines:#?}");
         assert!(lines[2].contains(" 25%"), "{lines:#?}");
         assert!(
-            lines[3].contains("1 / 4 files · 1000 B / 3.9 KiB · 500 B/s · ETA 0:06"),
+            lines[3].contains("1 / 4 files · ETA 0:06 · 1000 B / 3.9 KiB · 500 B/s"),
             "{lines:#?}"
         );
         for l in &lines {
