@@ -160,6 +160,7 @@ export interface Snapshot {
   groups: GroupDetail[];
   pairs: PairRow[];
   folder_files: Record<string, FileRow[]>;
+  folders: Record<string, FolderRef>;
   issues: Issues;
   changes: ChangeRow[];
 }
@@ -257,8 +258,14 @@ export interface SetFolder {
   pair_id: number | null;
   shared: number;
   partial: number;
+  /** Compared with the root. */
+  relation: "identical" | "root_contains" | "contains_root" | "overlap" | null;
+  keep_this: boolean | null;
+  reason: string | null;
   files: TileFile[];
 }
+
+export interface GroupSet { detail: GroupDetail; folders_total: number; offset: number; folders: SetFolder[] }
 
 export interface FolderSet { root: FolderRef; partners: number; offset: number; folders: SetFolder[] }
 export interface SetQuery { offset?: number; limit?: number; files?: number }

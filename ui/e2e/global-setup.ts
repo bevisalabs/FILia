@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { GROUP_QUERIES, PAIR_QUERIES, STATE_FILE, type State } from "./state";
+import { GROUP_QUERIES, STATE_FILE, type State } from "./state";
 
 const repo = resolve(import.meta.dirname, "..", "..");
 
@@ -55,11 +55,9 @@ export default async function setup() {
   };
   const groupLists: Record<string, string[]> = {};
   for (const q of GROUP_QUERIES) groupLists[q] = (await api(`groups?${q}&limit=20`)).items.map((g: { first_path: string }) => g.first_path);
-  const pairLists: Record<string, string[]> = {};
-  for (const q of PAIR_QUERIES) pairLists[q] = (await api(`pairs?${q}&limit=20`)).items.map((p: { a: { path: string }; b: { path: string } }) => `${p.a.path}|${p.b.path}`);
 
   const state: State = {
-    dir, root, loginUrl, origin, exportFile, pid: child.pid!, groupLists, pairLists,
+    dir, root, loginUrl, origin, exportFile, pid: child.pid!, groupLists,
     manager: { loginUrl: mgr.loginUrl, origin: new URL(mgr.loginUrl).origin, pid: mgr.child.pid! },
   };
   writeFileSync(STATE_FILE, JSON.stringify(state));

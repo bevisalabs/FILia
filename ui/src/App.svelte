@@ -17,7 +17,7 @@
   if (source.mode === "server") managerStatus().then((s) => (manager = s), (e) => (error = e));
 </script>
 
-<div class="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+<div class="neon-bg min-h-screen text-zinc-900 dark:text-zinc-100">
   {#if manager === undefined}
     <main class="mx-auto max-w-7xl px-4 py-6"><Loading {error} /></main>
   {:else if manager === null}

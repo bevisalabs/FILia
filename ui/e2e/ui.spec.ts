@@ -1,5 +1,5 @@
 import { expect, groupPaths, test } from "./fixtures";
-import { GROUP_QUERIES, PAIR_QUERIES } from "./state";
+import { GROUP_QUERIES } from "./state";
 
 test("overview shows the scan summary", async ({ page, open, mode, state }) => {
   await open("/");
@@ -18,18 +18,6 @@ for (const q of GROUP_QUERIES) {
     const want = state.groupLists[q]!;
     expect(want.length).toBeGreaterThan(0);
     await expect.poll(async () => (await groupPaths(page)).slice(0, want.length)).toEqual(want);
-  });
-}
-
-for (const q of PAIR_QUERIES) {
-  test(`folder pairs list matches the SQL result: ${q}`, async ({ page, open, state }) => {
-    await open(`/folders?${q}`);
-    const want = state.pairLists[q]!;
-    expect(want.length).toBeGreaterThan(0);
-    const got = async () =>
-      page.getByTestId("pair").evaluateAll((els) =>
-        els.map((e) => [...e.querySelectorAll("span[title]")].map((s) => s.getAttribute("title")).join("|")));
-    await expect.poll(async () => (await got()).slice(0, want.length)).toEqual(want);
   });
 }
 
@@ -55,38 +43,40 @@ test("partial match explains truncated and complete versions", async ({ page, op
   await expect(variants.nth(1)).toContainText("Complete version");
 });
 
-test("folder comparison suggests the complete folder", async ({ page, open, state }) => {
-  await open("/folders?q=Album (2)");
-  await page.getByTestId("pair").first().click();
-  const reason = page.getByTestId("reason");
+test("a folder set shows which folder to keep, and why", async ({ page, open, state }) => {
+  await open("/sets?q=Album (2)");
+  await page.getByTestId("set-root").first().click();
+  const partner = page.getByTestId("set-folder").nth(1);
+  await expect(partner).toContainText("Music/Artist/Album");
+  await expect(partner.getByTestId("keep")).toHaveText("KEEP THIS");
+  const reason = partner.getByTestId("reason");
   await expect(reason).toContainText("Keep Music/Artist/Album –");
   await expect(reason).toContainText("1 file in the other folder is an incomplete version");
   await expect(reason).not.toContainText(state.root);
-  const keep = page.getByTestId("keep-column");
-  await expect(keep).toContainText("SUGGESTED TO KEEP");
-  await expect(keep.locator("[data-status=complete]")).toHaveCount(1);
-  const other = page.getByTestId("other-column");
-  await expect(other.locator("[data-status=truncated]")).toContainText("beginning of 02 - Song.mp3");
-  await page.getByLabel("Hide files identical in both folders").check();
-  await expect(other.locator("[data-status=identical]")).toHaveCount(0);
+  // old links to the folders page land on the sets
+  await open("/folders");
+  await expect(page.getByRole("heading", { name: "Folder sets" })).toBeVisible();
 });
 
-test("dark mode toggle persists", async ({ page, open }) => {
+test("dark is the default, light can be chosen and is kept", async ({ page, open }) => {
   await open("/");
-  const before = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
+  const bg = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+  expect(await bg()).toBe("dark");
   await page.getByRole("button", { name: "Toggle dark mode" }).click();
-  const after = await page.evaluate(() => document.documentElement.dataset.theme);
-  expect(after).not.toBe(before);
+  await expect.poll(bg).toBe("light");
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe("light");
   await page.reload();
-  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(after);
+  await expect.poll(bg).toBe("light");
+  await page.getByRole("button", { name: "Toggle dark mode" }).click();
+  await expect.poll(bg).toBe("dark");
 });
 
 test("unknown ids show a not-found message", async ({ page, open, problems }) => {
   problems.allow(/status of 404/);
   await open("/groups/987654");
   await expect(page.getByText("Group not found.")).toBeVisible();
-  await open("/folders/987654");
-  await expect(page.getByText("Folder pair not found.")).toBeVisible();
+  await open("/sets/987654");
+  await expect(page.getByText("This folder shares no files with other folders.")).toBeVisible();
 });
 
 test("server: the API refuses requests without the session", async ({ page, state, mode }) => {

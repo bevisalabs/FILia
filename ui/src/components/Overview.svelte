@@ -54,7 +54,7 @@
     <StatTile label="Reclaimable" value={bytes(s.reclaimable_bytes)} hint="by removing identical copies" href={href("/groups", { kind: "full" })} />
     <StatTile label="Identical groups" value={num(s.full_groups)} href={href("/groups", { kind: "full" })} />
     <StatTile label="Partial groups" value={num(s.partial_groups)} hint="{num(s.truncated_files)} truncated copies" href={href("/groups", { kind: "partial" })} />
-    <StatTile label="Folder pairs" value={num(s.folder_pairs)} href={href("/folders")} />
+    <StatTile label="Folder pairs" value={num(s.folder_pairs)} hint="folders that share files" href={href("/sets")} />
     <StatTile label="Files" value={num(s.files)} hint="in {num(s.folders)} folders" />
     <StatTile label="Data" value={bytes(s.bytes_total)} hint="{bytes(s.bytes_hashed)} read ({Math.round(readShare * 100)} %)" />
     <StatTile label="Hardlinks" value={num(s.hardlink_groups)} hint="groups, stored once" href={href("/groups", { kind: "hardlink" })} />
@@ -84,12 +84,12 @@
     <div>
       <div class="mb-2 flex items-baseline justify-between">
         <h2 class="text-sm font-semibold uppercase tracking-wide text-zinc-500">Most overlapping folders</h2>
-        <a class="text-sm text-blue-700 hover:underline dark:text-blue-400" href={href("/folders")}>All →</a>
+        <a class="text-sm text-blue-700 hover:underline dark:text-blue-400" href={href("/sets")}>All →</a>
       </div>
       <ul class="divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
         {#each o.top_pairs as p (p.id)}
           <li>
-            <a class="block px-4 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/60" href={href(`/folders/${p.id}`)}>
+            <a class="block px-4 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/60" href={href(`/sets/${p.keep_folder}`)}>
               <div class="flex items-center justify-between gap-3">
                 <span class="min-w-0 truncate text-sm"><PathText path={p.a.path} /> ↔ <PathText path={p.b.path} /></span>
                 <Meter value={p.jaccard} />

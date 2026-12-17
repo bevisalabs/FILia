@@ -368,3 +368,97 @@ async fn named_reports_are_selected_with_w() {
 fn app_single(f: &Fixture) -> Router {
     app(f)
 }
+
+/// The byte comparison reads only files of the report; it finds where a
+/// truncated copy ends, and pages through the bytes.
+#[tokio::test]
+async fn hexdiff_compares_two_files_of_the_report() {
+    let f = fixture();
+    let store = Store::open(&f.path).unwrap();
+    let r = store.load_report().unwrap();
+    let id = |suffix: &str| {
+        r.files
+            .iter()
+            .find(|x| x.path.ends_with(suffix))
+            .unwrap()
+            .id
+    };
+    let (movie, part) = (
+        id("Downloads/holiday.mp4"),
+        id("Downloads/holiday.mp4.part"),
+    );
+    let part_size = r.files[part].size;
+    let group = r
+        .groups
+        .iter()
+        .find(|g| g.members.contains(&part) && g.kind == filia_core::MatchKind::Partial)
+        .unwrap()
+        .id;
+    let app = app(&f);
+    let c = session();
+    let get = |uri: String| {
+        let app = app.clone();
+        let c = c.clone();
+        async move { send(&app, "GET", &uri, Some(HOST), Some(&c)).await }
+    };
+
+    let (s, _, body) = get(format!("/api/hexdiff?a={movie}&b={part}")).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["diff"], part_size, "the copy ends there");
+    assert_eq!(v["at_end_of_shorter"], true);
+    assert_eq!(v["a"]["changed"], false);
+    let start = v["start"].as_u64().unwrap();
+    assert!(start <= part_size && part_size - start < 80 && start.is_multiple_of(16));
+    // B has fewer bytes in the window: it ends inside it
+    assert!(v["a_hex"].as_str().unwrap().len() > v["b_hex"].as_str().unwrap().len());
+
+    // a window anywhere, and no further difference after the end
+    let (_, _, body) = get(format!("/api/hexdiff?a={movie}&b={part}&at=0&len=32")).await;
+    let w: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(w["a_hex"], w["b_hex"]);
+    assert_eq!(w["a_hex"].as_str().unwrap().len(), 64);
+    let (_, _, body) = get(format!("/api/hexdiff?a={movie}&b={movie}")).await;
+    let same: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(same["identical_to_end"], true);
+
+    // only ids of the report; nothing else can be named
+    assert_eq!(
+        get(format!("/api/hexdiff?a={movie}&b=99999999")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get("/api/hexdiff?a=../../etc/passwd&b=1".into()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/hexdiff?a={movie}&b={part}"),
+            Some(HOST),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // the group as tile maps: its members are always among the tiles
+    let (s, _, body) = get(format!("/api/groups/{group}/set")).await;
+    assert_eq!(s, StatusCode::OK);
+    let gs: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let tiles: Vec<u64> = gs["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| {
+            f["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_u64().unwrap())
+        })
+        .collect();
+    assert!(tiles.contains(&(movie as u64)) && tiles.contains(&(part as u64)));
+}

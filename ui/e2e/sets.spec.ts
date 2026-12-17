@@ -45,10 +45,24 @@ test("truncated copies show how much of the file is there", async ({ page, open 
   await expect(page.getByTestId("set-folder").first()).toContainText("ROOT");
 });
 
-test("a folder pair links to the sets of both folders", async ({ page, open }) => {
-  await open("/folders?q=Album (2)");
-  await page.getByTestId("pair").first().click();
-  await page.getByTestId("set-a").click();
-  await expect(page).toHaveURL(/#\/sets\/\d+$/);
-  await expect(page.getByTestId("set-folder").first()).toBeVisible();
+test("a duplicate group opens as tile maps with all copies lit", async ({ page, open }) => {
+  await open("/groups?kind=full&sort=members");
+  const row = page.locator("tbody tr").first();
+  const copies = Number(await row.locator("td").nth(2).innerText());
+  await row.click();
+  await expect(page.getByRole("heading", { name: "Identical files" })).toBeVisible();
+  await expect(page.getByTestId("copy-count")).toHaveText(`×${copies}`);
+  await expect(page.getByTestId("location")).toHaveCount(copies);
+  await expect(page.locator("[data-testid=set-folder] button[aria-pressed=true]")).toHaveCount(copies);
+});
+
+test("a partial match shows its versions and lights up all of them", async ({ page, open }) => {
+  await open("/groups?q=holiday.mp4");
+  await page.locator("tbody tr").first().click();
+  await expect(page.getByRole("heading", { name: "Partial match" })).toBeVisible();
+  await expect(page.getByTestId("variant")).toHaveCount(2);
+  const lit = page.locator("[data-testid=set-folder] button[data-key^=p]");
+  expect(await lit.count()).toBeGreaterThanOrEqual(2);
+  await page.getByRole("button", { name: /holiday\.mp4\.part: .*truncated copy/ }).click();
+  await expect(page.locator("[data-testid=location][data-kind=complete]")).toHaveCount(1);
 });

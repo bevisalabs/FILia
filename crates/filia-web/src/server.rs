@@ -11,6 +11,7 @@
 //!   the manager's status is read-only too (watches are managed on the command line),
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
+use crate::hexdiff::{self, HexDiff, HexQuery, HexSide};
 use crate::page::{INDEX_HTML, server_csp};
 use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -203,6 +204,8 @@ pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>)
         .route("/sets", get(set_roots))
         .route("/sets/{id}", get(folder_set))
         .route("/files/{id}/copies", get(copies))
+        .route("/groups/{id}/set", get(group_set))
+        .route("/hexdiff", get(hexdiff))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -385,4 +388,92 @@ async fn folder_set(
 
 async fn copies(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
     query(st, w, move |s| s.copies(id)).await
+}
+
+async fn group_set(
+    State(st): St,
+    Query(w): W,
+    UrlPath(id): UrlPath<u64>,
+    Query(q): Query<SetQuery>,
+) -> Response {
+    query(st, w, move |s| s.group_set(id, &q)).await
+}
+
+/// Reads bytes of two files listed in the report (never any other path).
+async fn hexdiff(State(st): St, Query(w): W, Query(q): Query<HexQuery>) -> Response {
+    let Some(store) = st.reports.store(w.w.as_deref()) else {
+        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+    };
+    let res =
+        tokio::task::spawn_blocking(move || -> Result<Option<HexDiff>, (StatusCode, String)> {
+            let (la, lb) = {
+                let s = store.lock().unwrap_or_else(|p| p.into_inner());
+                let get = |id| {
+                    s.file_location(id)
+                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+                };
+                match (get(q.a)?, get(q.b)?) {
+                    (Some(a), Some(b)) => (a, b),
+                    _ => return Ok(None),
+                }
+            };
+            let gone = |e: std::io::Error, l: &filia_store::view::FileLocation| {
+                (
+                    StatusCode::CONFLICT,
+                    format!("cannot read {}: {e}", l.display),
+                )
+            };
+            let side =
+                |l: &filia_store::view::FileLocation| -> Result<HexSide, (StatusCode, String)> {
+                    let md = std::fs::metadata(&l.path).map_err(|e| gone(e, l))?;
+                    let mtime = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64);
+                    Ok(HexSide {
+                        id: l.id,
+                        path: l.display.clone(),
+                        size: md.len(),
+                        changed: md.len() != l.size || (l.mtime.is_some() && mtime != l.mtime),
+                    })
+                };
+            let (a, b) = (side(&la)?, side(&lb)?);
+            let len = q
+                .len
+                .unwrap_or(hexdiff::WINDOW)
+                .clamp(16, hexdiff::MAX_WINDOW);
+            let (diff, searched_to, start) = match q.at {
+                Some(at) => (None, at, at / 16 * 16),
+                None => {
+                    let from = q.from.unwrap_or(0);
+                    let (d, to) =
+                        hexdiff::first_difference(&la.path, &lb.path, from, hexdiff::SEARCH_CAP)
+                            .map_err(|e| gone(e, &la))?;
+                    (d, to, d.map_or(from / 16 * 16, hexdiff::window_start))
+                }
+            };
+            let common = a.size.min(b.size);
+            Ok(Some(HexDiff {
+                identical_to_end: q.at.is_none()
+                    && diff.is_none()
+                    && searched_to >= a.size.max(b.size),
+                at_end_of_shorter: diff == Some(common) && a.size != b.size,
+                diff,
+                searched_to,
+                start,
+                len,
+                a_hex: hexdiff::read_hex(&la.path, start, len).map_err(|e| gone(e, &la))?,
+                b_hex: hexdiff::read_hex(&lb.path, start, len).map_err(|e| gone(e, &lb))?,
+                a,
+                b,
+            }))
+        })
+        .await;
+    match res {
+        Ok(Ok(Some(v))) => Json(v).into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "file not in this report").into_response(),
+        Ok(Err((code, msg))) => (code, msg).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "comparison failed").into_response(),
+    }
 }

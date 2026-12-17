@@ -1,57 +1,73 @@
 @import "tailwindcss";
 
-/* manual theme toggle wins over the OS setting, both ways */
-@custom-variant dark {
-  &:where([data-theme="dark"], [data-theme="dark"] *) {
-    @slot;
-  }
-  @media (prefers-color-scheme: dark) {
-    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
-      @slot;
-    }
-  }
-}
+/* Dark is the default; the toggle stores "light" or "dark" (data-theme on <html>). */
+@custom-variant dark (&:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *));
 
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
-/* Categorical identity colors (reference palette slots 1-4, fixed order).
-   Used only for dots/marks; text always uses text colors. */
+/* "Neon" theme. The neutral scale (zinc) and the link color (blue) are remapped per
+   theme, so every component follows it; --n-* and --t-* are used by the tile maps,
+   --cat-* by the status dots. Light: icy white and navy. Dark (default): navy black,
+   glowing cyan. Text pairs are chosen for >= 4.5:1 in both. */
 :root {
   color-scheme: light;
-  --cat-1: #257de0; /* identical copy */
-  --cat-2: #f47230; /* truncated copy */
-  --cat-3: #00b894; /* complete version */
-  --cat-4: #f2a600; /* diverged version */
-  --critical: #dc3c3d;
-  --warning: #fbb315;
-  --meter-track: #e8e8e8;
+  --color-zinc-50: #f4f8fc; --color-zinc-100: #e7eff6; --color-zinc-200: #d3e2ee;
+  --color-zinc-300: #b9cddd; --color-zinc-400: #8ea3b8; --color-zinc-500: #5f7389;
+  --color-zinc-600: #4b6075; --color-zinc-700: #2d4157; --color-zinc-800: #1b2a3a;
+  --color-zinc-900: #0b1726; --color-zinc-950: #050b14;
+  --color-blue-700: #0a6f92; --color-blue-400: #5ee7ff;
+  --cat-1: #0a9cc4; --cat-2: #e0661f; --cat-3: #0a9a6a; --cat-4: #b58900;
+  --critical: #dc3c3d; --warning: #fbb315; --meter-track: #d3e2ee;
+  --glow: 0 0 0 1px rgba(10, 156, 196, 0.25), 0 6px 18px rgba(10, 126, 164, 0.10);
+  --n-bg: #ffffff; --n-panel: #f4f8fc; --n-panel2: #eaf3f9; --n-line: #d3e2ee; --n-line2: #a9c6db;
+  --n-text: #1b2a3a; --n-strong: #050b14; --n-muted: #4b6075; --n-dim: #5f7389; --n-accent: #0a6f92;
+  --n-accent-bg: #0a9cc4; --n-accent-ink: #ffffff; --n-hover: #e7f2f9; --n-track: #d3e2ee;
+  --t-2: #d7f4fb; --t-3: #93def0; --t-10: #0a8fb6; --t-line: #0a9cc4; --t-10-line: #05607d;
+  --t-ink: #0b1726; --t-10-ink: #ffffff; --t-on: #050b14; --t-glow: rgba(10, 156, 196, 0.55);
+  --t-trunc: #ff8a3d; --t-trunc-bg: #fff0e5; --t-trunc-line: #d0601a;
+  --t-full-bg: #d9f7ea; --t-full-line: #0a9a6a; --t-other-bg: #fbf1c7; --t-other-line: #b58900;
+  --t-only: #8ea3b8; --t-pill: #ffffff;
+  --k-identical: #0a6f92; --k-complete: #0a7a54; --k-truncated: #b3500f; --k-other: #8a6a00;
 }
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) {
-    color-scheme: dark;
-    --cat-1: #338ced;
-    --cat-2: #e76624;
-    --cat-3: #00a888;
-    --cat-4: #d28e05;
-    --meter-track: #383838;
-  }
-}
-:root[data-theme="dark"] {
+:root:not([data-theme="light"]) {
   color-scheme: dark;
-  --cat-1: #338ced;
-  --cat-2: #e76624;
-  --cat-3: #00a888;
-  --cat-4: #d28e05;
-  --meter-track: #383838;
+  --color-zinc-50: #f2f7ff; --color-zinc-100: #eef4fb; --color-zinc-200: #d6e2f0;
+  --color-zinc-300: #c3cfdd; --color-zinc-400: #9fb0c6; --color-zinc-500: #74889f;
+  --color-zinc-600: #4f6278; --color-zinc-700: #23405c; --color-zinc-800: #16263a;
+  --color-zinc-900: #08101c; --color-zinc-950: #05070c;
+  --cat-1: #5ee7ff; --cat-2: #ff8a3d; --cat-3: #3dffb5; --cat-4: #f2c200;
+  --meter-track: #16263a;
+  --glow: 0 0 0 1px rgba(94, 231, 255, 0.22), 0 0 22px rgba(94, 231, 255, 0.12);
+  --n-bg: #05070c; --n-panel: #08101c; --n-panel2: #091424; --n-line: #16263a; --n-line2: #23405c;
+  --n-text: #d6e2f0; --n-strong: #f2f7ff; --n-muted: #9fb0c6; --n-dim: #7d8ea6; --n-accent: #5ee7ff;
+  --n-accent-bg: #5ee7ff; --n-accent-ink: #05070c; --n-hover: #0f1a2b; --n-track: #132033;
+  --t-2: #0b3440; --t-3: #10607a; --t-10: #2bb8d8; --t-line: #5ee7ff; --t-10-line: #bdf6ff;
+  --t-ink: #e6eef8; --t-10-ink: #03141a; --t-on: #ffffff; --t-glow: rgba(94, 231, 255, 0.85);
+  --t-trunc: #ff8a3d; --t-trunc-bg: #1a0f06; --t-trunc-line: #ff8a3d;
+  --t-full-bg: #0a2a22; --t-full-line: #3dffb5; --t-other-bg: #221d05; --t-other-line: #f2c200;
+  --t-only: #8ea0b8; --t-pill: #05070c;
+  --k-identical: #7fe9ff; --k-complete: #3dffb5; --k-truncated: #ffb37f; --k-other: #f2c200;
+}
+
+/* a faint grid behind everything, as on the design canvas */
+.neon-bg {
+  background-color: var(--color-zinc-50);
+  background-image: linear-gradient(rgba(10, 126, 164, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(10, 126, 164, 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+:root:not([data-theme="light"]) .neon-bg {
+  background-color: var(--color-zinc-950);
+  background-image: linear-gradient(#0b1322 1px, transparent 1px), linear-gradient(90deg, #0b1322 1px, transparent 1px);
 }
 
 @media (forced-colors: active) {
   .dot { forced-color-adjust: none; border: 1px solid CanvasText; }
 }
 
-/* the "neon" surface of folder sets: dark in both themes */
-.neon :focus-visible { outline: 2px solid #5ee7ff; outline-offset: 2px; }
-.neon-scroll { scrollbar-color: #23405c #08101c; scrollbar-width: thin; }
+.neon :focus-visible, :focus-visible { outline: 2px solid var(--n-accent); outline-offset: 2px; }
+.neon-scroll { scrollbar-color: var(--n-line2) var(--n-panel); scrollbar-width: thin; }
+.glow { box-shadow: var(--glow); }

@@ -1,5 +1,5 @@
 import type {
-  ChangeQuery, ChangeRow, Copies, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, ManagerStatus,
+  ChangeQuery, ChangeRow, Copies, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
@@ -19,6 +19,7 @@ export interface DataSource {
   setRoots(q: SetRootQuery): Promise<Page<SetRoot>>;
   folderSet(root: number, q: SetQuery): Promise<FolderSet | null>;
   copies(file: number): Promise<Copies | null>;
+  groupSet(group: number, q: SetQuery): Promise<GroupSet | null>;
 }
 
 export class ApiError extends Error {
@@ -70,6 +71,7 @@ export class ApiSource implements DataSource {
   setRoots(q: SetRootQuery) { return this.get<Page<SetRoot>>("sets", { ...q }); }
   folderSet(root: number, q: SetQuery) { return this.orNull(this.get<FolderSet>(`sets/${root}`, { ...q })); }
   copies(file: number) { return this.orNull(this.get<Copies>(`files/${file}/copies`)); }
+  groupSet(group: number, q: SetQuery) { return this.orNull(this.get<GroupSet>(`groups/${group}/set`, { ...q })); }
 
   private async orNull<T>(p: Promise<T>): Promise<T | null> {
     try { return await p; }
@@ -189,7 +191,9 @@ export class LocalSource implements DataSource {
       .filter((p) => p.a.id === root || p.b.id === root)
       .map((p) => {
         const aSide = p.a.id === root;
-        return { pair: p, other: aSide ? p.b : p.a, rootRef: aSide ? p.a : p.b, partial: aSide ? p.partial_only_b : p.partial_only_a };
+        const rel = p.relation === "identical" || p.relation === "overlap" ? p.relation
+          : (p.relation === "a_contains_b") === aSide ? "root_contains" : "contains_root";
+        return { pair: p, other: aSide ? p.b : p.a, rootRef: aSide ? p.a : p.b, partial: aSide ? p.partial_only_b : p.partial_only_a, rel };
       })
       .sort((x, y) =>
         cmp(y.pair.common + y.pair.partial_only_a + y.pair.partial_only_b, x.pair.common + x.pair.partial_only_a + x.pair.partial_only_b)
@@ -223,14 +227,36 @@ export class LocalSource implements DataSource {
     const rootRef: FolderRef = all[0]!.rootRef;
     if (offset === 0) {
       const t = tiles(root);
-      folders.push({ folder: rootRef, pair_id: null, files: t,
+      folders.push({ folder: rootRef, pair_id: null, files: t, relation: null, keep_this: null, reason: null,
         shared: t.filter((x) => x.copies > 1).length,
         partial: t.filter((x) => x.trunc_pct !== null || x.complete || x.other_version).length });
     }
     for (const p of all.slice(offset, offset + limit)) {
-      folders.push({ folder: p.other, pair_id: p.pair.id, shared: p.pair.common, partial: p.partial, files: tiles(p.other.id) });
+      folders.push({ folder: p.other, pair_id: p.pair.id, shared: p.pair.common, partial: p.partial, files: tiles(p.other.id),
+        relation: p.rel as SetFolder["relation"], keep_this: p.pair.keep_folder === p.other.id, reason: p.pair.reason });
     }
     return { root: rootRef, partners: all.length, offset, folders };
+  }
+
+  async groupSet(group: number, q: SetQuery) {
+    const detail = this.groupById.get(group);
+    if (!detail) return null;
+    const files = Math.min(Math.max(q.files ?? 600, 1), 5000);
+    const byFolder = new Map<number, number[]>();
+    for (const m of detail.members) byFolder.set(m.folder_id, [...(byFolder.get(m.folder_id) ?? []), m.id]);
+    const refs = [...byFolder.keys()].map((id) => this.snap.folders[id]).filter((r): r is FolderRef => !!r)
+      .sort((a, b) => cmp(a.path, b.path));
+    const offset = q.offset ?? 0;
+    const limit = Math.min(Math.max(q.limit ?? 20, 1), 100);
+    const folders: SetFolder[] = refs.slice(offset, offset + limit).map((r) => {
+      const all = this.snap.folder_files[r.id] ?? [];
+      const members = new Set(byFolder.get(r.id));
+      // the first `files` files, plus every member wherever it is (name order)
+      const shown = all.filter((f, i) => i < files || members.has(f.id));
+      return { folder: r, pair_id: null, shared: members.size, partial: 0, relation: null, keep_this: null, reason: null,
+        files: shown.map((f) => this.tile(f)) };
+    });
+    return { detail, folders_total: refs.length, offset, folders };
   }
 
   async copies(file: number) {

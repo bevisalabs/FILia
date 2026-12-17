@@ -13,8 +13,6 @@
   import Issues from "./Issues.svelte";
   import Loading from "./Loading.svelte";
   import Overview from "./Overview.svelte";
-  import PairDetail from "./PairDetail.svelte";
-  import Pairs from "./Pairs.svelte";
 
   /** One result: of `filia serve`, of an export, or of a watch of the manager. */
   let props: { source: DataSource; watch?: string | null } = $props();
@@ -36,13 +34,13 @@
     ...(watch ? [{ key: "/watches", label: "Watches", href: href("/", {}, null) }] : []),
     { key: "/", label: "Overview", href: href("/") },
     { key: "/groups", label: "Duplicates", href: href("/groups") },
-    { key: "/folders", label: "Folders", href: href("/folders") },
     { key: "/sets", label: "Sets", href: href("/sets") },
     // only for a rescan (scan --update)
     ...(overview?.changes ? [{ key: "/changes", label: "Changes", href: href("/changes") }] : []),
     { key: "/issues", label: "Issues", href: href("/issues") },
   ]);
-  const section = $derived("/" + (route.path.split("/")[1] ?? ""));
+  // the former "Folders" pages live on in the sets
+  const section = $derived(((s) => (s === "/folders" ? "/sets" : s))("/" + (route.path.split("/")[1] ?? "")));
   const detailId = $derived(Number(route.path.split("/")[2]));
   const mode = source.mode === "export" ? "Offline export · read-only" : watch ? "Manager · read-only" : "Local server · read-only";
 </script>
@@ -61,10 +59,6 @@
     <GroupDetail id={detailId} />
   {:else if section === "/groups"}
     <Groups />
-  {:else if section === "/folders" && detailId >= 0}
-    <PairDetail id={detailId} />
-  {:else if section === "/folders"}
-    <Pairs />
   {:else if section === "/sets" && detailId >= 0}
     <FolderSet id={detailId} />
   {:else if section === "/sets"}

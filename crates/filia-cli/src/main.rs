@@ -415,6 +415,45 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
             eprintln!("Browse it with: filia serve {}", o.display());
         }
     }
+    print_issues(r, out);
+}
+
+/// Read problems, last and highlighted, so they are not missed: those files
+/// and folders are not part of the result.
+pub(crate) fn print_issues(r: &ScanReport, out: Option<&PathBuf>) {
+    use std::io::IsTerminal;
+    if r.errors.is_empty() {
+        return;
+    }
+    let (on, off) = if std::io::stderr().is_terminal() {
+        ("\x1b[1;33m", "\x1b[0m")
+    } else {
+        ("", "")
+    };
+    let n = r.errors.len();
+    eprintln!();
+    eprintln!(
+        "{on}!! {n} {} could not be read; {} NOT in the result:{off}",
+        if n == 1 {
+            "file or folder"
+        } else {
+            "files or folders"
+        },
+        if n == 1 { "it is" } else { "they are" }
+    );
+    for e in r.errors.iter().take(5) {
+        eprintln!("   {}: {}", e.path.display(), e.message);
+    }
+    if n > 5 {
+        eprintln!("   … and {} more", n - 5);
+    }
+    match out.filter(|o| !is_json(o)) {
+        Some(o) => eprintln!(
+            "   All of them: the Issues page of `filia serve {}`",
+            o.display()
+        ),
+        None => eprintln!("   All of them: \"errors\" in the report"),
+    }
 }
 
 #[cfg(test)]

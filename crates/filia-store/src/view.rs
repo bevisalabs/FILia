@@ -194,7 +194,10 @@ pub struct Snapshot {
     pub overview: Overview,
     pub groups: Vec<GroupDetail>,
     pub pairs: Vec<PairRow>,
+    /// Files of every folder that is part of a pair or holds a group member.
     pub folder_files: BTreeMap<u64, Vec<FileRow>>,
+    /// Those folders.
+    pub folders: BTreeMap<u64, FolderRef>,
     pub issues: Issues,
     /// All changes of a rescan, sorted by path (empty otherwise).
     pub changes: Vec<ChangeRow>,
@@ -282,6 +285,12 @@ pub struct SetFolder {
     pub shared: u64,
     /// Files in different versions, compared with the root.
     pub partial: u64,
+    /// Compared with the root: `identical`, `root_contains`, `contains_root`, `overlap`.
+    pub relation: Option<String>,
+    /// The suggestion of the pair with the root: keep this folder (`true`) or the root.
+    pub keep_this: Option<bool>,
+    /// Why, in words.
+    pub reason: Option<String>,
     /// Tiles listed; at most the query's `files`.
     pub files: Vec<TileFile>,
 }
@@ -325,6 +334,27 @@ impl Default for SetQuery {
             files: default_set_files(),
         }
     }
+}
+
+/// A duplicate group with the folders that hold its files, as tile maps.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupSet {
+    pub detail: GroupDetail,
+    /// Folders holding at least one member.
+    pub folders_total: u64,
+    pub offset: u64,
+    /// Sorted by path; `shared` = members in that folder.
+    pub folders: Vec<SetFolder>,
+}
+
+/// A file of the report on disk (for reading its bytes, e.g. a hex diff).
+#[derive(Debug, Clone)]
+pub struct FileLocation {
+    pub id: u64,
+    pub path: std::path::PathBuf,
+    pub display: String,
+    pub size: u64,
+    pub mtime: Option<i64>,
 }
 
 /// Where a file's content occurs.

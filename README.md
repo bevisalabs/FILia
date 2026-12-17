@@ -98,9 +98,10 @@ the scan root (`**` spans folders). Excluded folders are not entered. A `.filiai
 at the top of a scan root is applied automatically (`--no-ignore-file` to skip it).
 Details: [section 6.2](docs/ARCHITECTURE.md#62-excluding-files-and-folders--m4).
 
-The web page shows duplicate groups, folder pairs side by side, and **Sets**: a
-folder and every folder that shares files with it as scrollable tile maps, where
-selecting a file lights up all of its copies (also when a file exists 50 times).
+The web page (dark or light, "neon" look) shows the overview, the duplicate groups and
+**Sets**: a folder and every folder that shares files with it as scrollable tile maps,
+with the suggestion which folder to keep. Selecting a file lights up all of its copies
+(also when a file exists 50 times); a duplicate group opens in the same tile view.
 
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.

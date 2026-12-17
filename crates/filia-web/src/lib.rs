@@ -9,6 +9,7 @@
 //! and embedded into the binary, so nothing is loaded from the network.
 
 pub mod export;
+pub mod hexdiff;
 mod page;
 pub mod server;
 

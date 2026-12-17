@@ -412,28 +412,36 @@ Views (all state is in the URL hash, so every view can be bookmarked):
 1. **Overview:** roots, files scanned, reclaimable space, identical / partial groups,
    truncated copies, folder pairs, the largest groups and the most similar folders.
 2. **Duplicates:** paged table, filter (All / Identical / Partial / Truncated / Hardlinks),
-   search and sort. A group shows its files; a partial group shows its **variants**
-   (truncated copy of version N / complete version / diverged).
-3. **Folders:** folder pairs with relation, similarity and the keep suggestion with its
-   reason. A pair opens a side-by-side comparison; each file is marked identical,
-   truncated, complete, diverged or only-here. Option: hide identical files.
-4. **Sets:** tile maps of a folder and **every** folder that shares files with it (any
+   search and sort. A group opens in the **tile view** (below) of the folders that hold
+   its files: identical files are selected, so every copy lights up and all locations are
+   listed; a partial group lists its **versions** (truncated copy of version N / complete
+   version / diverged) and lights up all of them. API: `/api/groups/<id>/set`.
+3. **Sets:** tile maps of a folder and **every** folder that shares files with it (any
    number of folders, in a scrollable stack, most shared first, loaded 20 at a time).
    Each file is a tile: its shade says in how many places the content exists (2, 3–9,
    10+, with the number), truncated copies are filled to the part that is present,
    complete and different versions and only copies have their own marks. Selecting a tile
    lights up every copy in all folders and lists all locations (including those outside
-   the set) with identical / truncated / complete / other version. A folder can be made
-   the new root, or compared with the root as a pair. Drawn on a dark "neon" surface in
-   both themes. API: `/api/sets`, `/api/sets/<folder>?offset&limit&files`,
-   `/api/files/<id>/copies`; the export answers the same from its embedded data.
-   (Design: four concepts were drawn on a Claude design canvas; the tile maps were chosen.)
+   the set) with identical / truncated / complete / other version. Each folder shows the
+   **suggestion which of it and the root to keep, with the reason** (what the former
+   Folders page showed), and can be made the new root. API: `/api/sets`,
+   `/api/sets/<folder>?offset&limit&files`, `/api/files/<id>/copies`; the export answers
+   the same from its embedded data. (Design: concepts on a Claude design canvas; the tile
+   maps were chosen.) The former **Folders** page (pairs side by side) was removed in 0.1.1:
+   the sets show the same information; old `#/folders` links open the sets.
+4. **Byte comparison** of two versions of a partial match (planned UI, design chosen from
+   concepts on the canvas): `/api/hexdiff?a=<file>&b=<file>[&from=|&at=][&len=]` finds the
+   next differing byte (or where the shorter file ends) and returns a window of both files'
+   bytes. Server only: the export holds no file contents.
 5. **Changes** (rescans only): new, modified, moved (with the old path) and removed files,
    filter and search; the overview shows the counts and the excluded patterns.
 6. **Issues:** unreadable files and files that changed during the scan.
 
-Light and dark themes (follows the OS, with a toggle), keyboard-accessible controls,
-forced-colors support. Status colors are always paired with a text label.
+One "neon" look in two variants: dark (default) and light, switched in the header and
+remembered. Both come from one set of CSS variables (`app.css`: the neutral scale and link
+color are remapped per theme, plus `--n-*`/`--t-*` for the tile maps), with text contrast
+checked for >= 4.5:1 in both. Keyboard-accessible controls, forced-colors support. Status
+colors are always paired with a text label.
 
 ---
 
@@ -460,7 +468,11 @@ forced-colors support. Status colors are always paired with a text label.
   page's own inline scripts (computed at startup), `connect-src 'self'`, `form-action 'none'`,
   `frame-ancestors 'none'`. Plus `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
   `Cache-Control: no-store` and COOP/CORP `same-origin`.
-* **Read-only API:** GET only. It opens the report read-only and never touches the scanned files.
+* **Read-only API:** GET only. It opens the report read-only and never writes to the scanned files.
+* **File contents** are read only by the byte comparison (`/api/hexdiff`): files are named by
+  their id in the report (no paths from the request), opened read-only, at most 4 KiB are
+  returned per request, and finding the next difference reads at most 1 GiB. Like the rest
+  of the API it needs the session cookie.
 * The **HTML export** carries its own `<meta>` CSP with `connect-src 'none'`: the page can't
   send data anywhere. The embedded JSON escapes `<`, so file names can't close the script tag.
 * Svelte escapes all output; the UI uses no `{@html}`, so file names can't inject markup.

@@ -51,9 +51,9 @@ test("a watch's result is browsed like a report", async ({ page }) => {
 
 test("deep links select the watch", async ({ page }) => {
   const { origin } = loadState().manager;
-  await page.goto(`${origin}/#/w/docs/folders`);
+  await page.goto(`${origin}/#/w/docs/sets`);
   await expect(page.getByTestId("crumb")).toHaveText("docs");
-  await expect(page.getByRole("heading", { name: "Folders with shared files" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Folder sets" })).toBeVisible();
   // the docs watch only covers Documents: no music in its duplicates
   await page.goto(`${origin}/#/w/docs/groups?q=Song`);
   await expect(page.getByTestId("group-total")).toHaveText("0 groups");

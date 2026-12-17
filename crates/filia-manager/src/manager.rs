@@ -234,11 +234,16 @@ impl Manager {
         let res = run_watch(&self.home, &watch, &RunProgress(info));
         self.log(match &res {
             Ok(r) if r.ok => format!(
-                "{name}: scan finished in {}s: {} files, {} read, {} reused{}",
+                "{name}: scan finished in {}s: {} files, {} read, {} reused{}{}",
                 r.finished_unix - r.started_unix,
                 r.files,
                 human(r.bytes_read),
                 r.reused_files,
+                if r.errors > 0 {
+                    format!("; !! {} could not be read", r.errors)
+                } else {
+                    String::new()
+                },
                 r.changes
                     .as_ref()
                     .map(|c| format!(

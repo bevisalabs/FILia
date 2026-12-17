@@ -268,6 +268,12 @@ fn run(home: &Home, names: Vec<String>, all: bool, quiet: bool) -> Result<()> {
         let r = filia_manager::run_watch(home, &w, &bars)?;
         bars.finish();
         if r.ok {
+            if r.errors > 0 {
+                eprintln!(
+                    "{name}: !! {} files or folders could not be read and are not in the result (see the Issues page)",
+                    r.errors
+                );
+            }
             eprintln!(
                 "{name}: {} files, read {}, {} reused, {} identical groups, {} reclaimable{}",
                 r.files,

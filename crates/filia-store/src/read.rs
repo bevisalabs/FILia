@@ -28,6 +28,45 @@ const GROUP_COLS: &str = "g.id, g.kind,
     COALESCE(g.size, (SELECT MAX(v.size) FROM variants v WHERE v.group_id = g.id), 0),
     g.member_count, g.reclaimable_bytes, g.truncated_count, g.first_path";
 
+const TILE_SELECT: &str = "SELECT f.id, f.display, f.size, f.full_group, f.partial_group, f.variant,
+        f.truncated_of, t.size, g.member_count,
+        CASE WHEN f.partial_group IS NULL THEN NULL ELSE
+          (SELECT COUNT(*) FROM files x WHERE x.partial_group = f.partial_group AND x.variant = f.variant) END,
+        CASE WHEN f.partial_group IS NULL THEN 0 ELSE
+          EXISTS(SELECT 1 FROM variant_prefix_of p WHERE p.group_id = f.partial_group AND p.longer = f.variant) END
+     FROM files f LEFT JOIN files t ON t.id = f.truncated_of LEFT JOIN groups g ON g.id = f.full_group";
+
+/// A tile and its display path (for sorting).
+fn tile_row(r: &Row<'_>) -> rusqlite::Result<(String, TileFile)> {
+    let (id, display, size) = (u(r, 0)?, r.get::<_, String>(1)?, u(r, 2)?);
+    let (full, partial, variant) = (ou(r, 3)?, ou(r, 4)?, ou(r, 5)?);
+    let (trunc_of, longest) = (ou(r, 6)?, ou(r, 7)?);
+    let members = ou(r, 8)?;
+    let in_variant = ou(r, 9)?;
+    let is_longer: bool = r.get(10)?;
+    let key = match (partial, variant, full) {
+        (Some(p), Some(v), _) => format!("p{p}.{v}"),
+        (_, _, Some(g)) => format!("g{g}"),
+        _ => format!("u{id}"),
+    };
+    let trunc_pct = trunc_of
+        .and(longest)
+        .filter(|&l| l > 0)
+        .map(|l| (size * 100 / l).max(1));
+    let complete = is_longer && trunc_pct.is_none();
+    let tile = TileFile {
+        id,
+        name: file_name(&display).to_string(),
+        size,
+        key,
+        copies: in_variant.or(members).unwrap_or(1).max(1),
+        trunc_pct,
+        complete,
+        other_version: partial.is_some() && trunc_pct.is_none() && !complete,
+    };
+    Ok((display, tile))
+}
+
 const PAIR_COLS: &str = "p.id,
     fa.id, fa.display, fa.file_count, fa.total_bytes, fa.newest_mtime,
     fb.id, fb.display, fb.file_count, fb.total_bytes, fb.newest_mtime,
@@ -588,49 +627,36 @@ impl Store {
         })
     }
 
-    /// The tiles of one folder, in name order.
-    fn tiles(&self, folder: u64, limit: u64) -> Result<Vec<TileFile>> {
-        let mut st = self.conn.prepare(
-            "SELECT f.id, f.display, f.size, f.full_group, f.partial_group, f.variant, f.truncated_of, t.size,
-                    g.member_count,
-                    CASE WHEN f.partial_group IS NULL THEN NULL ELSE
-                      (SELECT COUNT(*) FROM files x WHERE x.partial_group = f.partial_group AND x.variant = f.variant) END,
-                    CASE WHEN f.partial_group IS NULL THEN 0 ELSE
-                      EXISTS(SELECT 1 FROM variant_prefix_of p WHERE p.group_id = f.partial_group AND p.longer = f.variant) END
-             FROM files f LEFT JOIN files t ON t.id = f.truncated_of LEFT JOIN groups g ON g.id = f.full_group
-             WHERE f.folder_id = ?1 ORDER BY f.display LIMIT ?2",
-        )?;
-        let v = st
-            .query_map(params![folder as i64, limit as i64], |r| {
-                let (id, display, size) = (u(r, 0)?, r.get::<_, String>(1)?, u(r, 2)?);
-                let (full, partial, variant) = (ou(r, 3)?, ou(r, 4)?, ou(r, 5)?);
-                let (trunc_of, longest) = (ou(r, 6)?, ou(r, 7)?);
-                let members = ou(r, 8)?;
-                let in_variant = ou(r, 9)?;
-                let is_longer: bool = r.get(10)?;
-                let key = match (partial, variant, full) {
-                    (Some(p), Some(v), _) => format!("p{p}.{v}"),
-                    (_, _, Some(g)) => format!("g{g}"),
-                    _ => format!("u{id}"),
-                };
-                let trunc_pct = trunc_of
-                    .and(longest)
-                    .filter(|&l| l > 0)
-                    .map(|l| (size * 100 / l).max(1));
-                let complete = is_longer && trunc_pct.is_none();
-                Ok(TileFile {
-                    id,
-                    name: file_name(&display).to_string(),
-                    size,
-                    key,
-                    copies: in_variant.or(members).unwrap_or(1).max(1),
-                    trunc_pct,
-                    complete,
-                    other_version: partial.is_some() && trunc_pct.is_none() && !complete,
-                })
-            })?
+    /// The tiles of one folder, in name order: the first `limit` files, plus
+    /// the files in `must` (e.g. a group's members) wherever they are.
+    fn tiles(&self, folder: u64, limit: u64, must: &[u64]) -> Result<Vec<TileFile>> {
+        let mut st = self.conn.prepare(&format!(
+            "{TILE_SELECT} WHERE f.folder_id = ?1 ORDER BY f.display LIMIT ?2"
+        ))?;
+        let mut v: Vec<(String, TileFile)> = st
+            .query_map(params![folder as i64, limit as i64], tile_row)?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(v)
+        let have: BTreeSet<u64> = v.iter().map(|(_, t)| t.id).collect();
+        let missing: Vec<u64> = must
+            .iter()
+            .copied()
+            .filter(|id| !have.contains(id))
+            .collect();
+        if !missing.is_empty() {
+            let mut st = self.conn.prepare(&format!(
+                "{TILE_SELECT} WHERE f.id = ?1 AND f.folder_id = ?2"
+            ))?;
+            for id in missing {
+                if let Some(t) = st
+                    .query_row(params![id as i64, folder as i64], tile_row)
+                    .optional()?
+                {
+                    v.push(t);
+                }
+            }
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        Ok(v.into_iter().map(|(_, t)| t).collect())
     }
 
     /// A folder and the folders that share files with it, each with its tiles.
@@ -646,7 +672,7 @@ impl Store {
         )?;
         let mut folders = Vec::new();
         if q.offset == 0 {
-            let tiles = self.tiles(root, files)?;
+            let tiles = self.tiles(root, files, &[])?;
             folders.push(SetFolder {
                 shared: tiles.iter().filter(|t| t.copies > 1).count() as u64,
                 partial: tiles
@@ -655,24 +681,42 @@ impl Store {
                     .count() as u64,
                 folder: root_ref.clone(),
                 pair_id: None,
+                relation: None,
+                keep_this: None,
+                reason: None,
                 files: tiles,
             });
         }
         let mut st = self.conn.prepare(
             "SELECT p.id, CASE WHEN p.a = ?1 THEN p.b ELSE p.a END AS other, p.common,
-                    CASE WHEN p.a = ?1 THEN p.partial_only_b ELSE p.partial_only_a END
+                    CASE WHEN p.a = ?1 THEN p.partial_only_b ELSE p.partial_only_a END,
+                    CASE WHEN p.relation IN ('identical', 'overlap') THEN p.relation
+                         WHEN (p.relation = 'a_contains_b') = (p.a = ?1) THEN 'root_contains'
+                         ELSE 'contains_root' END,
+                    p.keep_folder, p.reason
              FROM folder_pairs p JOIN folders fo ON fo.id = (CASE WHEN p.a = ?1 THEN p.b ELSE p.a END)
              WHERE p.a = ?1 OR p.b = ?1
              ORDER BY p.common + p.partial_only_a + p.partial_only_b DESC, p.jaccard DESC, fo.display
              LIMIT ?2 OFFSET ?3",
         )?;
-        let rows: Vec<(u64, u64, u64, u64)> = st
+        type Row6 = (u64, u64, u64, u64, String, u64, String);
+        let rows: Vec<Row6> = st
             .query_map(
                 params![root as i64, q.limit.clamp(1, 100) as i64, q.offset as i64],
-                |r| Ok((u(r, 0)?, u(r, 1)?, u(r, 2)?, u(r, 3)?)),
+                |r| {
+                    Ok((
+                        u(r, 0)?,
+                        u(r, 1)?,
+                        u(r, 2)?,
+                        u(r, 3)?,
+                        r.get(4)?,
+                        u(r, 5)?,
+                        r.get(6)?,
+                    ))
+                },
             )?
             .collect::<rusqlite::Result<_>>()?;
-        for (pair, other, common, partial) in rows {
+        for (pair, other, common, partial, relation, keep, reason) in rows {
             let Some(folder) = self.folder_ref(other)? else {
                 continue;
             };
@@ -681,7 +725,10 @@ impl Store {
                 pair_id: Some(pair),
                 shared: common,
                 partial,
-                files: self.tiles(other, files)?,
+                relation: Some(relation),
+                keep_this: Some(keep == other),
+                reason: Some(reason),
+                files: self.tiles(other, files, &[])?,
             });
         }
         Ok(Some(FolderSet {
@@ -690,6 +737,71 @@ impl Store {
             offset: q.offset,
             folders,
         }))
+    }
+
+    /// The folders holding a group's files, each with its tiles (the members
+    /// always included), sorted by path.
+    pub fn group_set(&self, id: u64, q: &SetQuery) -> Result<Option<GroupSet>> {
+        let Some(detail) = self.group(id)? else {
+            return Ok(None);
+        };
+        let files = q.files.clamp(1, 5000);
+        let mut by_folder: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for m in &detail.members {
+            by_folder.entry(m.folder_id).or_default().push(m.id);
+        }
+        let mut refs: Vec<FolderRef> = Vec::with_capacity(by_folder.len());
+        for &f in by_folder.keys() {
+            if let Some(r) = self.folder_ref(f)? {
+                refs.push(r);
+            }
+        }
+        refs.sort_by(|a, b| a.path.cmp(&b.path));
+        let total = refs.len() as u64;
+        let mut folders = Vec::new();
+        for r in refs
+            .into_iter()
+            .skip(q.offset as usize)
+            .take(q.limit.clamp(1, 100) as usize)
+        {
+            let members = &by_folder[&r.id];
+            folders.push(SetFolder {
+                shared: members.len() as u64,
+                partial: 0,
+                pair_id: None,
+                relation: None,
+                keep_this: None,
+                reason: None,
+                files: self.tiles(r.id, files, members)?,
+                folder: r,
+            });
+        }
+        Ok(Some(GroupSet {
+            detail,
+            folders_total: total,
+            offset: q.offset,
+            folders,
+        }))
+    }
+
+    /// Where a file of the report is on disk, with its size and mtime at scan time.
+    pub fn file_location(&self, id: u64) -> Result<Option<FileLocation>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path, display, size, mtime FROM files WHERE id = ?1",
+                [id as i64],
+                |r| {
+                    Ok(FileLocation {
+                        id,
+                        path: from_bytes(&r.get::<_, Vec<u8>>(0)?),
+                        display: r.get(1)?,
+                        size: u(r, 2)?,
+                        mtime: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Every place where the content of `file` occurs, and its other versions.
@@ -842,12 +954,24 @@ impl Store {
         let pairs: Vec<PairRow> = st
             .query_map([], pair_row)?
             .collect::<rusqlite::Result<_>>()?;
-        let folders: BTreeSet<u64> = pairs.iter().flat_map(|p| [p.a.id, p.b.id]).collect();
-        let folder_files = folders
-            .into_iter()
-            .map(|f| Ok((f, self.folder_files(f, u64::MAX >> 1)?)))
+        let mut ids: BTreeSet<u64> = pairs.iter().flat_map(|p| [p.a.id, p.b.id]).collect();
+        ids.extend(
+            groups
+                .iter()
+                .flat_map(|g| g.members.iter().map(|m| m.folder_id)),
+        );
+        let folder_files = ids
+            .iter()
+            .map(|&f| Ok((f, self.folder_files(f, u64::MAX >> 1)?)))
             .collect::<Result<_>>()?;
+        let mut folders = BTreeMap::new();
+        for &f in &ids {
+            if let Some(r) = self.folder_ref(f)? {
+                folders.insert(f, r);
+            }
+        }
         Ok(Snapshot {
+            folders,
             overview: self.overview()?,
             groups,
             pairs,
