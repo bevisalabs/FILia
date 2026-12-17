@@ -11,6 +11,7 @@ mod bench;
 mod config;
 mod features;
 mod inspect;
+mod phase5;
 mod progress;
 mod rescan;
 
@@ -318,6 +319,11 @@ fn scan(a: ScanArgs) -> Result<()> {
         )
         .context("cannot start the inspection threads")?;
     }
+    // phase 5: the sandbox, after the static scan
+    if c.sandbox.enabled {
+        let runner = phase5::runner(&c.sandbox);
+        phase5::run(&mut report, &c.sandbox, runner.as_deref());
+    }
     let previous_started = previous.as_ref().and_then(|p| p.started_ns);
     drop(previous);
     bars.finish();
@@ -509,6 +515,7 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
         }
     }
     inspect::print_findings(r, out);
+    phase5::print(r);
     print_issues(r, out);
 }
 

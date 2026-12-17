@@ -989,3 +989,155 @@ fn rescan_replaces_in_place_keeps_copies_and_locks() {
     let o = in_dir(d, &["scan", "--rescan", "-q"]);
     assert!(o.status.success(), "{}", stderr(&o));
 }
+
+// ---------------------------------------------------------------------------
+// phase 5 (sandbox) and the live page of `scan --serve`
+
+#[test]
+fn scan_with_the_sandbox_phase_records_the_selection() {
+    let lib = generate_library(62, 1);
+    lib.tree.write("Downloads/invoice.jpg", DJVU_JPG);
+    lib.tree.write(
+        "Downloads/bundle.zip",
+        b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("r.json");
+
+    // "suspicious" needs the static findings
+    let o = scan_to(lib.tree.root(), &out, &["--set", "sandbox.enabled=true"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("needs the static findings"),
+        "{}",
+        stderr(&o)
+    );
+
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &[
+            "--set",
+            "inspect.enabled=true",
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "sandbox.min_severity=high",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("Sandbox (phase 5): 2 files selected (suspicious"),
+        "{err}"
+    );
+    assert!(err.contains("nothing was opened"), "{err}");
+    let r = read_report(&out);
+    let p = &r["sandbox"];
+    assert_eq!(p["status"], "not-available");
+    assert_eq!(p["select"], "suspicious");
+    let files = p["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{p}");
+    // the most severe first
+    assert_eq!(files[0]["reason"], "FM-001 (high)");
+    assert_eq!(files[1]["reason"], "FM-060 (low)");
+    let path = |f: &Value| r["files"][f["file"].as_u64().unwrap() as usize]["path"].clone();
+    assert!(path(&files[0]).as_str().unwrap().ends_with("invoice.jpg"));
+    // the settings are recorded with the result
+    let toml = r["config"]["toml"].as_str().unwrap();
+    assert!(toml.contains("[sandbox]\nenabled = true"), "{toml}");
+
+    // every file, without the inspection; at most max_files
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &[
+            "--force",
+            "-q",
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "sandbox.select=all",
+            "--set",
+            "sandbox.max_files=3",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let r = read_report(&out);
+    assert_eq!(r["sandbox"]["files"].as_array().unwrap().len(), 3);
+    assert!(r["sandbox"]["matched"].as_u64().unwrap() > 3);
+
+    // off: no phase 5
+    let o = scan_to(lib.tree.root(), &out, &["--force", "-q"]);
+    assert!(o.status.success());
+    assert!(read_report(&out).get("sandbox").is_none());
+
+    // in a .filia file too
+    let db = dir.path().join("r.filia");
+    let o = scan_to(
+        lib.tree.root(),
+        &db,
+        &[
+            "-q",
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "sandbox.select=containers",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let json = dir.path().join("back.json");
+    assert!(
+        filia()
+            .args(["export"])
+            .arg(&db)
+            .arg("--json")
+            .arg(&json)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let p = &read_report(&json)["sandbox"];
+    assert_eq!(p["select"], "containers");
+    let reasons: Vec<&str> = p["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["reason"].as_str().unwrap())
+        .collect();
+    assert!(reasons.contains(&"zip archive"), "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .all(|r| ["zip archive", "PDF", "gzip file", "tar archive"].contains(r)),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn config_show_lists_the_sandbox_and_serve_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = in_dir(
+        dir.path(),
+        &["config", "show", "--set", "sandbox.select=all"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    for want in [
+        "[sandbox]",
+        "select = \"all\"",
+        "min_severity = \"medium\"",
+        "runtime = \"auto\"",
+        "[serve]",
+        "bind = \"127.0.0.1\"",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    let o = in_dir(
+        dir.path(),
+        &["config", "show", "--set", "sandbox.tools=[\"winrar\"]"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("sandbox.tools"), "{}", stderr(&o));
+}
