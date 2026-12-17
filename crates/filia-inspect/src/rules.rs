@@ -99,6 +99,11 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// The signals that raise the rule (e.g. `unpack:closed`).
+    pub fn signals(&self) -> &[String] {
+        &self.signals
+    }
+
     /// Whether the rule searches text (and so needs negative test cases).
     pub fn has_text(&self) -> bool {
         self.text.is_some()
