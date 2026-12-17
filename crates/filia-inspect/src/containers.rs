@@ -130,10 +130,11 @@ pub fn walk(
     }
     if !open() {
         if !in_stream {
+            a.signal(format!("container:{t}"), format!("a {what}"), Some(0));
             a.signal(
-                format!("container:{t}"),
+                "unpack:closed",
                 format!(
-                    "a {what}; the files inside were not checked: opening archives is off until it runs in a sandbox (turn it on with --open-archives)"
+                    "the files inside the {what} were not checked: opening archives is off until it runs in a sandbox (turn it on with --open-archives)"
                 ),
                 Some(0),
             );
@@ -182,6 +183,16 @@ pub fn walk(
             _ => format!("{summary}; each file inside was checked too"),
         };
         a.signal(format!("container:{t}"), detail, Some(0));
+        if t != "rar" {
+            a.signal(
+                "unpack:opened",
+                format!(
+                    "the {what} was opened: {} file(s) inside were checked",
+                    tally.members
+                ),
+                Some(0),
+            );
+        }
     }
     if !tally.encrypted.is_empty() {
         a.signal(

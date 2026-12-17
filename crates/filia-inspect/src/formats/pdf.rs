@@ -100,6 +100,9 @@ struct Found {
     hits: BTreeMap<&'static str, (&'static str, u64, Option<u64>)>,
     /// names written with #xx escapes that decode to a keyword
     obfuscated: Vec<(String, Option<u64>)>,
+    /// unpacked size of all zlib streams, and (packed, unpacked) of the largest
+    streams_total: u64,
+    biggest: (u64, u64),
 }
 
 impl Found {
@@ -158,19 +161,46 @@ fn scan(
             scan_stream(src, at, found)?;
         }
     }
-    if size <= PARSE_MAX {
-        parse(src, a, ctx, found)?;
-    } else {
+    let (packed, unpacked) = found.biggest;
+    if unpacked >= BOMB_MIN && unpacked > packed.saturating_mul(BOMB_RATIO) {
         a.signal(
-            "limit",
+            "unpack:bomb",
             format!(
-                "the PDF is larger than {} MiB: the keyword and stream scan covered the whole file, but scripts and attached files were not extracted",
-                PARSE_MAX >> 20
+                "a compressed stream in the PDF unpacks from {packed} to at least {unpacked} bytes, more than {BOMB_RATIO} times its size: a decompression bomb"
             ),
             None,
         );
     }
-    Ok(())
+    let why = if size > PARSE_MAX {
+        Some(format!("the PDF is larger than {} MiB", PARSE_MAX >> 20))
+    } else if unpacked > STREAM_PARSE_MAX {
+        Some(format!(
+            "a compressed stream unpacks to {} MiB, more than the parser may hold ({} MiB)",
+            unpacked >> 20,
+            STREAM_PARSE_MAX >> 20
+        ))
+    } else if found.streams_total > STREAMS_PARSE_MAX {
+        Some(format!(
+            "its compressed streams unpack to {} MiB, more than the parser may hold ({} MiB)",
+            found.streams_total >> 20,
+            STREAMS_PARSE_MAX >> 20
+        ))
+    } else {
+        None
+    };
+    match why {
+        None => parse(src, a, ctx, found),
+        Some(why) => {
+            a.signal(
+                "pdf:uninspected",
+                format!(
+                    "{why}: the keyword scan covered the whole file and every zlib stream, but the PDF was not parsed, so objects behind other filters, scripts and attached files were not checked"
+                ),
+                None,
+            );
+            Ok(())
+        }
+    }
 }
 
 fn report(found: &Found, a: &mut Analysis) {
@@ -276,18 +306,26 @@ fn stream_starts(b: &[u8], to: usize, base: u64, out: &mut Vec<u64>) {
     }
 }
 
-/// Inflates the stream at `at` if it is zlib data and scans it for keywords,
-/// when it holds PDF syntax (not pictures: names found by chance in pixel data
-/// would be false alarms).
+/// Inflates the stream at `at` if it is zlib data (any window size) and scans
+/// it for keywords when it holds PDF syntax (not pictures: names found by
+/// chance in pixel data would be false alarms). Every zlib stream is inflated
+/// to its end, piece by piece, to learn its unpacked size: the parser would
+/// unpack object streams whole in memory, so sizes decide whether it may run.
 fn scan_stream(src: &mut dyn Bytes, at: u64, f: &mut Found) -> io::Result<()> {
     let head = src.read(at, 2)?;
-    // zlib header: CMF 0x78 (deflate, 32K window) and a valid check value
-    if head.len() < 2 || head[0] != 0x78 || (u16::from(head[0]) << 8 | u16::from(head[1])) % 31 != 0
+    // zlib header: deflate (CM 8), a window of at most 32K (CINFO <= 7) and a
+    // valid check value
+    if head.len() < 2
+        || head[0] & 0x0F != 8
+        || head[0] >> 4 > 7
+        || (u16::from(head[0]) << 8 | u16::from(head[1])) % 31 != 0
     {
         return Ok(());
     }
     let mut z = flate2::read::ZlibDecoder::new(Reader::at(src, at));
     let mut first = true;
+    let mut text = true;
+    let mut size = 0u64;
     let mut carry: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; CHUNK];
     loop {
@@ -299,31 +337,74 @@ fn scan_stream(src: &mut dyn Bytes, at: u64, f: &mut Found) -> io::Result<()> {
             // the end of the stream is reached or the data is damaged
             Err(_) => break,
         };
+        size += n as u64;
         let chunk = &buf[..n];
         if first {
             first = false;
             let sample = &chunk[..chunk.len().min(1024)];
-            let text = sample
+            let printable = sample
                 .iter()
                 .filter(|&&c| c.is_ascii_graphic() || c.is_ascii_whitespace())
                 .count();
-            if text * 10 < sample.len() * 9 {
-                return Ok(());
-            }
+            text = printable * 10 >= sample.len() * 9;
         }
-        let mut b = std::mem::take(&mut carry);
-        b.extend_from_slice(chunk);
-        let to = b.len().saturating_sub(OVERLAP);
-        // offsets inside unpacked data are not file offsets
-        scan_names(&b, to, None, f);
-        carry = b[to..].to_vec();
+        if text {
+            let mut b = std::mem::take(&mut carry);
+            b.extend_from_slice(chunk);
+            let to = b.len().saturating_sub(OVERLAP);
+            // offsets inside unpacked data are not file offsets
+            scan_names(&b, to, None, f);
+            carry = b[to..].to_vec();
+        } else if size > BOMB_MIN.max(STREAM_PARSE_MAX) && size > z.total_in() * BOMB_RATIO {
+            // pixel data past every limit: enough is known
+            break;
+        }
     }
-    scan_names(&carry, carry.len(), None, f);
+    if text {
+        scan_names(&carry, carry.len(), None, f);
+    }
+    f.streams_total += size;
+    if size > f.biggest.1 {
+        f.biggest = (z.total_in(), size);
+    }
     Ok(())
 }
 
+/// A compressed stream that unpacks to more than this, or streams that unpack
+/// to more than [`STREAMS_PARSE_MAX`] in all, keep the PDF from the parser
+/// (which would unpack object streams whole in memory).
+const STREAM_PARSE_MAX: u64 = source::MAX_READ as u64;
+const STREAMS_PARSE_MAX: u64 = 4 * source::MAX_READ as u64;
+/// As for archives: a stream that unpacks to more than this many times its
+/// packed size, and to at least `BOMB_MIN`, is a decompression bomb.
+const BOMB_RATIO: u64 = crate::containers::BOMB_RATIO;
+const BOMB_MIN: u64 = crate::containers::BOMB_MIN;
+
 /// The structured pass with lopdf: script text, XFA forms, attached files.
+/// lopdf reads hostile data: a panic anywhere in it is a damaged PDF.
 fn parse(
+    src: &mut dyn Bytes,
+    a: &mut Analysis,
+    ctx: &mut Ctx<'_>,
+    f: &mut Found,
+) -> io::Result<()> {
+    let path = ctx.depth();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_inner(src, a, ctx, f)));
+    match r {
+        Ok(res) => res,
+        Err(_) => {
+            debug_assert_eq!(path, ctx.depth());
+            a.signal(
+                "pdf:damaged",
+                "the PDF parser failed on this file; only the keyword scan was done",
+                None,
+            );
+            Ok(())
+        }
+    }
+}
+
+fn parse_inner(
     src: &mut dyn Bytes,
     a: &mut Analysis,
     ctx: &mut Ctx<'_>,
@@ -427,6 +508,7 @@ fn parse(
             && (s.dict.has_type(b"EmbeddedFile") || names.contains_key(id))
         {
             attached += 1;
+            f.structured("pdf:embedded-file", "an attached file (/EmbeddedFile)");
             if !crate::containers::open() {
                 continue;
             }
@@ -510,7 +592,7 @@ fn decoded(s: &lopdf::Stream, a: &mut Analysis) -> io::Result<Option<SpoolBytes>
             .map(|f| String::from_utf8_lossy(f).into_owned())
             .collect();
         a.signal(
-            "limit",
+            "pdf:uninspected",
             format!(
                 "a stream with the filters {} is larger than {} MiB and was not decoded",
                 names.join(", "),

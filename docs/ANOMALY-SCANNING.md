@@ -179,7 +179,10 @@ parsed by lopdf; larger ones get the keyword and stream scan through the whole f
 finding that scripts and attachments were not extracted.
 
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
-be looked at separately. Opening archives and PDF attachments is **off by default**
+be looked at separately. Whatever was not opened gets a medium finding (FM-066): an archive while
+opening is off, RAR, and a PDF that was not fully checked. A check stopped at a guard (FM-024) and
+an encrypted PDF (FM-078) are medium too, so `--fail-on medium` catches every incomplete check.
+The signal `unpack:opened` records that an archive was opened. Opening archives and PDF attachments is **off by default**
 (`--open-archives` turns it on; decision of 17 Dec 2026): ZIP, 7z and RAR unpackers are favourite
 exploit targets, so opening should run in the stage 5 sandbox first. The unpacking libraries are
 memory-safe Rust and panics are caught, but that is not a sandbox. When it is on, each archive is

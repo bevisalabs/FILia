@@ -180,10 +180,10 @@ fn disguised_formats() {
         rules_for("video.mp4", b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff"),
         set(&["FM-004"])
     );
-    // an archive named .jpeg: disguised, and an archive (not opened by default)
+    // an archive named .jpeg: disguised, an archive, and not opened (off by default)
     assert_eq!(
         rules_for("photo.jpeg", b"PK\x03\x04\x14\0\0\0"),
-        set(&["FM-005", "FM-060"])
+        set(&["FM-005", "FM-060", "FM-066"])
     );
     // a real PNG named .jpg: harmless, but worth knowing
     assert_eq!(rules_for("holiday.jpg", &png(b"")), set(&["FM-006"]));
@@ -202,8 +202,11 @@ fn appended_payloads() {
     );
     let mut zip = jpeg(&[]);
     zip.extend_from_slice(b"PK\x03\x04\x14\0\0\0\x08\0secret.txt");
-    // the appended archive gets its own finding; it is not opened by default
-    assert_eq!(rules_for("x.jpg", &zip), set(&["FM-012", "FM-060"]));
+    // the appended archive gets its own finding, and one that it was not opened
+    assert_eq!(
+        rules_for("x.jpg", &zip),
+        set(&["FM-012", "FM-060", "FM-066"])
+    );
     let mut exe = png(b"");
     exe.extend_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
     assert_eq!(rules_for("x.png", &exe), set(&["FM-010"]));
@@ -380,11 +383,15 @@ fn archives_are_not_opened_by_default() {
     let (a, members) = analyze(&mut SliceBytes(&z), "a.zip").unwrap();
     assert!(members.is_empty());
     let hits = rules.evaluate(&a);
-    assert_eq!(hits.len(), 1);
-    assert_eq!(rules.rules[hits[0].rule].info.id, "FM-060");
+    let ids: Vec<&str> = hits
+        .iter()
+        .map(|h| rules.rules[h.rule].info.id.as_str())
+        .collect();
+    // the archive, and (medium) that what is inside was not checked
+    assert_eq!(ids, ["FM-060", "FM-066"]);
     assert!(
-        hits[0].detail.contains("--open-archives"),
+        hits[1].detail.contains("--open-archives"),
         "{}",
-        hits[0].detail
+        hits[1].detail
     );
 }

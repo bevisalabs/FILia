@@ -25,6 +25,33 @@ fn rule_ids(name: &str, bytes: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A PDF whose object stream unpacks to 300 MiB of zeros from about 300 KiB:
+/// the parser would unpack it whole in memory, so it must not run.
+#[test]
+fn a_pdf_stream_bomb_is_reported_and_not_parsed() {
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    let zeros = vec![0u8; 1 << 20];
+    for _ in 0..300 {
+        e.write_all(&zeros).unwrap();
+    }
+    let z = e.finish().unwrap();
+    let mut v = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /OpenAction << /S /JavaScript /JS (x) >> >>\nendobj\n".to_vec();
+    v.extend_from_slice(
+        format!(
+            "2 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length {} >>\nstream\n",
+            z.len()
+        )
+        .as_bytes(),
+    );
+    v.extend_from_slice(&z);
+    v.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let f = rule_ids("bomb.pdf", &v);
+    let ids: Vec<&str> = f.iter().map(|(i, _)| i.as_str()).collect();
+    for want in ["FM-062", "FM-066", "FM-070"] {
+        assert!(ids.contains(&want), "{want} missing in {f:?}");
+    }
+}
+
 #[test]
 fn bombs_and_time_limits() {
     // 300 MiB from about 300 KiB: reported, and unpacked through a temporary file

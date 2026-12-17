@@ -130,7 +130,8 @@ reported for review. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, x
 a finding of their own. With `--open-archives` they are also opened: every file inside, and
 inside those, is checked the same way, and its findings say where it is (`in photos.tar ›
 a/b.jpg: …`); PDF attachments too. Opening is **off by default**, because unpackers are a
-favourite target of exploits and opening does not run in a sandbox yet. There is no size limit;
+favourite target of exploits and opening does not run in a sandbox yet; an archive that was not
+opened gets a medium finding, so `--fail-on medium` does not pass it silently. There is no size limit;
 `--time-limit SECS` (default 300) bounds the time per file and `--temp-limit GIB` (default 64) the
 temporary disk space for what is unpacked from it; a file that hits either gets a finding. It only reports; it never changes files and never runs other programs on them. Details:
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).

@@ -341,6 +341,92 @@ fn actions_behind_other_filters_and_long_scripts_are_found() {
     );
 }
 
+/// zlib data with a 16K window (header 0x68), as some writers produce: valid
+/// for every viewer, and once enough to hide an object stream from the scan.
+fn zlib_small_window(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(data).unwrap();
+    let raw = e.finish().unwrap();
+    let (mut a, mut b) = (1u32, 0u32);
+    for &c in data {
+        a = (a + u32::from(c)) % 65521;
+        b = (b + a) % 65521;
+    }
+    // CMF 0x68: deflate, 16K window; FLG 0x05 makes 0x6805 a multiple of 31
+    let mut v = vec![0x68, 0x05];
+    v.extend_from_slice(&raw);
+    v.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    v
+}
+
+#[test]
+fn object_streams_with_a_small_zlib_window_are_scanned() {
+    let objs = b"4 0 5 52 << /S /Launch /F (calc.exe) /Next 5 0 R >> << /S /JavaScript /JS (app.alert(1)) >>";
+    let z = zlib_small_window(objs);
+    let mut stream = format!(
+        "<< /Type /ObjStm /N 2 /First 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+        z.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&z);
+    stream.extend_from_slice(b"\nendstream");
+    let p = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+        b"<< /Type /Pages /Kids [] /Count 0 >>",
+        &stream,
+    ]);
+    let f = findings("window.pdf", &p);
+    for want in ["FM-070", "FM-071", "FM-077"] {
+        assert!(ids(&f).contains(want), "{want} missing in {f:?}");
+    }
+}
+
+#[test]
+fn padding_and_a_small_zlib_window_together_hide_nothing() {
+    let objs = b"4 0 5 52 << /S /Launch /F (calc.exe) /Next 5 0 R >> << /S /JavaScript /JS (app.alert(1)) >>";
+    let z = zlib_small_window(objs);
+    let mut stream = format!(
+        "<< /Type /ObjStm /N 2 /First 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+        z.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&z);
+    stream.extend_from_slice(b"\nendstream");
+    let mut p = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+        b"<< /Type /Pages /Kids [] /Count 0 >>",
+        &stream,
+    ]);
+    let line = b"% padding padding padding padding padding padding padding padding\n";
+    while p.len() < 70 << 20 {
+        p.extend_from_slice(line);
+    }
+    let f = findings("padded-window.pdf", &p);
+    for want in ["FM-066", "FM-070", "FM-071", "FM-077"] {
+        assert!(ids(&f).contains(want), "{want} missing in {f:?}");
+    }
+}
+
+#[test]
+fn padding_a_pdf_past_the_parser_limit_hides_nothing() {
+    let mut p = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OpenAction 3 0 R >>",
+        b"<< /Type /Pages /Kids [] /Count 0 >>",
+        b"<< /S /Launch /F (cmd.exe) /Next 4 0 R >>",
+        b"<< /S /JavaScript /JS (app.alert(1)) >>",
+    ]);
+    // 70 MiB of comment lines after the end
+    let line = b"% padding padding padding padding padding padding padding padding\n";
+    while p.len() < 70 << 20 {
+        p.extend_from_slice(line);
+    }
+    let f = findings("padded.pdf", &p);
+    for want in ["FM-066", "FM-070", "FM-071", "FM-077"] {
+        assert!(ids(&f).contains(want), "{want} missing in {f:?}");
+    }
+    assert!(detail(&f, "FM-066").contains("larger than 64 MiB"), "{f:?}");
+}
+
 /// Random damage to archives and PDFs: the unpacking libraries read hostile
 /// data, and the checks must neither panic nor hang on it.
 #[test]
