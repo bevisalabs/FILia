@@ -1,0 +1,44 @@
+#!/bin/sh
+# The sink VM (prototype): the only "network" a sample VM ever reaches. It
+# pretends to be the whole internet and the local network, so that every
+# attempt shows what it wants, and records it:
+#   * it owns every IPv4 address (AnyIP), so ARP for any address in
+#     10.0.2.0/24 is answered and connections to any internet address land
+#     here; only the sample's own address (10.0.2.15) is excluded;
+#   * dnsmasq answers every DNS name with 10.0.2.1 and logs the query;
+#   * every TCP connection (any address, any port but 53) is redirected to
+#     catchall.py, which logs the original target and the first bytes;
+#   * UDP other than DNS and everything else is seen in the packet captures.
+# The host records the wire on both ends (QEMU filter-dump); these logs are
+# the sink's view. Started by init with filia.role=sink, as root, until the
+# host stops the VM. Consoles: hvc0 control, hvc1 dnsmasq, hvc2 catchall.
+say() { echo "FILIA:$*" >/dev/hvc0; }
+for m in nf_tables nft_redir nf_nat nf_conntrack; do modprobe "$m" 2>/dev/hvc0; done
+# no IPv6 of its own (the sample keeps IPv6: its attempts stay visible)
+sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 net.ipv6.conf.eth0.disable_ipv6=1
+ip link set lo up
+ip link set eth0 up
+# The kernel merges the local and main routing tables (no policy rules), so
+# the longest prefix decides: every address is local (AnyIP, ARP answered
+# for all of 10.0.2.0/24), except the sample's, which is reached on eth0.
+ip addr add 10.0.2.1/32 dev eth0
+ip route add local 0.0.0.0/0 dev lo
+ip route add local 10.0.2.0/24 dev lo
+ip route add 10.0.2.15/32 dev eth0 scope link
+sysctl -qw net.ipv4.conf.all.arp_ignore=0 net.ipv4.ip_nonlocal_bind=1
+nft -f - <<'NFT' || say "error nft"
+table ip filia_sink {
+  chain pre {
+    type nat hook prerouting priority dstnat;
+    iifname "eth0" tcp dport != 53 redirect to :9
+  }
+}
+NFT
+dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts --no-poll --bind-dynamic \
+  --address=/#/10.0.2.1 --log-queries=extra --log-facility=- --user=nobody --group=nogroup \
+  >/dev/hvc1 2>&1 &
+python3 -I /opt/filia/catchall.py >/dev/hvc2 2>&1 &
+for a in 10.0.2.15 10.0.2.7 8.8.8.8; do say "route $a: $(ip route get $a 2>&1 | head -1)"; done
+say "local table: $(ip route show table local | tr '\n' ';')"
+say "sink ready $(cut -d' ' -f1 /proc/uptime)"
+wait

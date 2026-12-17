@@ -73,15 +73,16 @@ section "A. Packages (role: $ROLE, distribution: $DISTRO)"
 #   util-linux      unshare, setpriv (one host uid per VM)
 #   newuidmap       maps the subordinate uid range (shadow / uidmap)
 #   systemd         user scopes with memory, task and CPU limits per VM
+#   tcpdump         reads the packet captures of network runs (jailed)
 # Bundle host (online, once per image):
 #   docker+buildx or podman   only as the build tool for the guest image
 #   e2fsprogs >= 1.47.1       mkfs.ext4 -d reads the image's tar
 case $DISTRO in
-  arch)   A="qemu-base bubblewrap e2fsprogs python util-linux shadow systemd"; B="docker docker-buildx e2fsprogs"
+  arch)   A="qemu-base bubblewrap e2fsprogs python util-linux shadow systemd tcpdump"; B="docker docker-buildx e2fsprogs"
           INSTALL="pacman -S --needed --noconfirm" ;;
-  debian) A="qemu-system-x86 bubblewrap e2fsprogs python3 util-linux uidmap systemd"; B="docker.io docker-buildx e2fsprogs"
+  debian) A="qemu-system-x86 bubblewrap e2fsprogs python3 util-linux uidmap systemd tcpdump"; B="docker.io docker-buildx e2fsprogs"
           INSTALL="apt-get install -y --no-install-recommends" ;;
-  fedora) A="qemu-system-x86-core bubblewrap e2fsprogs python3 util-linux shadow-utils systemd"; B="podman e2fsprogs"
+  fedora) A="qemu-system-x86-core bubblewrap e2fsprogs python3 util-linux shadow-utils systemd tcpdump"; B="podman e2fsprogs"
           INSTALL="dnf install -y" ;;
   *) A=""; B=""; INSTALL="" ;;
 esac
@@ -92,7 +93,7 @@ if [ -n "$INSTALL" ]; then
   # shellcheck disable=SC2086
   do_ $INSTALL $PKGS
 else
-  echo "unknown distribution: install by hand: QEMU (x86_64 system), bubblewrap, e2fsprogs, python3, util-linux, newuidmap/newgidmap, systemd; for bundling docker+buildx or podman"
+  echo "unknown distribution: install by hand: QEMU (x86_64 system), bubblewrap, e2fsprogs, python3, util-linux, newuidmap/newgidmap, systemd, tcpdump; for bundling docker+buildx or podman"
 fi
 if [ "$BUNDLE" = 1 ] && have mkfs.ext4; then
   v=$(mkfs.ext4 -V 2>&1 | sed -n '1s/^mke2fs \([0-9.]*\).*/\1/p')

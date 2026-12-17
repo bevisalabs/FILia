@@ -25,7 +25,7 @@ for m in kvm_intel kvm_amd; do
 done
 extra=$(id -Gn | tr ' ' '\n' | grep -vxE "$(id -gn)|kvm" | tr '\n' ' ')
 [ -z "$extra" ] && ok "user $(id -un): groups $(id -Gn)" || warn "user $(id -un) is also in: $extra- every QEMU inherits them; run FILia as a user in group kvm only"
-for t in qemu-system-x86_64 bwrap mkfs.ext4 sha256sum timeout tar python3 unshare setpriv newuidmap newgidmap; do
+for t in qemu-system-x86_64 bwrap mkfs.ext4 sha256sum timeout tar python3 unshare setpriv newuidmap newgidmap tcpdump; do
   have "$t" && ok "$t: $(command -v "$t")" || bad "$t missing"
 done
 have qemu-system-x86_64 && ok "$(qemu-system-x86_64 --version | head -1)"

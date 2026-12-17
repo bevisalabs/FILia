@@ -35,7 +35,7 @@ analysis host never needs internet access or a container engine.
 | | Bundle host (online) | Analysis host (offline) |
 |---|---|---|
 | Purpose | builds the guest image from Ubuntu packages, writes one bundle file | installs the bundle, runs the VMs |
-| Needs | Docker (with buildx) or Podman, e2fsprogs ≥ 1.47.1, tar, internet | KVM, QEMU, bubblewrap, e2fsprogs, python3, util-linux, newuidmap, systemd, coreutils, tar |
+| Needs | Docker (with buildx) or Podman, e2fsprogs ≥ 1.47.1, tar, internet | KVM, QEMU, bubblewrap, e2fsprogs, python3, util-linux, newuidmap, systemd, tcpdump, coreutils, tar |
 | Scripts | `setup-analysis-host.sh --role bundle`, `bundle-image.sh` | `setup-analysis-host.sh --role analysis`, `host-check.sh`, `install-image.sh`, `run-one.sh` |
 
 Both roles can be the same machine for development (as on the first test host). Then do the
@@ -57,7 +57,7 @@ sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role both --apply         
 
 | Section | What | Why |
 |---|---|---|
-| A. Packages | analysis: QEMU, bubblewrap, e2fsprogs, python3, util-linux (unshare, setpriv), newuidmap (shadow / uidmap), systemd · bundle: docker + buildx or podman, e2fsprogs ≥ 1.47.1 | the run-time tools; the build tools only where images are bundled |
+| A. Packages | analysis: QEMU, bubblewrap, e2fsprogs, python3, util-linux (unshare, setpriv), newuidmap (shadow / uidmap), systemd, tcpdump · bundle: docker + buildx or podman, e2fsprogs ≥ 1.47.1 | the run-time tools; the build tools only where images are bundled |
 | B. FILia's user | user `filia` (or `--user`), group `kvm` only, a subordinate uid/gid range of 65536 | every QEMU inherits the user's groups (no docker, no sudo); each VM gets a host uid of its own |
 | C. /dev/kvm | udev rule: group `kvm`, mode 0660 | some distributions ship 0666 (any local user could start VMs) |
 | D. Kernel modules | `kvm_intel`/`kvm_amd nested=0`; `vhost_net` and `vhost_vsock` blacklisted and not loadable | nested KVM code paths had many escapes; FILia uses no vhost |
@@ -169,7 +169,60 @@ Rust version by FILia's own tar reader); the scratch disk is kept for a user-spa
 (next step). Control lines come on a channel the program cannot write to, so a sample cannot
 fake the end of its run.
 
-## 7. Measurements
+## 7. Network runs: the sink VM and both ends of the wire
+
+With `NET=1` the sample VM gets one network card. It leads to nothing but a second single-use
+VM, the **sink**, which pretends to be the whole internet and the local network. Every attempt
+to reach out, look up a name or scan the network shows what it wants, and is recorded on both
+ends of the wire by QEMU, outside both guests. Nothing reaches the host's network stack.
+
+```
+ sample VM (10.0.2.15) ─ virtio-net ─ QEMU ══ Unix socket ══ QEMU ─ virtio-net ─ sink VM (10.0.2.1)
+          sample.pcap (written by the sample's QEMU) ┘           └ sink.pcap (written by the sink's QEMU)
+```
+
+```sh
+NET=1 crates/filia-sandbox/vm/run-one.sh some.pdf open pdf
+NET=1 crates/filia-sandbox/vm/run-one.sh x netprobe          # the test program: DNS, HTTP, TLS, SMB sweep, UDP
+NET=1 UIDSLOT=20 crates/filia-sandbox/vm/run-one.sh x netprobe   # sample uid base+19, sink uid base+20
+```
+
+* **The wire:** QEMU `-netdev stream` over a Unix socket in the run's folder: no tap device, no
+  bridge, no host interface; both QEMUs stay in empty network namespaces, and FILia's seccomp
+  filter allows them `AF_UNIX` sockets only. Userspace virtio-net, no vhost.
+* **The sink** (`vm/sink`, `vm/catchall.py`; same image, `filia.role=sink`), jailed exactly like
+  the sample VM, with its own host uid (`UIDSLOT + 1`):
+  * owns every IPv4 address (AnyIP) except the sample's: ARP is answered for every address in
+    10.0.2.0/24, and connections to any internet address land on it;
+  * dnsmasq answers every name with 10.0.2.1 and logs the query;
+  * every TCP connection, any address and port, is redirected (nftables) to a catch-all that
+    logs the original target and the first 4 KiB, and answers HTTP with an empty 200;
+  * UDP other than DNS, ICMP and IPv6 are seen in the captures.
+* **Both ends recorded:** QEMU's `filter-dump` on each card. The sample's capture is written by
+  the sample's QEMU, the sink's by the sink's QEMU under another uid; `net-report.sh` compares
+  them, so a capture that differs (frames lost, or one side tampered with) is itself reported.
+* **The report** (`net-report.sh`, run after both VMs are gone): DNS names (wire and sink log),
+  TCP connection attempts, ARP requests, UDP, ICMP, IPv6 beyond the kernel's own link-local
+  discovery, what the sink received (target and first bytes, escaped), and a verdict: network
+  used, IPv6 used, scans (TCP to ≥ 5 hosts or ≥ 10 ports, ARP for ≥ 3 local addresses besides the
+  gateway), the two captures differ. `tcpdump -r` reads the captures in bubblewrap with the
+  seccomp filter (the Rust version reads pcap itself).
+
+Results on the test host (`netprobe` as the sample):
+
+| Run | What the report shows |
+|---|---|
+| `netprobe` | DNS `c2.evil-tracker.example` (wire and sink log); HTTP `GET /beacon?id=42` with its Host header and the 200 answer; the bytes sent to 8.8.8.8:443; SYN and ARP for all 11 hosts of the 445 sweep; UDP to 1.2.3.4:123; verdict NETWORK, SCAN (tcp to 13 hosts), SCAN (arp for 11 addresses); 125 frames on each end; 3.0 s |
+| same, `UIDSLOT=20` | the same, sample as host uid 100019 and sink as 100020 |
+| `ok.zip` with bsdtar | "no network traffic (only the guest kernel's link-local discovery)" |
+
+Found on the way: the kernel merges the local and main routing tables while there are no policy
+rules, so AnyIP must be built from prefixes (`local 0.0.0.0/0`, `local 10.0.2.0/24`, a /32 back
+to the sample), not with a `throw` route; MLD reports come behind a hop-by-hop header, so the
+kernel's IPv6 housekeeping is recognised by address, not by `icmp6`; the minimal init has to
+create `/dev/stdin`, `/dev/fd` and friends (nft reads rules from stdin, and so may programs).
+
+## 8. Measurements
 
 First test host: a VM (nested KVM) on a Xeon E5-2630 (Sandy Bridge, 2012), 10 vCPUs, 31 GB;
 QEMU 11.1.4, guest kernel Ubuntu 6.8.0-155, 1 vCPU and 1 GiB per guest; a small zip opened by
@@ -205,7 +258,7 @@ Findings on the way:
 * The legacy Docker builder rejects `COPY --chmod` (needs BuildKit, `docker-buildx`); the VM
   recipe avoids it. The container image of `filia sandbox build` still uses it.
 
-## 8. Open points of the prototype
+## 9. Open points of the prototype
 
 Done in the hardening round: io_uring and other host-kernel interfaces denied by a second
 seccomp filter, one host uid per VM, QEMU's view narrowed to its own files, memory/task/CPU caps,
@@ -216,7 +269,11 @@ the setup script.
 | the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
 | the scratch disk is not read yet | a user-space ext4 reader (`ext4-view`, read-only, no unsafe) in a confined process: every file written outside the extraction folder becomes FM-101 |
 | the strace log comes from inside and can be forged | an eBPF sensor as root in the guest with sequenced events and a heartbeat on its own channel |
-| no network card: network attempts are seen only in the guest's trace | a network card that leads to a sink VM in a sealed namespace, packets recorded on both ends (research report, step 6) |
+| network runs are opt-in (`NET=1`) | decide the default (every run, or files the static checks flag); the sink VM costs about one boot per run |
+| the sink is built from the sample's image, so the sample VM carries dnsmasq, nftables and python3 (root only, unused) | a separate, smaller sink image |
+| the captures have no size guard | a disk guard on the run folder, reported as a finding (no truncation) |
+| TLS: only the first bytes are kept | extract the server name (SNI) in the report; interception stays out (it needs a CA in the guest) |
+| the sink answers TCP; UDP services (NTP, QUIC, SSDP) do not answer | small UDP responders where the corpus shows a benefit |
 | the sample is copied and padded to whole sectors | stream it in (NBD over a socket, or a pipe) |
 | the guest clock comes from the emulated RTC | set it from the host on the kernel command line, then `rtc=off` |
 | Windows guests | later; q35 + OVMF and libguestfs (research report, step 12) |

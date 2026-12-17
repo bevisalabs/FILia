@@ -22,7 +22,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"; $ENGINE rm -f "$CT" >/dev/null 2>&1 || true' 
 
 # Build context: the VM recipe and init from here, the program scripts shared
 # with the container image from ../src/image.
-mkdir "$T/ctx"; cp "$HERE/Dockerfile" "$HERE/init" "$T/ctx/"
+mkdir "$T/ctx"; cp "$HERE/Dockerfile" "$HERE/init" "$HERE/sink" "$HERE/catchall.py" "$HERE/netprobe" "$T/ctx/"
 for f in run launch contents open-one; do cp "$HERE/../src/image/$f" "$T/ctx/"; done
 $ENGINE build --pull -q -t "$TAG" "$T/ctx" >/dev/null
 $ENGINE create --name "$CT" "$TAG" /bin/true >/dev/null
@@ -39,7 +39,7 @@ mkfs.ext4 -q -F -L filia-root -O ^has_journal -d "$T/root.tar" "$T/b/rootfs.ext4
   echo "filia-sandbox-vm $V"
   echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ) with $($ENGINE --version | head -1)"
   echo "kernel ${K#boot/vmlinuz-}"
-  echo "recipe $(cd "$T/ctx" && cat Dockerfile init run launch contents open-one | sha256sum | cut -d' ' -f1)"
+  echo "recipe $(cd "$T/ctx" && cat Dockerfile init sink catchall.py netprobe run launch contents open-one | sha256sum | cut -d' ' -f1)"
   echo "packages:"
   $ENGINE run --rm --network=none "$TAG" dpkg-query -W -f '  ${Package} ${Version}\n'
 } >"$T/b/MANIFEST"

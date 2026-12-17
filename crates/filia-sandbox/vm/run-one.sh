@@ -11,6 +11,11 @@
 #   LIMITS=0           no systemd scope (memory, tasks, CPU caps)
 #   VIEW=usr           QEMU sees all of /usr (default: only its binary,
 #                      libraries and firmware)
+#   NET=1              give the sample VM a network card that leads only to a
+#                      sink VM (sink): every DNS name, address and port answers
+#                      there; both ends of the wire are recorded as pcap and
+#                      summarised (dns, tcp, arp, udp, scan). Without NET the
+#                      VM has no network card at all.
 #   FILIA_IMG_CHECKED=1  image hashes already checked by the batch
 #   DEBUG=1            kernel log also on a serial port (debug.log)
 #   KEEP=1             keep the work folder
@@ -75,6 +80,12 @@ cp "$SAMPLE" "$W/sample.raw"; truncate -s %512 "$W/sample.raw"
 truncate -s 20G "$W/scratch.ext4"; mkfs.ext4 -q -F -O ^has_journal "$W/scratch.ext4"
 truncate -s 20G "$W/results.raw"
 for f in control trace output debug; do : >"$W/$f.log"; done
+if [ "${NET:-0}" = 1 ]; then
+  # the wire: a Unix socket in a folder both VMs can reach (setgid: the
+  # socket and the captures belong to the caller's group, which both keep)
+  mkdir -m 2770 "$W/net"
+  for f in sink-control sink-dns sink-tcp; do : >"$W/net/$f.log"; done
+fi
 python3 -I "$HERE/seccomp-deny.py" "$W/deny.bpf" >/dev/null
 chmod 0444 "$W/sample.raw" "$W/deny.bpf"
 if [ -n "${UIDSLOT:-}" ]; then
@@ -82,21 +93,23 @@ if [ -n "${UIDSLOT:-}" ]; then
   # read access through the group
   mapped sh -c "chown $UIDSLOT:0 '$W'/scratch.ext4 '$W'/results.raw '$W'/*.log \
     && chmod 0660 '$W'/scratch.ext4 '$W'/results.raw '$W'/*.log"
+  # the sink VM runs as the next slot
+  [ "${NET:-0}" = 1 ] && mapped sh -c "chown $((UIDSLOT + 1)):0 '$W'/net/*.log && chmod 0660 '$W'/net/*.log"
   chmod 0755 "$W"
 fi
 
-APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 \
+SAMPLE_APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 \
 filia.len=$LEN filia.type=$TYPE filia.tool=$TOOL filia.timeout=$TIMEOUT"
 ISA=off; [ -n "${DEBUG:-}" ] && ISA=on
 case $MACHINE in
-  q35) M="-machine q35,accel=kvm"; BLK=virtio-blk-pci; SER=virtio-serial-pci ;;
+  q35) M="-machine q35,accel=kvm"; BLK=virtio-blk-pci; SER=virtio-serial-pci; NETDEV=virtio-net-pci ;;
   # microvm must keep its option ROMs: they load the kernel given with -kernel
   microvm) M="-machine microvm,accel=kvm,pit=off,pic=off,isa-serial=$ISA,rtc=on"
-           BLK=virtio-blk-device; SER=virtio-serial-device ;;
+           BLK=virtio-blk-device; SER=virtio-serial-device; NETDEV=virtio-net-device ;;
   *) echo "MACHINE: q35 or microvm" >&2; exit 2 ;;
 esac
 DBG=""
-[ -n "${DEBUG:-}" ] && { APPEND="$APPEND console=ttyS0"; DBG="-serial file:/vm/debug.log"; }
+[ -n "${DEBUG:-}" ] && { SAMPLE_APPEND="$SAMPLE_APPEND console=ttyS0"; DBG="-serial file:/vm/debug.log"; }
 disk() { # id file ro
   echo "-blockdev driver=file,node-name=$1f,filename=$2,read-only=$3,aio=threads \
 -blockdev driver=raw,node-name=$1,file=$1f,read-only=$3 -device $BLK,drive=$1"
@@ -127,50 +140,93 @@ if [ "${LIMITS:-1}" = 1 ]; then
   fi
 fi
 
-# Image and sample: the VM's uid has no access to the caller's home, so with
-# UIDSLOT the mapping's own mount namespace binds them into the work folder
-# (read-only), and only then switches to the VM's uid.
-ROOT_SRC=$IMG/rootfs.ext4; KERNEL_SRC=$IMG/vmlinuz
-PRE=""
-if [ -n "${UIDSLOT:-}" ]; then
-  : >"$W/rootfs.ext4"; : >"$W/vmlinuz"
-  ROOT_SRC=$W/rootfs.ext4; KERNEL_SRC=$W/vmlinuz
-  PRE="unshare --user --mount --propagation private --map-users=0:$U:1 --map-users=1:${SUB%:*}:${SUB#*:} \
+# --- one VM, jailed --------------------------------------------------------
+# launch SLOT: starts one VM with the globals BINDS (extra bubblewrap binds),
+# APPEND (kernel command line) and DEVS (its own QEMU devices). SLOT is the
+# VM's UIDSLOT (empty: the caller's uid). Image and kernel: the VM's uid has
+# no access to the caller's home, so with a slot the mapping's own mount
+# namespace binds them into the work folder (read-only), and only then
+# switches to the VM's uid. The seccomp filter is fd 9. (Paths must not
+# contain spaces: checked below.)
+case "$W$IMG" in *[[:space:]]*) echo "work or image path with spaces: $W $IMG" >&2; exit 2;; esac
+: >"$W/rootfs.ext4"; : >"$W/vmlinuz"
+launch() {
+  slot=$1; rsrc=$IMG/rootfs.ext4; ksrc=$IMG/vmlinuz; pre=""
+  if [ -n "$slot" ]; then
+    rsrc=$W/rootfs.ext4; ksrc=$W/vmlinuz
+    pre="unshare --user --mount --propagation private --map-users=0:$U:1 --map-users=1:${SUB%:*}:${SUB#*:} \
 --map-groups=0:$G:1 --map-groups=1:${SUBG%:*}:${SUBG#*:} --setgroups allow -- \
-sh -c 'mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" && mount --bind -o ro \"\$3\" \"\$4\" && mount -o remount,bind,ro \"\$4\" && shift 4 && exec \"\$@\"' filia-binds \
+sh -c 'umask 007; mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" && mount --bind -o ro \"\$3\" \"\$4\" && mount -o remount,bind,ro \"\$4\" && shift 4 && exec \"\$@\"' filia-binds \
 $IMG/rootfs.ext4 $W/rootfs.ext4 $IMG/vmlinuz $W/vmlinuz \
-setpriv --reuid=$UIDSLOT --regid=$UIDSLOT --keep-groups --"
+setpriv --reuid=$slot --regid=$slot --keep-groups --"
+  fi
+  # shellcheck disable=SC2086
+  eval "set -- $pre"
+  # shellcheck disable=SC2086
+  ${EXEC:-} timeout -s KILL $((TIMEOUT + 60)) $SCOPE "$@" \
+    bwrap \
+    --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
+    $ROOTVIEW --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc --tmpfs /tmp \
+    --ro-bind "$rsrc" /vm/rootfs.ext4 --ro-bind "$ksrc" /vm/vmlinuz $BINDS \
+    --seccomp 9 \
+    -- $QEMU \
+      -nodefaults -no-user-config -display none -nic none -no-reboot \
+      -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
+      $DBG $M -cpu host,vmx=off,svm=off -smp 1 -m "$MEM" \
+      -kernel /vm/vmlinuz -append "$APPEND" \
+      $(disk root /vm/rootfs.ext4 on) $DEVS \
+    9<"$W/deny.bpf"
+}
+console() { # nr file: one virtio console writing into /vm/FILE
+  echo "-chardev file,id=c$1,path=/vm/$2 -device virtconsole,chardev=c$1,nr=$1"
+}
+
+# --- the sink VM (NET=1) -----------------------------------------------------
+SINK=""
+if [ "${NET:-0}" = 1 ]; then
+  SSLOT=""; [ -n "${UIDSLOT:-}" ] && SSLOT=$((UIDSLOT + 1))
+  BINDS="--bind $W/net /vm/net"
+  APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 filia.role=sink"
+  DEVS="-device $SER $(console 0 net/sink-control.log) $(console 1 net/sink-dns.log) $(console 2 net/sink-tcp.log) \
+-netdev stream,id=n0,server=on,addr.type=unix,addr.path=/vm/net/wire.sock \
+-object filter-dump,id=d0,netdev=n0,file=/vm/net/sink.pcap \
+-device $NETDEV,netdev=n0,mac=52:54:00:00:02:01"
+  # exec: $! is then the timeout process itself, and stopping it ends the
+  # whole chain down to QEMU (bubblewrap --die-with-parent)
+  (EXEC=exec launch "$SSLOT") >"$W/net/sink-qemu.log" 2>&1 &
+  SINK=$!
+  # the sample starts when the sink answers (its services are up)
+  i=0; until grep -q '^FILIA:sink ready' "$W/net/sink-control.log" 2>/dev/null; do
+    i=$((i + 1)); [ $i -lt 300 ] || { echo "sink VM did not come up:" >&2; cat "$W/net/sink-qemu.log" "$W/net/sink-control.log" >&2; exit 1; }
+    kill -0 $SINK 2>/dev/null || { echo "sink VM ended:" >&2; cat "$W/net/sink-qemu.log" "$W/net/sink-control.log" >&2; exit 1; }
+    sleep 0.05
+  done
+fi
+stop_sink() { [ -z "$SINK" ] || { kill $SINK 2>/dev/null || true; wait $SINK 2>/dev/null || true; SINK=""; }; }
+trap 'stop_sink; cleanup' EXIT
+
+# --- the sample VM -----------------------------------------------------------
+BINDS="--ro-bind $W/sample.raw /vm/sample.raw --bind $W/scratch.ext4 /vm/scratch.ext4 \
+--bind $W/results.raw /vm/results.raw --bind $W/control.log /vm/control.log \
+--bind $W/trace.log /vm/trace.log --bind $W/output.log /vm/output.log --bind $W/debug.log /vm/debug.log"
+APPEND=$SAMPLE_APPEND
+DEVS="$(disk sample /vm/sample.raw on) $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) \
+-device $SER $(console 0 control.log) $(console 1 trace.log) $(console 2 output.log)"
+if [ "${NET:-0}" = 1 ]; then
+  BINDS="$BINDS --bind $W/net /vm/net"
+  APPEND="$APPEND filia.net=1"
+  DEVS="$DEVS -netdev stream,id=n0,server=off,addr.type=unix,addr.path=/vm/net/wire.sock \
+-object filter-dump,id=d0,netdev=n0,file=/vm/net/sample.pcap \
+-device $NETDEV,netdev=n0,mac=52:54:00:12:34:56"
 fi
 T0=$(date +%s.%N)
 set +e
-# The seccomp filter is handed to bubblewrap as fd 9.
-# shellcheck disable=SC2046,SC2086
-eval "set -- $PRE"
-timeout -s KILL $((TIMEOUT + 60)) $SCOPE "$@" \
-  bwrap \
-  --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
-  $ROOTVIEW --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-  --dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc --tmpfs /tmp \
-  --ro-bind "$ROOT_SRC" /vm/rootfs.ext4 --ro-bind "$KERNEL_SRC" /vm/vmlinuz --ro-bind "$W/sample.raw" /vm/sample.raw \
-  --bind "$W/scratch.ext4" /vm/scratch.ext4 --bind "$W/results.raw" /vm/results.raw \
-  --bind "$W/control.log" /vm/control.log --bind "$W/trace.log" /vm/trace.log \
-  --bind "$W/output.log" /vm/output.log --bind "$W/debug.log" /vm/debug.log \
-  --seccomp 9 \
-  -- $QEMU \
-    -nodefaults -no-user-config -display none -nic none -no-reboot \
-    -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
-    $DBG $M -cpu host,vmx=off,svm=off -smp 1 -m "$MEM" \
-    -kernel /vm/vmlinuz -append "$APPEND" \
-    $(disk root /vm/rootfs.ext4 on) $(disk sample /vm/sample.raw on) \
-    $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) \
-    -device $SER \
-    -chardev file,id=c0,path=/vm/control.log -device virtconsole,chardev=c0,nr=0 \
-    -chardev file,id=c1,path=/vm/trace.log -device virtconsole,chardev=c1,nr=1 \
-    -chardev file,id=c2,path=/vm/output.log -device virtconsole,chardev=c2,nr=2 \
-  9<"$W/deny.bpf"
+launch "${UIDSLOT:-}"
 RC=$?
 set -e
 T1=$(date +%s.%N)
+stop_sink
 
 echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB)"
 echo "== control (kernel messages and FILIA: lines from init)"
@@ -181,6 +237,10 @@ echo "== trace: $(wc -l <"$W/trace.log") lines (escaped, last 5)"
 tail -5 "$W/trace.log" | cut -c1-200 | cat -v
 echo "== results (tar listing)"
 tar -tvf "$W/results.raw" 2>&1 | head -20 | cat -v
+if [ "${NET:-0}" = 1 ]; then
+  echo "== network (net-report.sh: both captures and the sink's logs)"
+  "$HERE/net-report.sh" "$W/net"
+fi
 [ -n "${DEBUG:-}" ] && { echo "== debug (serial, last 15 lines)"; tail -15 "$W/debug.log" | cat -v; }
 [ "${KEEP:-0}" = 1 ] && echo "kept: $W"
 exit 0

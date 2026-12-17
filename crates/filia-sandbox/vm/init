@@ -14,6 +14,9 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mountpoint -q /dev || mount -t devtmpfs dev /dev
+# what udev/systemd would create: programs expect /dev/stdin, /dev/fd ...
+ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout; ln -sf /proc/self/fd/2 /dev/stderr
 # Three channels to the host, so the program can never write control lines:
 # hvc0 control (root only), hvc1 the trace, hvc2 the program's own output.
 chmod 0600 /dev/hvc0; chown 1000:1000 /dev/hvc1 /dev/hvc2; chmod 0600 /dev/hvc1 /dev/hvc2
@@ -22,6 +25,14 @@ say "boot $(cut -d' ' -f1 /proc/uptime)"
 die() { say "error $*"; echo o >/proc/sysrq-trigger; sleep 5; poweroff -f; }
 
 arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^filia\.$1=//p" | head -1; }
+
+# The sink VM (network runs): its own script, root, until the host stops it.
+if [ "$(arg role)" = sink ]; then
+  mount -t tmpfs -o nosuid,nodev,size=16m run /run
+  mount -t tmpfs -o nosuid,nodev,size=16m tmp /tmp
+  exec /opt/filia/sink
+fi
+
 LEN=$(arg len); TYPE=$(arg type); TOOL=$(arg tool); LIMIT=$(arg timeout)
 case $LEN in ''|*[!0-9]*) die "bad length";; esac
 case $TYPE in ''|*[!a-z0-9]*) die "bad type";; esac
@@ -33,6 +44,17 @@ mount -t overlay overlay -o lowerdir=/,upperdir=/sandbox/scratch/upper,workdir=/
 R=/sandbox/root
 mount -t proc proc $R/proc; mount -t sysfs sys $R/sys; mount --bind /dev $R/dev
 mount -t tmpfs -o nosuid,nodev,size=64m tmp $R/tmp
+
+# The network (filia.net=1): a card that leads only to the sink VM, which
+# answers as gateway, DNS server and every other address.
+if [ "$(arg net)" = 1 ]; then
+  ip link set lo up && ip link set eth0 up && ip addr add 10.0.2.15/24 dev eth0 \
+    && ip route add default via 10.0.2.1 || say "error network"
+  echo "nameserver 10.0.2.1" >$R/etc/resolv.conf
+  echo "127.0.0.1 localhost" >$R/etc/hosts
+else
+  ip link set lo up
+fi
 
 # The sample: exactly LEN bytes from the raw disk, into the overlay.
 head -c "$LEN" /dev/vdb >"$R/sandbox/in/input.$TYPE" || die "copy in"
@@ -47,6 +69,7 @@ case $TOOL in
   unrar) set -- /usr/bin/unrar x -o+ "/sandbox/in/input.$TYPE" ;;
   open) set -- /opt/filia/open-one "/sandbox/in/input.$TYPE" 1 ;;
   probe) set -- /bin/sh -c 'cat /proc/version; ls -l /dev/kvm; ls /sys/class/net' ;;
+  netprobe) set -- /opt/filia/netprobe ;;   # a test program, see netprobe
   *) die "unknown tool" ;;
 esac
 say "start $TOOL"
