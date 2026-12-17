@@ -1301,7 +1301,11 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
         p["message"]
             .as_str()
             .unwrap()
-            .contains("no container engine found"),
+            .contains(if cfg!(target_os = "linux") {
+                "no container engine found"
+            } else {
+                "runs on Linux only"
+            }),
         "{p}"
     );
     assert_eq!(p["select"], "suspicious");
