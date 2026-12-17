@@ -831,7 +831,13 @@ fn config_is_discovered_in_the_current_folder() {
     t.write("lib/b.txt", b"same");
     t.write("lib/c.tmp", b"same");
     let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
+    // the folder as the process sees it (macOS: /private/var/…); Windows
+    // would add a \\?\ prefix, and its temp folder has no symlinks
+    let d = &if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        dir.path().canonicalize().unwrap()
+    };
     let lib = t.path("lib");
     std::fs::write(
         d.join("filia.toml"),
