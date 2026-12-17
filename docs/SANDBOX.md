@@ -251,3 +251,24 @@ lines in it, which is why it adds detail and refused attempts, while the diff gi
   (measured on files the static checks found clean). Running every media file, also clean ones,
   is `select = "all"`; worth it once VMs are in place.
 * Part of the scan as phase 5 (`[sandbox]`), not of `filia inspect`.
+
+## Tests that need the analysis machine (KVM, Kata Containers)
+
+CI (`sandbox` job) runs everything on Docker with runc. These need a machine with `/dev/kvm`
+and were not run yet. Setup: Docker, Kata Containers 3.x (`containerd-shim-kata-v2` on PATH,
+QEMU or Cloud Hypervisor), the repo built with `cargo build --release -p filia-cli`, `F=target/release/filia`.
+
+| # | Command | Expected |
+|---|---|---|
+| 1 | `ls -l /dev/kvm && $F sandbox check` | `Engine: docker`, runtimes listed; with only the shim on PATH, no Kata in the list is fine |
+| 2 | `$F sandbox build` | `Built filia-sandbox:<version>.` |
+| 3 | `$F sandbox open /tmp/a.tar` (a plain tar, no flags) | runs without `--allow-shared-kernel`; report header names runtime `io.containerd.kata.v2` (or `kata`); "nothing remarkable"; 3 runs (bsdtar, contents, 7z) |
+| 4 | `FILIA_SANDBOX_RUNTIME=io.containerd.kata.v2 FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` | all 6 pass in Kata VMs (the time-limit and disk-limit tests stop their runs) |
+| 5 | `$F sandbox open --engine podman --runtime kata /tmp/a.tar` | refused: "Kata Containers does not support Podman" |
+| 6 | Hostile samples: `$F sandbox open chain.tar symlink.zip outer2.zip --fail-on high` (chain of symlinks, symlink out, symlink in a tar inside a zip; build them as in `tests/engine.rs`) | exit 1; FM-103 `sandbox:link-out` for each, the last one by `contents` |
+| 7 | Inside the VM the host is not reachable: `$F sandbox open x.bin -- sh -c 'cat /proc/version; ls /dev/kvm; ip link 2>&1 # {in}'` | output shows the guest kernel (not the host's), no `/dev/kvm`, only `lo` |
+| 8 | Overhead: 20 small zips, `time $F sandbox run r.filia --select containers --parallel 1` then `--parallel 8` | per file ≈ (VM boot + 0.3 s) × programs; record the numbers in this file next to the runc figures above |
+| 9 | Kata VM cache (`[factory] vm_cache_number = 8` in Kata's configuration-qemu.toml, `kata-runtime factory init` running) and test 8 again | lower per-run time than test 8; no memory shared between runs (VM cache, not VM templating) |
+| 10 | Phase 5: `$F scan /data/sample -o r.filia --set inspect.enabled=true --set sandbox.enabled=true` | Overview card "Sandbox (phase 5)" status done; sandbox findings FM-100…110 with rule set `filia-sandbox@<version>`; a second `$F sandbox run r.filia` replaces, not doubles them |
+| 11 | Interrupt: start test 8, press Ctrl-C | "interrupted: removed N sandbox container(s)"; `docker ps -a --filter label=filia-sandbox=1` empty |
+| 12 | Media: a JPEG, PNG, MP4 and MP3 (`ffmpeg -f lavfi -i testsrc …`), and the same inside a RAR | each opened by its decoders (djpeg/ImageMagick/ExifTool/ffmpeg/ffprobe), the RAR's by `contents`; nothing remarkable |

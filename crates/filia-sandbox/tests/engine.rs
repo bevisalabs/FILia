@@ -9,7 +9,7 @@ use std::time::Duration;
 /// first), a missing engine or image fails the tests instead of skipping.
 fn ready() -> Option<Options> {
     let require = std::env::var("FILIA_SANDBOX_TESTS").is_ok_and(|v| v == "require");
-    let Some(e) = Engine::find(None) else {
+    let Some(mut e) = Engine::find(None) else {
         assert!(!require, "no container engine");
         eprintln!("skipped: no container engine");
         return None;
@@ -20,6 +20,8 @@ fn ready() -> Option<Options> {
         eprintln!("skipped: the sandbox image is missing (filia sandbox build)");
         return None;
     }
+    // e.g. io.containerd.kata.v2 on the analysis machine
+    e.runtime = std::env::var("FILIA_SANDBOX_RUNTIME").ok();
     let mut o = Options::new(e);
     o.timeout = Duration::from_secs(60);
     Some(o)
