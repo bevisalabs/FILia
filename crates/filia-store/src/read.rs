@@ -702,6 +702,7 @@ impl Store {
                 file_id: f.file as u64,
                 path,
                 reason: f.reason.clone(),
+                outcome: f.outcome.clone(),
             });
         }
         Ok(Some(crate::view::SandboxView {

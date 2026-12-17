@@ -147,6 +147,10 @@ pub enum Scope {
     /// Photos, videos, PDFs and archives by content, every file by name.
     #[default]
     Media,
+    /// Every file identified by content (its first bytes are a known
+    /// format: photo, video, PDF, archive, program), whatever its extension,
+    /// besides those of `media`; every file by name.
+    Content,
     /// Every file by name and content.
     All,
 }
@@ -233,14 +237,17 @@ pub struct Toggle {
 
 /// Which files phase 5 (the sandbox) opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum SandboxSelect {
     /// Files with a static finding of at least `min_severity`, or of one of
-    /// `also_rules` (needs `inspect.enabled`).
+    /// `also_rules` / `also_signals` (needs `inspect.enabled`).
     #[default]
     Suspicious,
     /// Archives, compressed files and PDFs, by their first bytes.
     Containers,
+    /// Every archive, PDF and media file the inspection reads by content
+    /// (`inspect.scope`); files not fully inspected and flagged ones first.
+    InScope,
     /// Every file.
     All,
 }
@@ -250,6 +257,7 @@ impl SandboxSelect {
         match self {
             Self::Suspicious => "suspicious",
             Self::Containers => "containers",
+            Self::InScope => "in-scope",
             Self::All => "all",
         }
     }
@@ -290,14 +298,31 @@ impl MinSeverity {
 /// The programs the sandbox can open files with (`filia sandbox open --tool`).
 pub const SANDBOX_TOOLS: &[&str] = &["unzip", "7z", "bsdtar", "unrar", "pdfdetach", "pdftotext"];
 
-/// Rules whose findings send a file to the sandbox at any severity, by
-/// default the archive findings: an archive disguised as a photo, appended
-/// to one or inside its metadata, archives and compressed files (FM-060…),
-/// files attached to PDFs. (Disguised programs and documents are high
-/// findings anyway; incomplete checks — an archive not opened or a PDF not
-/// fully checked (FM-066), a guard stop (FM-024), an encrypted PDF (FM-078) —
-/// are medium, so `min_severity = "medium"` selects them.)
-pub const DEFAULT_SANDBOX_RULES: &[&str] = &["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"];
+/// Signals whose findings send a file to the sandbox at any severity, by
+/// default those of archives: an archive disguised as a photo, appended to
+/// one or inside its metadata (`*:archive`), archives and compressed files
+/// and everything about unpacking them, also archives not opened
+/// (`container:*`, `unpack:*`), files attached to PDFs and PDFs not fully
+/// checked. Signals are the facts behind the rules (`signals = […]` in the
+/// rule files), so the selection follows the rules when their ids change.
+pub const DEFAULT_SANDBOX_SIGNALS: &[&str] = &[
+    "*:archive",
+    "container:*",
+    "unpack:*",
+    "pdf:embedded-file",
+    "pdf:uninspected",
+];
+
+/// Whether `text` matches `pattern`, where one `*` matches any run of
+/// characters.
+pub fn wildcard(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((pre, post)) => {
+            text.len() >= pre.len() + post.len() && text.starts_with(pre) && text.ends_with(post)
+        }
+    }
+}
 
 /// `[sandbox]`: phase 5, after the static scan: open the selected files with
 /// the real programs in throw-away VMs or containers (the `filia sandbox`
@@ -310,15 +335,20 @@ pub struct Sandbox {
     /// `select = "suspicious"`: files with a finding at least this severe.
     pub min_severity: MinSeverity,
     /// `select = "suspicious"`: also files with a finding of one of these
-    /// rules, at any severity. A trailing `*` matches any rest of the id.
+    /// rules, at any severity. A `*` matches any rest of the id.
     pub also_rules: Vec<String>,
-    /// At most this many files go to the sandbox (the most severe first);
-    /// 0 = no limit.
-    pub max_files: u64,
+    /// `select = "suspicious"`: also files with a finding raised by one of
+    /// these signals, at any severity (`*` matches any part).
+    pub also_signals: Vec<String>,
+    /// Time budget of the phase: no file is started after it (those in
+    /// progress finish); the files not reached are listed. 0 = no limit.
+    #[serde(deserialize_with = "de_max_time")]
+    pub max_time: u64,
     /// `"auto"` (podman if installed, else docker), `"podman"` or `"docker"`.
     pub engine: String,
-    /// OCI runtime: `"auto"` (Kata Containers, a VM per run), or a name such
-    /// as `"kata"`, `"runsc"` (gVisor), `"runc"`.
+    /// OCI runtime: `"auto"` (Kata Containers if the engine has it, else
+    /// gVisor, else the engine's default), or a name such as `"kata"`,
+    /// `"runsc"` (gVisor), `"runc"`.
     pub runtime: String,
     /// Also run without a VM per run (gVisor or the host kernel).
     pub allow_shared_kernel: bool,
@@ -332,7 +362,7 @@ pub struct Sandbox {
     /// Stop a run that writes more than this many bytes; 0 = no limit.
     #[serde(deserialize_with = "de_disk")]
     pub disk: u64,
-    /// Runs at the same time; 0 = number of CPUs.
+    /// Runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB), at least 1.
     pub parallel: usize,
 }
 
@@ -342,11 +372,12 @@ impl Default for Sandbox {
             enabled: false,
             select: SandboxSelect::Suspicious,
             min_severity: MinSeverity::Medium,
-            also_rules: DEFAULT_SANDBOX_RULES
+            also_rules: Vec::new(),
+            also_signals: DEFAULT_SANDBOX_SIGNALS
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-            max_files: 0,
+            max_time: 0,
             engine: "auto".into(),
             runtime: "auto".into(),
             allow_shared_kernel: false,
@@ -362,27 +393,43 @@ impl Default for Sandbox {
 impl Sandbox {
     /// Whether a finding of `rule` matches `also_rules`.
     pub fn matches_rule(&self, rule: &str) -> bool {
-        self.also_rules.iter().any(|p| match p.strip_suffix('*') {
-            Some(prefix) => rule.starts_with(prefix),
-            None => rule == p,
-        })
+        self.also_rules.iter().any(|p| wildcard(p, rule))
     }
 
-    /// The selection in words, e.g. "suspicious: a finding of at least
-    /// medium severity, or of FM-00*, FM-06*".
+    /// Whether one of `signals` matches `also_signals`.
+    pub fn matches_signals(&self, signals: &[String]) -> bool {
+        self.also_signals
+            .iter()
+            .any(|p| signals.iter().any(|s| wildcard(p, s)))
+    }
+
+    /// The selection in words, e.g. "suspicious: a static finding of at
+    /// least medium severity, or of the signals *:archive, unpack:*".
     pub fn describe_selection(&self) -> String {
         match self.select {
-            SandboxSelect::Suspicious if self.also_rules.is_empty() => format!(
-                "suspicious: a static finding of at least {} severity",
-                self.min_severity.as_str()
-            ),
-            SandboxSelect::Suspicious => format!(
-                "suspicious: a static finding of at least {} severity, or of {}",
-                self.min_severity.as_str(),
-                self.also_rules.join(", ")
-            ),
+            SandboxSelect::Suspicious => {
+                let mut also = Vec::new();
+                if !self.also_rules.is_empty() {
+                    also.push(format!("of the rules {}", self.also_rules.join(", ")));
+                }
+                if !self.also_signals.is_empty() {
+                    also.push(format!("of the signals {}", self.also_signals.join(", ")));
+                }
+                let mut t = format!(
+                    "suspicious: a static finding of at least {} severity",
+                    self.min_severity.as_str()
+                );
+                if !also.is_empty() {
+                    t.push_str(", or ");
+                    t.push_str(&also.join(" or "));
+                }
+                t
+            }
             SandboxSelect::Containers => {
                 "containers: archives, compressed files and PDFs".to_string()
+            }
+            SandboxSelect::InScope => {
+                "in-scope: every archive, PDF and media file inspected by content, not fully inspected and flagged ones first".to_string()
             }
             SandboxSelect::All => "all files".to_string(),
         }
@@ -460,7 +507,8 @@ pub const KEYS: &[&str] = &[
     "sandbox.select",
     "sandbox.min_severity",
     "sandbox.also_rules",
-    "sandbox.max_files",
+    "sandbox.also_signals",
+    "sandbox.max_time",
     "sandbox.engine",
     "sandbox.runtime",
     "sandbox.allow_shared_kernel",
@@ -561,6 +609,13 @@ fn de_sandbox_timeout<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> 
     d.deserialize_any(NumberOrText(
         parse_duration,
         "a duration: seconds or \"5m\"",
+    ))
+}
+
+fn de_max_time<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_duration,
+        "a duration: seconds or \"8h\"; 0 = no limit",
     ))
 }
 
@@ -897,10 +952,22 @@ impl Config {
             }
         }
         for r in &sb.also_rules {
-            let id = r.strip_suffix('*').unwrap_or(r);
+            let id = r.replacen('*', "", 1);
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return Err(format!(
                     "sandbox.also_rules: {r:?} is not a rule id (e.g. \"FM-063\", or \"FM-06*\" for every id that starts so)"
+                ));
+            }
+        }
+        for r in &sb.also_signals {
+            let sig = r.replacen('*', "", 1);
+            if sig.is_empty()
+                || !sig
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))
+            {
+                return Err(format!(
+                    "sandbox.also_signals: {r:?} is not a signal (e.g. \"unpack:closed\", or \"unpack:*\"; one * at most)"
                 ));
             }
         }
@@ -1081,7 +1148,7 @@ impl Config {
             && !self.inspect.enabled
         {
             v.push(
-                "sandbox.select = \"suspicious\" needs the static findings: set inspect.enabled = true, or select \"containers\" or \"all\""
+                "sandbox.select = \"suspicious\" needs the static findings: set inspect.enabled = true, or select \"containers\", \"in-scope\" or \"all\""
                     .to_string(),
             );
         }
@@ -1256,6 +1323,11 @@ pub fn template(preset: Preset) -> String {
         .replace("{{enabled}}", &enabled.to_string())
         .replace("{{scope}}", scope)
         .replace("{{open_archives}}", &open.to_string())
+        .replace("{{sandbox}}", "false")
+        .replace("{{select}}", "suspicious")
+        .replace("{{max_time}}", &format!("{:<21}", "0"))
+        .replace("{{engine}}", "auto")
+        .replace("{{runtime}}", "auto")
 }
 
 #[cfg(test)]

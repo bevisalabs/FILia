@@ -59,7 +59,8 @@ enabled = true
 select = "containers"
 min_severity = "high"
 also_rules = ["FM-063", "FM-00*"]
-max_files = 50
+also_signals = ["unpack:*"]
+max_time = "8h"
 engine = "podman"
 runtime = "runsc"
 allow_shared_kernel = true
@@ -86,6 +87,7 @@ split_rules = true
     assert!(c.sandbox.enabled);
     assert_eq!(c.sandbox.select, SandboxSelect::Containers);
     assert_eq!(c.sandbox.min_severity, MinSeverity::High);
+    assert_eq!(c.sandbox.max_time, 8 * 3600);
     assert_eq!(c.sandbox.timeout, 120);
     assert_eq!(c.sandbox.disk, 1 << 30);
     assert_eq!(c.sandbox.tools, ["7z", "pdfdetach"]);
@@ -439,7 +441,7 @@ fn errors_are_worded_for_people() {
     let e = err("version = 1\n[inspect]\nscope = \"everything\"\n");
     assert!(
         e.contains(
-            "inspect.scope: \"everything\" is not one of the choices: use \"media\" or \"all\""
+            "inspect.scope: \"everything\" is not one of the choices: use one of \"media\", \"content\", \"all\""
         ),
         "{e}"
     );
@@ -479,7 +481,9 @@ fn sandbox_and_serve_defaults() {
     assert!(!s.enabled);
     assert_eq!(s.select, SandboxSelect::Suspicious);
     assert_eq!(s.min_severity, MinSeverity::Medium);
-    assert_eq!(s.also_rules, DEFAULT_SANDBOX_RULES);
+    assert!(s.also_rules.is_empty());
+    assert_eq!(s.also_signals, DEFAULT_SANDBOX_SIGNALS);
+    assert_eq!(s.max_time, 0);
     assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("auto", "auto"));
     assert!(!s.allow_shared_kernel);
     assert_eq!(
@@ -517,7 +521,17 @@ fn sandbox_and_serve_values_are_checked() {
         ("[sandbox]\nmemory = \"lots\"", "sandbox.memory"),
         ("[sandbox]\nmemory = \"0g\"", "sandbox.memory"),
         ("[sandbox]\ndisk = \"big\"", "is not a size"),
-        ("[sandbox]\nmax_files = -1", "sandbox.max_files"),
+        ("[sandbox]\nmax_time = \"a while\"", "is not a duration"),
+        ("[sandbox]\nselect = \"inscope\"", "sandbox.select"),
+        (
+            "[sandbox]\nalso_signals = [\"a*b*\"]",
+            "sandbox.also_signals",
+        ),
+        ("[sandbox]\nalso_signals = [\"\"]", "sandbox.also_signals"),
+        (
+            "[sandbox]\nmax_files = 3",
+            "unknown key `sandbox.max_files`",
+        ),
         (
             "[serve]\nbind = \"0.0.0.0\"",
             "serve.bind: 0.0.0.0 is not a loopback address",
@@ -536,6 +550,11 @@ fn sandbox_and_serve_values_are_checked() {
         c.apply_set("serve.bind=\"10.0.0.1\"", Path::new("/"))
             .is_err()
     );
+    c.apply_set("sandbox.select=in-scope", Path::new("/"))
+        .unwrap();
+    assert_eq!(c.sandbox.select, SandboxSelect::InScope);
+    c.apply_set("sandbox.max_time=8h", Path::new("/")).unwrap();
+    assert_eq!(c.sandbox.max_time, 8 * 3600);
     c.apply_set("sandbox.select=all", Path::new("/")).unwrap();
     assert_eq!(c.sandbox.select, SandboxSelect::All);
     c.apply_set("sandbox.disk=\"2GiB\"", Path::new("/"))
@@ -561,31 +580,42 @@ fn sandbox_selection_needs_the_static_findings_when_suspicious() {
 }
 
 #[test]
-fn sandbox_rules_match_exactly_or_by_prefix() {
+fn sandbox_selection_by_rules_and_signals() {
     let s = Sandbox::default();
-    for (rule, want) in [
-        ("FM-001", false),
-        ("FM-005", true),
-        ("FM-007", false),
-        ("FM-012", true),
-        ("FM-013", false),
-        ("FM-063", true),
-        ("FM-073", true),
-        ("FM-070", false),
-        ("FM-0", false),
-        ("XX-001", false),
+    // no rule ids by default: the archive signals select
+    assert!(!s.matches_rule("FM-060"));
+    let sig = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    for (signals, want) in [
+        (sig(&["container:zip"]), true),
+        (sig(&["unpack:closed"]), true),
+        (sig(&["disguised:archive"]), true),
+        (sig(&["trailing:archive"]), true),
+        (sig(&["pdf:embedded-file"]), true),
+        (sig(&["pdf:uninspected"]), true),
+        (sig(&["disguised:executable"]), false),
+        (sig(&["pdf:javascript"]), false),
+        (Vec::new(), false),
     ] {
-        assert_eq!(s.matches_rule(rule), want, "{rule}");
+        assert_eq!(s.matches_signals(&signals), want, "{signals:?}");
     }
-    assert!(
-        s.describe_selection()
-            .starts_with("suspicious: a static finding of at least medium")
-    );
-    let none = Sandbox {
-        also_rules: Vec::new(),
+    let by_id = Sandbox {
+        also_rules: vec!["FM-06*".into(), "FM-005".into()],
         ..Sandbox::default()
     };
-    assert!(!none.matches_rule("FM-060"));
+    for (rule, want) in [
+        ("FM-005", true),
+        ("FM-063", true),
+        ("FM-0", false),
+        ("FM-070", false),
+        ("XX-001", false),
+    ] {
+        assert_eq!(by_id.matches_rule(rule), want, "{rule}");
+    }
+    assert!(wildcard("*:archive", "embedded:archive"));
+    assert!(!wildcard("*:archive", "archive"));
+    assert!(s.describe_selection().starts_with(
+        "suspicious: a static finding of at least medium severity, or of the signals *:archive"
+    ));
 }
 
 #[test]

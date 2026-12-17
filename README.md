@@ -140,9 +140,9 @@ file and unpacks archives.
 |---|---|
 | `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
 | `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
-| `[inspect]` | `enabled` (`false`), `scope` (`"media"` or `"all"`), `rules` (`[]`), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
+| `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
 | `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
-| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (the archive findings), `max_files` (`0` = all), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
+| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
 | `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
 
@@ -288,20 +288,6 @@ filia rules test detect/                          # run the FILia-detect test ca
 (from `-c`, `./filia.toml` or `--set`), so `filia inspect` and a scan with
 `inspect.enabled = true` check the same way. `inspect.scope = "all"` checks every file by
 content, not only photos, videos, PDFs and archives.
-### Sandbox: open archives with the real programs (optional add-on, off by default)
-
-`filia sandbox` opens an archive or PDF with unzip, 7-Zip, bsdtar, unrar or poppler inside a
-throw-away container (podman or docker, no network, no capabilities, an unprivileged user) and
-reports what opening it tried to do: change files outside the target folder or the canary files
-in a fake home folder, make links out of it, start programs, open network connections, crash.
-Nothing else in FILia uses it. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
-
-```sh
-filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network
-filia sandbox open suspicious.zip invoice.rar --fail-on high   # a VM per run (Kata Containers);
-                                              # --allow-shared-kernel without it
-filia sandbox run scan.filia --select suspicious # after `scan --inspect`: adds the findings to the result
-```
 
 The rules come from the separate repository
 [FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
@@ -351,36 +337,41 @@ agree, and prints the recommended `[performance]` keys.
 
 ### Sandbox (phase 5, optional, after the static scan)
 
-The static checks never run the files. The sandbox add-on (`filia sandbox`, developed separately,
-[docs/SANDBOX.md](https://github.com/mrwiora/FILia/pull/9)) opens files with the real programs
-(unzip, 7z, bsdtar, unrar, poppler) in throw-away VMs or containers without network, and reports
-what opening them tried to change, start or connect to. In a scan it is phase 5, after the static
-scan, on a selection of the files:
+The static checks never run the files. The sandbox (`filia-sandbox`, [docs/SANDBOX.md](docs/SANDBOX.md))
+opens files with the real programs (unzip, 7z, bsdtar, unrar, poppler) in throw-away VMs or
+containers without network (podman or docker; Kata Containers for a VM per run), and reports
+what opening them tried to change, start or connect to: files changed outside the target folder
+or in a fake home folder, links out of it, programs started, network attempts, crashes
+(findings FM-100 … FM-111, category `sandbox`). In a scan it is phase 5, after the static scan,
+on a selection of the files:
 
 ```toml
 [sandbox]
 enabled = true
-select = "suspicious"        # a static finding of at least min_severity, or of also_rules
-min_severity = "medium"
-also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]   # the archive findings, any severity
-max_files = 0                # 0 = no limit; otherwise the most severe first
+select = "suspicious"        # or "containers", "in-scope", "all"
+min_severity = "medium"      # suspicious: a static finding at least this severe, or one raised by
+also_signals = ["*:archive", "container:*", "unpack:*", "pdf:embedded-file", "pdf:uninspected"]
+max_time = "8h"              # time budget; files not reached are listed; 0 = no limit
 ```
 
-With the defaults, `"suspicious"` also takes every file whose static check was incomplete: an
-archive that was not opened and a PDF that was not fully checked (FM-066), a check stopped at a
-guard (FM-024) and an encrypted PDF (FM-078) are medium findings. `select = "containers"` takes every archive, compressed file and PDF (by their first bytes),
-`"all"` every file (slow: about a second per file and program). `"suspicious"` needs
-`inspect.enabled = true`. Identical copies and hardlinks are opened once. `engine`, `runtime`
-(`"auto"`: Kata Containers, a VM per run), `allow_shared_kernel`, `tools`, `timeout`, `memory`,
-`disk` and `parallel` are the settings of `filia sandbox open`.
+`"in-scope"` takes every archive, PDF and media file the inspection reads by content, those whose
+static check was incomplete (archive not opened, PDF not fully read) first, then the flagged ones.
+`"containers"` takes archives, compressed files and PDFs (by their first bytes), `"all"` every
+file. Identical copies and hardlinks are opened once. `engine`, `runtime` (`"auto"`: Kata
+Containers if there, else gVisor), `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`
+and `parallel` set up the runs.
 
-**This build has no sandbox runner.** With `enabled = true` the scan computes the selection,
-prints it, and records it in the result (`sandbox` in the JSON report, the **Sandbox (phase 5)**
-card on the Overview page): which files would be opened and why, with the status "not available
-in this build". Nothing is opened. Once the add-on is merged, the same configuration runs it.
-To run the sandbox later on an existing result, the proposed command is `filia sandbox run
-RESULT.filia [--select suspicious|containers|all] [--min SEV]` (in the add-on's namespace; not
-part of this build).
+Once per analysis machine: `filia sandbox check` (engine, runtimes, image, and whether phase 5
+can run with your settings) and `filia sandbox build` (the image; the only step that needs the
+network). If the sandbox cannot run during a scan (no engine, no image, no VM runtime), the
+static result is still written, it says that the dynamic check did not run and why (the
+**Sandbox (phase 5)** card, `sandbox` in the JSON report), and the exit status is 1.
+
+```sh
+filia sandbox open suspicious.zip invoice.rar --fail-on high   # one-off, same [sandbox] settings
+filia sandbox run scan.filia --dry-run      # phase 5 on an earlier result: what it would open
+filia sandbox run scan.filia                # ... and run it, adding the findings to the result
+```
 
 ## Changing the UI
 
@@ -433,7 +424,7 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
 | `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion or the table they belong in, errors worded for people, `version`, reserved tables, the `[sandbox]` and `[serve]` keys and their checks (engine, runtime, tools, rule patterns, memory, loopback only), the sandbox selection needing the inspection, path resolution, `--set`, precedence, hashes stable across key order and comments (with `[sandbox]`, without `[serve]`), the `config init` presets and the short file of its answers |
-| `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity and rules, most severe first, `max_files`, containers by their first bytes, all files, identical copies once; without a runner nothing is opened and the selection is recorded; a runner's findings join the result |
+| `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity, signals and rules, containers by their first bytes, in-scope (incomplete checks first, by content with `scope = "content"`), all files, identical copies once, earlier sandbox findings ignored; without an engine nothing is opened and the selection is recorded as `not-run`; a runner's findings and rules join the result; files beyond `max_time` are `not-reached`; the sandbox ids are not used by the bundled rules |
 | `filia-web/src/live.rs` (unit) | The live state: phases, rates and ETA, findings counted with the most severe kept, the sandbox phase and the end states |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
 | `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, scan parameters and times on the Overview (also for results without them), a replaced result file is reopened, export page; the live page of a running scan (`/api/live`, results answered only once written) |

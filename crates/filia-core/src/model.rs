@@ -553,20 +553,30 @@ pub struct ScanReport {
 /// Phase 5 of a scan: the files selected for the sandbox, and its outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPhase {
-    /// `suspicious`, `containers` or `all`.
+    /// `suspicious`, `containers`, `in-scope` or `all`.
     pub select: String,
     /// The selection in words.
     pub selection: String,
-    /// `not-available` (no sandbox runner in this build: nothing was opened),
-    /// `done` or `failed`.
+    /// `done` (every selected file opened), `partial` (the time budget
+    /// `sandbox.max_time` ran out: some files were not reached), `not-run`
+    /// (no container engine, image or VM runtime: nothing was opened, the
+    /// static result stands alone), `failed`; `not-available` in results of
+    /// builds without the sandbox.
     pub status: String,
     /// What happened, for people.
     pub message: String,
-    /// Files that matched the selection (before `max_files`).
+    /// Files that matched the selection.
     pub matched: u64,
-    /// The files sent (or, without a runner, that would be sent), most
-    /// severe first.
+    /// The selected files, in the order they were sent (the most suspicious
+    /// first), each with what became of it.
     pub files: Vec<SandboxFile>,
+}
+
+impl SandboxPhase {
+    /// Whether the dynamic check ran (fully or until its time budget).
+    pub fn ran(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "partial")
+    }
 }
 
 /// One file of phase 5.
@@ -575,6 +585,11 @@ pub struct SandboxFile {
     pub file: FileId,
     /// Why it was selected, e.g. "FM-001 (high)", "zip archive", "all files".
     pub reason: String,
+    /// What became of it: `opened`, `not-reached` (time budget), `error`
+    /// (no program could open it, or it was gone); empty when the phase did
+    /// not run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
 }
 
 /// The fully resolved scan configuration stored with a result, so the result

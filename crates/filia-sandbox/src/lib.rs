@@ -368,7 +368,7 @@ impl Options {
 pub struct Finding {
     /// Signal name, e.g. `sandbox:canary`.
     pub signal: String,
-    /// Proposed rule ID (FM-080 to FM-090; to be added to FILia-detect).
+    /// Rule id, FM-100 to FM-119 (category `sandbox`, see [`RULES`]).
     pub rule: String,
     pub severity: Severity,
     /// The program that was running.
@@ -918,9 +918,7 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
     findings.extend(judge_links(&tool.name, &escapes, &trace));
     if disk_limit {
         findings.push(finding(
-            "FM-087",
             "sandbox:disk-limit",
-            Severity::Medium,
             &tool.name,
             format!(
                 "{} was stopped after writing more than {} bytes",
@@ -945,18 +943,13 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
     Ok((run, findings))
 }
 
-fn finding(
-    rule: &str,
-    signal: &str,
-    severity: Severity,
-    tool: &str,
-    detail: String,
-    evidence: Vec<String>,
-) -> Finding {
+/// A finding of `signal`; its rule and severity come from [`RULES`].
+fn finding(signal: &str, tool: &str, detail: String, evidence: Vec<String>) -> Finding {
+    let rule = rule_of(signal).expect("every signal has a rule in RULES");
     Finding {
         signal: signal.into(),
-        rule: rule.into(),
-        severity,
+        rule: rule.id.into(),
+        severity: rule.severity,
         tool: tool.into(),
         detail,
         evidence: evidence.into_iter().take(20).collect(),
@@ -991,9 +984,7 @@ pub fn judge(
     let show = |c: &diff::Change| format!("{} {}", c.verb(), c.path);
     if !changes.home.is_empty() {
         f.push(finding(
-            "FM-080",
             "sandbox:canary",
-            Severity::High,
             tool,
             format!(
                 "opening the file with {tool} changed the home folder: {}",
@@ -1004,9 +995,7 @@ pub fn judge(
     }
     if !changes.outside.is_empty() {
         f.push(finding(
-            "FM-081",
             "sandbox:write-outside",
-            Severity::High,
             tool,
             format!(
                 "{tool} changed {} place(s) outside the target folder, e.g. {}",
@@ -1032,9 +1021,7 @@ pub fn judge(
     if !attempts.is_empty() {
         let a = attempts[0];
         f.push(finding(
-            "FM-082",
             "sandbox:write-attempt",
-            Severity::High,
             tool,
             format!(
                 "{tool} tried to write outside the target folder {} time(s), e.g. {} {} ({})",
@@ -1062,9 +1049,7 @@ pub fn judge(
             }
         }
         f.push(finding(
-            "FM-084",
             "sandbox:exec",
-            Severity::High,
             tool,
             format!(
                 "opening the file with {tool} started or tried to start other programs: {}",
@@ -1085,9 +1070,7 @@ pub fn judge(
             }
         }
         f.push(finding(
-            "FM-090",
             "sandbox:escape-call",
-            Severity::High,
             tool,
             format!(
                 "{tool} made system calls that only an escape attempt needs: {}",
@@ -1108,9 +1091,7 @@ pub fn judge(
             }
         }
         f.push(finding(
-            "FM-085",
             "sandbox:net",
-            Severity::High,
             tool,
             if targets.is_empty() {
                 format!(
@@ -1143,9 +1124,7 @@ pub fn judge(
     }
     if !crashes.is_empty() {
         f.push(finding(
-            "FM-086",
             "sandbox:crash",
-            Severity::Medium,
             tool,
             format!(
                 "{tool} crashed on the file ({}): a sign of data made to break it",
@@ -1162,9 +1141,7 @@ pub fn judge(
     }
     if timed_out {
         f.push(finding(
-            "FM-087",
             "sandbox:timeout",
-            Severity::Medium,
             tool,
             format!(
                 "{tool} was stopped after {} s, the time limit",
@@ -1175,9 +1152,7 @@ pub fn judge(
     }
     if out_of_memory {
         f.push(finding(
-            "FM-087",
             "sandbox:oom",
-            Severity::Medium,
             tool,
             format!(
                 "{tool} was stopped at the memory limit ({})",
@@ -1188,18 +1163,14 @@ pub fn judge(
     }
     if let Some(code @ (126 | 127)) = exit_code {
         f.push(finding(
-            "FM-088",
             "sandbox:not-run",
-            Severity::Medium,
             tool,
             format!("{tool} could not be started in the sandbox (exit status {code}): the file was not checked with it"),
             Vec::new(),
         ));
     } else if trace.lines == 0 && !timed_out {
         f.push(finding(
-            "FM-088",
             "sandbox:no-trace",
-            Severity::Medium,
             tool,
             format!("no system-call log came back from the {tool} run: the monitor did not work, only the file changes were checked"),
             Vec::new(),
@@ -1207,9 +1178,7 @@ pub fn judge(
     }
     if !changes.temp.is_empty() {
         f.push(finding(
-            "FM-089",
             "sandbox:temp-files",
-            Severity::Info,
             tool,
             format!(
                 "{tool} left {} file(s) in temporary folders",
@@ -1222,9 +1191,7 @@ pub fn judge(
         *c != 0 && *c != 126 && *c != 127 && !timed_out && !out_of_memory && main_signal.is_none()
     }) {
         f.push(finding(
-            "FM-089",
             "sandbox:tool-error",
-            Severity::Info,
             tool,
             format!("{tool} ended with exit status {code} (warnings, a damaged file, or a refused entry)"),
             Vec::new(),
@@ -1267,9 +1234,7 @@ pub fn judge_links(
         let count = evidence.len() as u64 + more;
         let first = evidence[0].clone();
         f.push(finding(
-            "FM-083",
             "sandbox:link-out",
-            Severity::High,
             tool,
             format!("{tool} made {count} link(s) pointing out of the target folder, e.g. {first}"),
             evidence,
@@ -1278,9 +1243,7 @@ pub fn judge_links(
     if !tried.is_empty() {
         let first = tried[0].clone();
         f.push(finding(
-            "FM-083",
             "sandbox:link-out-attempt",
-            Severity::Medium,
             tool,
             format!(
                 "{tool} tried {} time(s) to make a link pointing out of the target folder, which failed, e.g. {first}",
@@ -1315,64 +1278,121 @@ pub fn ruleset() -> String {
     format!("{RULESET}@{}", filia_core::VERSION)
 }
 
-/// Title and description of each sandbox rule (IDs proposed for FILia-detect).
-pub const RULES: &[(&str, &str, &str)] = &[
-    (
-        "FM-080",
-        "Opening the file changed the home folder",
-        "A canary file in the sandbox's home folder (shell profiles, SSH keys, autostart and Startup folders) was added, changed or deleted while a program opened the file.",
-    ),
-    (
-        "FM-081",
-        "Opening the file changed files outside the target folder",
-        "The container's file system, seen from outside, changed outside the extraction folder: path traversal or a planted file.",
-    ),
-    (
-        "FM-082",
-        "Opening the file tried to write outside the target folder",
-        "A program tried to create, change or delete files outside the extraction folder, also when the attempt was refused.",
-    ),
-    (
-        "FM-083",
-        "A link pointing out of the target folder",
-        "A symbolic or hard link left in, or made in, the extraction folder ends outside it (or loops): the next step that writes through it lands elsewhere.",
-    ),
-    (
-        "FM-084",
-        "Opening the file started other programs",
-        "An archive or document program started, or tried to start, another program.",
-    ),
-    (
-        "FM-085",
-        "Opening the file used the network",
-        "A program opened network sockets or tried to connect, although the sandbox has no network.",
-    ),
-    (
-        "FM-086",
-        "A program crashed on the file",
-        "A program was killed by a signal such as SIGSEGV or SIGABRT: data made to break it, or an exploit that failed here.",
-    ),
-    (
-        "FM-087",
-        "A program was stopped at a limit",
-        "The time, memory or disk limit of the sandbox stopped a program: a bomb, or an endless loop.",
-    ),
-    (
-        "FM-088",
-        "The sandbox could not check the file",
-        "A program could not be started, or no system-call log came back: the file was not checked by it.",
-    ),
-    (
-        "FM-089",
-        "Notes from the sandbox",
-        "Files left in temporary folders, or a program ended with an error status.",
-    ),
-    (
-        "FM-090",
-        "A system call that only an escape attempt needs",
-        "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs.",
-    ),
+/// The rule category of the sandbox findings (FILia's own rules, not a
+/// FILia-detect ruleset).
+pub const CATEGORY: &str = "sandbox";
+/// The ids reserved for [`CATEGORY`]; the bundled rules use FM-001…FM-099.
+pub const IDS: (u32, u32) = (100, 119);
+
+/// One sandbox rule: one id, one severity, the signals that raise it.
+#[derive(Debug, Clone, Copy)]
+pub struct Rule {
+    pub id: &'static str,
+    pub severity: Severity,
+    /// Signal names without the `sandbox:` prefix.
+    pub signals: &'static [&'static str],
+    pub title: &'static str,
+    pub description: &'static str,
+}
+
+/// Every sandbox rule (category [`CATEGORY`], ids [`IDS`]).
+pub const RULES: &[Rule] = &[
+    Rule {
+        id: "FM-100",
+        severity: Severity::High,
+        signals: &["canary"],
+        title: "Opening the file changed the home folder",
+        description: "A canary file in the sandbox's home folder (shell profiles, SSH keys, autostart and Startup folders) was added, changed or deleted while a program opened the file.",
+    },
+    Rule {
+        id: "FM-101",
+        severity: Severity::High,
+        signals: &["write-outside"],
+        title: "Opening the file changed files outside the target folder",
+        description: "The container's file system, seen from outside, changed outside the extraction folder: path traversal or a planted file.",
+    },
+    Rule {
+        id: "FM-102",
+        severity: Severity::High,
+        signals: &["write-attempt"],
+        title: "Opening the file tried to write outside the target folder",
+        description: "A program tried to create, change or delete files outside the extraction folder, also when the attempt was refused.",
+    },
+    Rule {
+        id: "FM-103",
+        severity: Severity::High,
+        signals: &["link-out"],
+        title: "A link pointing out of the target folder",
+        description: "A symbolic or hard link left in, or made in, the extraction folder ends outside it (or loops): the next step that writes through it lands elsewhere.",
+    },
+    Rule {
+        id: "FM-104",
+        severity: Severity::Medium,
+        signals: &["link-out-attempt"],
+        title: "An attempt to make a link pointing out of the target folder",
+        description: "A program tried to make a symbolic or hard link that ends outside the extraction folder, and the call failed: nothing was left behind, but the file asked for it.",
+    },
+    Rule {
+        id: "FM-105",
+        severity: Severity::High,
+        signals: &["exec"],
+        title: "Opening the file started other programs",
+        description: "An archive or document program started, or tried to start, another program.",
+    },
+    Rule {
+        id: "FM-106",
+        severity: Severity::High,
+        signals: &["net"],
+        title: "Opening the file used the network",
+        description: "A program opened network sockets or tried to connect, although the sandbox has no network.",
+    },
+    Rule {
+        id: "FM-107",
+        severity: Severity::Medium,
+        signals: &["crash"],
+        title: "A program crashed on the file",
+        description: "A program was killed by a signal such as SIGSEGV or SIGABRT: data made to break it, or an exploit that failed here.",
+    },
+    Rule {
+        id: "FM-108",
+        severity: Severity::Medium,
+        signals: &["timeout", "oom", "disk-limit"],
+        title: "A program was stopped at a limit",
+        description: "The time, memory or disk limit of the sandbox stopped a program: a bomb, or an endless loop.",
+    },
+    Rule {
+        id: "FM-109",
+        severity: Severity::Medium,
+        signals: &["not-run", "no-trace"],
+        title: "The sandbox could not check the file",
+        description: "A program could not be started, or no system-call log came back: the file was not checked by it.",
+    },
+    Rule {
+        id: "FM-110",
+        severity: Severity::Info,
+        signals: &["temp-files", "tool-error"],
+        title: "Notes from the sandbox",
+        description: "Files left in temporary folders, or a program ended with an error status.",
+    },
+    Rule {
+        id: "FM-111",
+        severity: Severity::High,
+        signals: &["escape-call"],
+        title: "A system call that only an escape attempt needs",
+        description: "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs.",
+    },
 ];
+
+/// The rule of a signal (`sandbox:canary` or `canary`).
+pub fn rule_of(signal: &str) -> Option<&'static Rule> {
+    let name = signal.strip_prefix("sandbox:").unwrap_or(signal);
+    RULES.iter().find(|r| r.signals.contains(&name))
+}
+
+/// Whether `id` is a sandbox rule.
+pub fn is_rule(id: &str) -> bool {
+    RULES.iter().any(|r| r.id == id)
+}
 
 /// The sandbox findings of `report` as FILia findings of file `file`.
 pub fn to_core(report: &Report, file: filia_core::FileId) -> Vec<filia_core::Finding> {
@@ -1401,24 +1421,18 @@ pub fn to_core(report: &Report, file: filia_core::FileId) -> Vec<filia_core::Fin
         .collect()
 }
 
-/// The rule descriptions for the rules in `findings`, at the highest
-/// severity each was reported with.
+/// The rule descriptions for the rules in `findings`.
 pub fn rule_infos(findings: &[filia_core::Finding]) -> Vec<filia_core::RuleInfo> {
     let mut out: Vec<filia_core::RuleInfo> = Vec::new();
-    for (id, title, description) in RULES {
-        let Some(severity) = findings
-            .iter()
-            .filter(|f| f.rule == *id)
-            .map(|f| f.severity)
-            .max()
-        else {
+    for r in RULES {
+        if !findings.iter().any(|f| f.rule == r.id) {
             continue;
-        };
+        }
         out.push(filia_core::RuleInfo {
-            id: id.to_string(),
-            severity,
-            title: title.to_string(),
-            description: description.to_string(),
+            id: r.id.to_string(),
+            severity: r.severity,
+            title: r.title.to_string(),
+            description: r.description.to_string(),
             references: vec!["docs/SANDBOX.md".into()],
             ruleset: ruleset(),
         });
@@ -1536,5 +1550,34 @@ mod tests {
         assert_eq!(super::safe("a\x1b[2Jb"), "a\\u{1b}[2Jb");
         assert_eq!(super::safe("x\u{202e}gpj.exe"), "x\\u{202e}gpj.exe");
         assert_eq!(super::safe("ä ok"), "ä ok");
+    }
+
+    #[test]
+    fn rules_have_one_severity_each_and_their_own_ids() {
+        use super::{IDS, RULES, rule_of};
+        let mut ids = std::collections::HashSet::new();
+        for r in RULES {
+            assert!(ids.insert(r.id), "{} twice", r.id);
+            let n: u32 = r.id.strip_prefix("FM-").unwrap().parse().unwrap();
+            assert!(
+                (IDS.0..=IDS.1).contains(&n),
+                "{} outside the sandbox ids",
+                r.id
+            );
+            for s in r.signals {
+                assert_eq!(rule_of(s).unwrap().id, r.id, "{s} belongs to one rule");
+            }
+        }
+        // every signal the code raises has its rule
+        let src = include_str!("lib.rs");
+        for part in src.split("\"sandbox:").skip(1) {
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                .collect();
+            if !name.is_empty() && part[name.len()..].starts_with('"') {
+                assert!(rule_of(&name).is_some(), "sandbox:{name} has no rule");
+            }
+        }
     }
 }

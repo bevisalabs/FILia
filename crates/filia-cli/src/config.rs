@@ -195,6 +195,7 @@ pub fn check_inspect(e: &Effective) -> Result<()> {
 pub fn scope(c: &Config) -> filia_inspect::Scope {
     match c.inspect.scope {
         filia_config::Scope::Media => filia_inspect::Scope::Media,
+        filia_config::Scope::Content => filia_inspect::Scope::Content,
         filia_config::Scope::All => filia_inspect::Scope::All,
     }
 }

@@ -79,8 +79,33 @@ pub enum Scope {
     /// Photos, videos, PDFs and archives by name and content, every other file
     /// by name only.
     Media,
+    /// Every file whose content is a known format (stage 1 identifies it by
+    /// its first bytes: photos, videos, PDFs, archives, programs), whatever
+    /// its extension, and the files of [`Scope::Media`]; every file by name.
+    Content,
     /// Every file by name and content.
     All,
+}
+
+impl Scope {
+    /// Whether the content of `path` is read in this scope.
+    pub fn reads(self, path: &Path) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Media => in_scope(path),
+            Scope::Content => in_scope(path) || identified_by_content(path),
+        }
+    }
+}
+
+/// Whether stage 1 knows the format of `path` by its first bytes.
+pub fn identified_by_content(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut head))
+        .is_ok()
+        && detect::detect(&head).is_some()
 }
 
 /// Files handed to the workers at a time by [`inspect_files`]: results come
@@ -94,7 +119,7 @@ fn inspect_one(
     par: &Parallelism,
 ) -> io::Result<Vec<Hit>> {
     let (name, lossless) = name_of(path);
-    if scope == Scope::All || in_scope(path) {
+    if scope.reads(path) {
         let mut src = source::FileBytes::open(path)?;
         let mut inner = Vec::new();
         let a = analysis::analyze_with_yara(
@@ -231,8 +256,10 @@ pub fn settings_tags() -> Vec<String> {
 /// reads every file, so its findings differ from those of the default).
 pub fn settings_tags_for(scope: Scope) -> Vec<String> {
     let mut v = Vec::new();
-    if scope == Scope::All {
-        v.push("setting:scope=all".to_string());
+    match scope {
+        Scope::All => v.push("setting:scope=all".to_string()),
+        Scope::Content => v.push("setting:scope=content".to_string()),
+        Scope::Media => {}
     }
     if containers::open() {
         v.push("setting:open-archives".to_string());
@@ -316,11 +343,16 @@ pub fn inspect_report_scoped<P: Progress + ?Sized>(
         .iter()
         .partition(|&&id| can_reuse && report.files[id].change == Some(Change::Unchanged));
     let mut findings: Vec<Finding> = Vec::new();
+    // only findings of these rules: not those added later by others (the
+    // sandbox of phase 5 adds its own, which it renews itself)
+    let known: std::collections::HashSet<&str> =
+        rules.rules.iter().map(|r| r.info.id.as_str()).collect();
     for &id in &old {
         for f in reuse
             .get(report.files[id].path.as_path())
             .into_iter()
             .flatten()
+            .filter(|f| known.contains(f.rule.as_str()))
         {
             let f = Finding {
                 file: id,

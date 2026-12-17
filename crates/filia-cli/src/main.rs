@@ -15,8 +15,8 @@ mod models;
 mod phase5;
 mod progress;
 mod rescan;
-mod setup;
 mod sandbox;
+mod setup;
 
 #[derive(Parser)]
 #[command(
@@ -469,6 +469,19 @@ fn scan(a: ScanArgs) -> Result<()> {
             )
         })
         .transpose()?;
+    // phase 5 is checked before the scan, so a missing engine is known early;
+    // the static scan runs either way
+    let sandbox_runner = if c.sandbox.enabled {
+        let r = sandbox::runner(&c.sandbox);
+        if let Err(why) = &r {
+            eprintln!(
+                "Warning: the sandbox (phase 5) will not run: {why}. The static scan runs; the exit status will be 1."
+            );
+        }
+        r
+    } else {
+        Err(String::new())
+    };
     let live = server.as_ref().map(|s| &s.live);
     let bars = progress::Bars::new(a.quiet, c.inspect.enabled);
     let tee = Tee { bars: &bars, live };
@@ -501,8 +514,30 @@ fn scan(a: ScanArgs) -> Result<()> {
             if let Some(l) = live {
                 l.sandbox_started();
             }
-            let runner = phase5::runner(&c.sandbox);
-            phase5::run(&mut report, &c.sandbox, runner.as_deref());
+            let ctx = phase5::Context::new(config::scope(c), rules.as_ref());
+            let runner = sandbox_runner
+                .as_ref()
+                .map(|r| r as &dyn phase5::Runner)
+                .map_err(Clone::clone);
+            if server.is_none() {
+                sandbox::remove_containers_on_interrupt();
+            }
+            bars.finish();
+            let sb_bar = progress::SandboxBar::new(a.quiet);
+            phase5::run(
+                &mut report,
+                &c.sandbox,
+                &ctx,
+                runner,
+                &|p, f| filia_core::Progress::finding(&tee, p, f),
+                &|done, total| {
+                    sb_bar.set(done, total);
+                    if let Some(l) = live {
+                        l.sandbox_progress(done, total);
+                    }
+                },
+            );
+            sb_bar.finish();
             if let (Some(l), Some(p)) = (live, &report.sandbox) {
                 l.sandbox_finished(&p.status, &p.message, p.files.len() as u64);
             }
@@ -550,6 +585,17 @@ fn scan(a: ScanArgs) -> Result<()> {
             .finish(&output)
             .with_context(|| format!("cannot open {} for the page", output.display()))?;
         s.serve_until_interrupted()?;
+    }
+    if let Some(p) = report.sandbox.as_ref().filter(|p| !p.ran()) {
+        bail!(
+            "the sandbox (phase 5) did not run ({}); the result of the static scan was written{}",
+            p.status,
+            if to_stdout {
+                String::new()
+            } else {
+                format!(" to {}", output.display())
+            }
+        );
     }
     Ok(())
 }

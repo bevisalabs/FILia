@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::time::Instant;
 
 /// The result for one file.
 #[derive(Debug)]
@@ -57,6 +58,19 @@ pub fn run_all(
     parallel: usize,
     done: &(dyn Fn(&Outcome) + Sync),
 ) -> Vec<Outcome> {
+    run_until(paths, opts, parallel, None, done)
+}
+
+/// Like [`run_all`], but no file is started after `deadline`: the files
+/// in progress finish, the others get no [`Outcome`] (they were not
+/// reached).
+pub fn run_until(
+    paths: &[PathBuf],
+    opts: &Options,
+    parallel: usize,
+    deadline: Option<Instant>,
+    done: &(dyn Fn(&Outcome) + Sync),
+) -> Vec<Outcome> {
     let parallel = parallel.max(1);
     let next = AtomicUsize::new(0);
     let (prep_tx, prep_rx) = sync_channel::<Item>(parallel);
@@ -69,6 +83,9 @@ pub fn run_all(
             let next = &next;
             s.spawn(move || {
                 loop {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        break;
+                    }
                     let job = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = paths.get(job) else { break };
                     let kind = match tools::sniff_file(path) {
