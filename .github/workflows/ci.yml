@@ -31,6 +31,24 @@ jobs:
         env:
           FILIA_FUZZ_SEEDS: "300"
 
+  sandbox:
+    # the archive sandbox against a real container engine (Docker on the runner)
+    runs-on: ubuntu-latest
+    env:
+      FILIA_SANDBOX_ENGINE: docker
+      FILIA_SANDBOX_TESTS: require
+    steps:
+      - uses: actions/checkout@v5
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p filia-cli
+      - run: target/debug/filia sandbox build
+      - run: target/debug/filia sandbox check
+      - run: cargo test -p filia-sandbox --test engine
+
   ui:
     runs-on: ubuntu-latest
     defaults:

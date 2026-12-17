@@ -178,6 +178,12 @@ fn engine(args: &EngineArgs) -> Result<Engine> {
 }
 
 pub fn sandbox(args: SandboxArgs) -> Result<()> {
+    // Ctrl-C or SIGTERM: remove this run's containers before leaving
+    let _ = ctrlc::set_handler(|| {
+        let n = filia_sandbox::remove_live();
+        eprintln!("interrupted: removed {n} sandbox container(s)");
+        std::process::exit(130);
+    });
     match args.command {
         SandboxCommand::Check(a) => {
             let e = Engine::find(a.engine.as_deref());

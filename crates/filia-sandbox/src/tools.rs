@@ -83,7 +83,7 @@ pub fn sniff(head: &[u8]) -> Kind {
 
 pub fn sniff_file(path: &Path) -> io::Result<Kind> {
     let mut head = Vec::with_capacity(1024);
-    std::fs::File::open(path)?
+    crate::regular_file(path)?
         .take(1024)
         .read_to_end(&mut head)?;
     Ok(sniff(&head))

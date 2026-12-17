@@ -1,12 +1,22 @@
 //! Runs real containers. Skipped (with a note) when no engine or no image is
-//! there: build it with `filia sandbox build` to run these.
+//! there: build it with `filia sandbox build` to run these. CI builds the
+//! image and runs them with `FILIA_SANDBOX_TESTS=require`.
 
 use filia_sandbox::{Engine, Options, Tool, tar};
 use std::time::Duration;
 
+/// With `FILIA_SANDBOX_TESTS=require` (set in CI, where the image is built
+/// first), a missing engine or image fails the tests instead of skipping.
 fn ready() -> Option<Options> {
-    let e = Engine::find(None)?;
-    if !filia_sandbox::check(Some(&e)).ready() {
+    let require = std::env::var("FILIA_SANDBOX_TESTS").is_ok_and(|v| v == "require");
+    let Some(e) = Engine::find(None) else {
+        assert!(!require, "no container engine");
+        eprintln!("skipped: no container engine");
+        return None;
+    };
+    let s = filia_sandbox::check(Some(&e));
+    if !s.ready() {
+        assert!(!require, "sandbox not ready: {s:?}");
         eprintln!("skipped: the sandbox image is missing (filia sandbox build)");
         return None;
     }

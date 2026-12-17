@@ -66,7 +66,11 @@ pub struct Engine {
     pub runtime: Option<String>,
 }
 
-fn works(program: &str) -> bool {
+/// How long an engine command (create, copy start, diff, inspect, kill,
+/// rm) may take before it counts as hanging and is stopped.
+pub const ENGINE_WAIT: Duration = Duration::from_secs(120);
+
+fn installed(program: &str) -> bool {
     Command::new(program)
         .arg("--version")
         .stdout(Stdio::null())
@@ -75,18 +79,40 @@ fn works(program: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Installed, and its service answers.
+fn serving(program: &str) -> bool {
+    let e = Engine {
+        program: program.to_string(),
+        runtime: None,
+    };
+    e.run(
+        &["info", "--format", "{{.ID}}"],
+        Duration::from_secs(30),
+        &mut |_| {},
+    )
+    .is_ok()
+}
+
 impl Engine {
     /// `program`, or the first of podman (rootless by default) and docker
-    /// that is installed; `FILIA_SANDBOX_ENGINE` overrides the order.
+    /// whose service answers (else the first installed, so that `check`
+    /// can say what is wrong); `FILIA_SANDBOX_ENGINE` overrides the order.
     pub fn find(program: Option<&str>) -> Option<Self> {
         let env = std::env::var("FILIA_SANDBOX_ENGINE").ok();
         let choice = program.map(str::to_string).or(env);
         let program = match choice {
-            Some(p) => works(&p).then_some(p)?,
-            None => ["podman", "docker"]
-                .into_iter()
-                .find(|p| works(p))?
-                .to_string(),
+            Some(p) => installed(&p).then_some(p)?,
+            None => {
+                let found: Vec<&str> = ["podman", "docker"]
+                    .into_iter()
+                    .filter(|p| installed(p))
+                    .collect();
+                found
+                    .iter()
+                    .find(|p| serving(p))
+                    .or(found.first())?
+                    .to_string()
+            }
         };
         Some(Self {
             program,
@@ -98,19 +124,90 @@ impl Engine {
         Command::new(&self.program)
     }
 
+    /// Runs an engine command, hands each line of its stdout to `line`, and
+    /// stops it after `limit`; an error carries its stderr.
+    fn run(&self, args: &[&str], limit: Duration, line: &mut dyn FnMut(&str)) -> io::Result<()> {
+        let what = format!("{} {}", self.program, args.first().unwrap_or(&""));
+        let mut child = self
+            .cmd()
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let watch = {
+            let child = child.clone();
+            std::thread::spawn(move || -> io::Result<Option<std::process::ExitStatus>> {
+                let start = Instant::now();
+                loop {
+                    {
+                        let mut c = child.lock().map_err(|_| io::Error::other("lock"))?;
+                        if let Some(st) = c.try_wait()? {
+                            return Ok(Some(st));
+                        }
+                        if start.elapsed() > limit {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                            return Ok(None);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        let err_reader = std::thread::spawn(move || {
+            let mut keep = Vec::new();
+            if let Some(e) = stderr {
+                let _ = e.take(OUTPUT_KEEP as u64).read_to_end(&mut keep);
+            }
+            String::from_utf8_lossy(&keep).trim().to_string()
+        });
+        if let Some(out) = stdout {
+            let mut r = BufReader::new(out);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match r.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => line(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r'])),
+                }
+            }
+        }
+        let status = watch
+            .join()
+            .map_err(|_| io::Error::other(format!("{what}: waiting failed")))??;
+        let err = err_reader.join().unwrap_or_default();
+        match status {
+            None => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "{what} did not answer within {} s and was stopped",
+                    limit.as_secs()
+                ),
+            )),
+            Some(st) if st.success() => Ok(()),
+            Some(_) => Err(io::Error::other(format!("{what}: {err}"))),
+        }
+    }
+
     /// Runs a command, returns its stdout; an error carries its stderr.
     fn output(&self, args: &[&str]) -> io::Result<String> {
-        let out = self.cmd().args(args).stdin(Stdio::null()).output()?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        } else {
-            Err(io::Error::other(format!(
-                "{} {}: {}",
-                self.program,
-                args.first().unwrap_or(&""),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
-        }
+        let mut text = String::new();
+        self.run(args, ENGINE_WAIT, &mut |l| {
+            if text.len() < OUTPUT_KEEP {
+                text.push_str(l);
+                text.push('\n');
+            }
+        })?;
+        Ok(text.trim().to_string())
+    }
+
+    /// Removes a container; `rm -f` stops it first.
+    fn remove(&self, id: &str) -> io::Result<()> {
+        self.output(&["rm", "-f", id]).map(|_| ())
     }
 
     fn podman(&self) -> bool {
@@ -174,7 +271,15 @@ pub fn check(engine: Option<&Engine>) -> Status {
         }
         Err(err) => (None, None, Vec::new(), Some(err.to_string())),
     };
-    let image_present = problem.is_none() && e.output(&["image", "inspect", &image]).is_ok();
+    let (image_present, problem) = match problem {
+        Some(p) => (false, Some(p)),
+        None => match e.output(&["image", "inspect", "--format", "{{.Id}}", &image]) {
+            Ok(_) => (true, None),
+            // "No such image" (docker), "image not known" (podman)
+            Err(err) if absent(&err.to_string()) => (false, None),
+            Err(err) => (false, Some(format!("could not look for the image: {err}"))),
+        },
+    };
     Status {
         engine: Some(e.program.clone()),
         version,
@@ -184,6 +289,14 @@ pub fn check(engine: Option<&Engine>) -> Status {
         image_present,
         problem,
     }
+}
+
+fn absent(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("no such image")
+        || e.contains("no such object")
+        || e.contains("not known")
+        || e.contains("not found")
 }
 
 /// Builds the image (the only step that needs the network, for the
@@ -301,25 +414,120 @@ impl Report {
     }
 }
 
+/// Containers of this process that exist right now, for [`remove_live`].
+static LIVE: std::sync::Mutex<Vec<(Engine, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Removes every container this process has made and not yet removed; for
+/// an interrupt (Ctrl-C, SIGTERM) handler. After an uncatchable stop
+/// (SIGKILL, power loss) `filia sandbox clean` removes them, and none
+/// outlives its time limit, which is also enforced inside the container.
+pub fn remove_live() -> usize {
+    let live: Vec<(Engine, String)> = match LIVE.lock() {
+        Ok(mut l) => std::mem::take(&mut *l),
+        Err(_) => return 0,
+    };
+    for (e, id) in &live {
+        let _ = e.remove(id);
+    }
+    live.len()
+}
+
 /// Removes the container when dropped, whatever happened.
 struct Container {
     engine: Engine,
     id: String,
 }
 
+impl Container {
+    fn new(engine: Engine, id: String) -> Self {
+        if let Ok(mut l) = LIVE.lock() {
+            l.push((engine.clone(), id.clone()));
+        }
+        Self { engine, id }
+    }
+
+    /// Removes it now, and says when that failed.
+    fn remove(self) -> io::Result<()> {
+        let r = self.engine.remove(&self.id);
+        if r.is_ok() {
+            self.forget();
+        }
+        r
+    }
+
+    fn forget(&self) {
+        if let Ok(mut l) = LIVE.lock() {
+            l.retain(|(_, id)| id != &self.id);
+        }
+    }
+}
+
 impl Drop for Container {
     fn drop(&mut self) {
-        let _ = self
-            .engine
-            .cmd()
-            .args(["rm", "-f", &self.id])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let removed = LIVE
+            .lock()
+            .map(|l| !l.iter().any(|(_, id)| id == &self.id))
+            .unwrap_or(false);
+        if !removed && self.engine.remove(&self.id).is_ok() {
+            self.forget();
+        }
     }
 }
 
 const OUTPUT_KEEP: usize = 16 << 10;
+
+/// Counts the bytes written through it.
+struct Counting<W> {
+    inner: W,
+    moved: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<W: Write> Write for Counting<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.moved
+            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Counts the bytes read through it.
+struct CountingRead<R> {
+    inner: R,
+    moved: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<R: Read> Read for CountingRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.moved
+            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+/// Opens `path` if it is a regular file. A FIFO or device is refused before
+/// it is opened, since opening one can block for ever.
+pub fn regular_file(path: &Path) -> io::Result<std::fs::File> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    Ok(file)
+}
 
 /// Opens `path` with each program and reports what they did.
 pub fn open(path: &Path, opts: &Options) -> io::Result<Report> {
@@ -383,6 +591,11 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
     if let Some(r) = &e.runtime {
         args.push(format!("--runtime={r}"));
     }
+    // enforced inside as well, for when FILIA itself is gone
+    args.push(format!(
+        "--env=FILIA_TIME_LIMIT={}",
+        opts.timeout.as_secs() + 60
+    ));
     args.push(opts.image.clone());
     args.push("/opt/filia/run".into());
     args.extend(command.iter().cloned());
@@ -392,13 +605,12 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
     if id.is_empty() {
         return Err(io::Error::other("the engine returned no container id"));
     }
-    let container = Container {
-        engine: e.clone(),
-        id,
-    };
+    let container = Container::new(e.clone(), id);
 
-    // 2. copy the file in, as a tar stream owned by the sandbox user
-    let size = std::fs::metadata(path)?.len();
+    // 2. copy the file in, as a tar stream owned by the sandbox user; one
+    // open handle, so that its size and content belong together
+    let file = regular_file(path)?;
+    let size = file.metadata()?.len();
     let mut cp = e
         .cmd()
         .args(["cp", "-", &format!("{}:/sandbox/in", container.id)])
@@ -406,22 +618,69 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    {
-        let mut stdin = cp
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("no stdin"))?;
-        let mut file = std::fs::File::open(path)?;
-        tar::write_one(&mut stdin, kind.file_name(), size, SANDBOX_UID, &mut file)?;
+    let stdin = cp
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("no stdin"))?;
+    let stderr = cp.stderr.take();
+    let err_reader = std::thread::spawn(move || {
+        let mut keep = Vec::new();
+        if let Some(e) = stderr {
+            let _ = e.take(OUTPUT_KEEP as u64).read_to_end(&mut keep);
+        }
+        String::from_utf8_lossy(&keep).trim().to_string()
+    });
+    // no size limit: a copy only counts as hanging when it stops moving
+    let moved = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let name = kind.file_name();
+    let writer = {
+        let moved = moved.clone();
+        std::thread::spawn(move || -> io::Result<()> {
+            let mut out = Counting {
+                inner: stdin,
+                moved,
+            };
+            let mut file = file;
+            tar::write_one(&mut out, name, size, SANDBOX_UID, &mut file)
+        })
+    };
+    let mut last = (0u64, Instant::now());
+    let status = loop {
+        if let Some(st) = cp.try_wait()? {
+            break Some(st);
+        }
+        let now = moved.load(std::sync::atomic::Ordering::Relaxed);
+        if now != last.0 {
+            last = (now, Instant::now());
+        } else if last.1.elapsed() > ENGINE_WAIT {
+            let _ = cp.kill();
+            let _ = cp.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let written = writer
+        .join()
+        .map_err(|_| io::Error::other("copying the file failed"))?;
+    let err = err_reader.join().unwrap_or_default();
+    match status {
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "copying the file into the container stalled for {} s",
+                    ENGINE_WAIT.as_secs()
+                ),
+            ));
+        }
+        Some(st) if !st.success() => {
+            return Err(io::Error::other(format!(
+                "copying the file into the container failed: {err}"
+            )));
+        }
+        Some(_) => written?,
     }
-    let cp = cp.wait_with_output()?;
-    if !cp.status.success() {
-        return Err(io::Error::other(format!(
-            "copying the file into the container failed: {}",
-            String::from_utf8_lossy(&cp.stderr).trim()
-        )));
-    }
-    let before = diff::parse(&e.output(&["diff", &container.id]).unwrap_or_default());
+    let before = diff::parse(&e.output(&["diff", &container.id])?);
     Ok(Prepared {
         container,
         command,
@@ -527,12 +786,8 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
         }
         if disk_limit || started.elapsed() > opts.timeout {
             timed_out = !disk_limit;
-            let _ = e
-                .cmd()
-                .args(["kill", &container.id])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            // bounded; if the engine does not answer, the client is ended below
+            let _ = e.output(&["kill", &container.id]);
             // the client should end with the container; if it hangs, end it
             let stop = Instant::now();
             while child.try_wait()?.is_none() {
@@ -554,19 +809,31 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
         .map_err(|_| io::Error::other("reading the system-call log failed"))?;
 
     // 4. state and changes, as the engine saw them
-    let state = e
-        .output(&[
-            "inspect",
-            "--format",
-            "{{.State.ExitCode}} {{.State.OOMKilled}}",
-            &container.id,
-        ])
-        .unwrap_or_default();
+    let state = e.output(&[
+        "inspect",
+        "--format",
+        "{{.State.ExitCode}} {{.State.OOMKilled}}",
+        &container.id,
+    ])?;
     let mut st = state.split_whitespace();
     let exit_code = st.next().and_then(|s| s.parse::<i64>().ok());
     let out_of_memory = st.next() == Some("true");
-    let after = diff::parse(&e.output(&["diff", &container.id])?);
-    let changes = diff::classify(&after, &before);
+    // read as it comes: the extraction folder is only counted, the rest is
+    // bounded, so a run that leaves millions of files cannot fill memory
+    let (mut after, mut extracted, mut dropped) = (Vec::new(), 0usize, 0u64);
+    e.run(&["diff", &container.id], ENGINE_WAIT, &mut |l| {
+        let Some(c) = diff::parse_line(l) else { return };
+        if trace::under(&c.path, trace::OUT) && c.path != trace::OUT {
+            extracted += usize::from(c.kind == 'A');
+        } else if after.len() < diff::KEEP + before.len() {
+            after.push(c);
+        } else {
+            dropped += 1;
+        }
+    })?;
+    let mut changes = diff::classify(after, &before);
+    changes.extracted += extracted;
+    changes.dropped += dropped;
     // links left behind, followed from outside (`cp` streams the folder as tar)
     let escapes = {
         let mut cp = e
@@ -574,19 +841,70 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
             .args(["cp", &format!("{}:/sandbox/out", container.id), "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
-        let mut stdout = cp
+        let stdout = cp
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("no stdout"))?;
-        let found = links::escapes(&mut stdout);
-        // read to the end, so that cp is not stopped halfway by a closed pipe
-        let _ = io::copy(&mut stdout, &mut io::sink());
-        let _ = cp.wait();
-        found.unwrap_or_default()
+        let stderr = cp.stderr.take();
+        let err_reader = std::thread::spawn(move || {
+            let mut keep = Vec::new();
+            if let Some(e) = stderr {
+                let _ = e.take(OUTPUT_KEEP as u64).read_to_end(&mut keep);
+            }
+            String::from_utf8_lossy(&keep).trim().to_string()
+        });
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let walker = {
+            let moved = moved.clone();
+            std::thread::spawn(move || {
+                let mut r = CountingRead {
+                    inner: stdout,
+                    moved,
+                };
+                let found = links::escapes(&mut r);
+                // read to the end, so that cp is not stopped halfway
+                let _ = io::copy(&mut r, &mut io::sink());
+                found
+            })
+        };
+        // no size limit: only a walk that stops moving counts as hanging
+        let mut last = (0u64, Instant::now());
+        let mut stalled = false;
+        while !walker.is_finished() {
+            let now = moved.load(std::sync::atomic::Ordering::Relaxed);
+            if now != last.0 {
+                last = (now, Instant::now());
+            } else if last.1.elapsed() > ENGINE_WAIT {
+                stalled = true;
+                let _ = cp.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let found = walker
+            .join()
+            .map_err(|_| io::Error::other("walking the links failed"))?;
+        let st = cp.wait()?;
+        let err = err_reader.join().unwrap_or_default();
+        if stalled {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "copying the results out stalled for {} s",
+                    ENGINE_WAIT.as_secs()
+                ),
+            ));
+        }
+        if !st.success() {
+            return Err(io::Error::other(format!(
+                "copying the results out failed: {err}"
+            )));
+        }
+        found?
     };
-    drop(container);
+    container.remove()?;
 
     let mut findings = judge(
         &tool.name,
@@ -620,7 +938,7 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
         disk_limit,
         out_of_memory,
         seconds,
-        extracted: changes.extracted.len(),
+        extracted: changes.extracted,
         syscalls: trace.lines,
         output,
     };
@@ -692,7 +1010,7 @@ pub fn judge(
             tool,
             format!(
                 "{tool} changed {} place(s) outside the target folder, e.g. {}",
-                changes.outside.len(),
+                changes.outside.len() as u64 + changes.dropped,
                 show(&changes.outside[0])
             ),
             changes.outside.iter().map(show).collect(),
@@ -930,27 +1248,48 @@ pub fn judge_links(
             None => format!("{} → {} (a loop)", x.link, x.target),
         })
         .collect();
+    // made (and removed again before the end), or only tried: a link call
+    // that failed made nothing, which is worth less than one that worked
+    let mut tried = Vec::new();
     for l in &trace.links_out {
-        if !esc.iter().any(|x| x.link == l.path) {
-            evidence.push(format!(
-                "{} {} → {} ({})",
-                l.syscall, l.path, l.target, l.result
-            ));
+        if esc.iter().any(|x| x.link == l.path) {
+            continue;
+        }
+        let line = format!("{} {} → {} ({})", l.syscall, l.path, l.target, l.result);
+        if l.result == "ok" {
+            evidence.push(line);
+        } else {
+            tried.push(line);
         }
     }
-    if evidence.is_empty() {
-        return Vec::new();
+    let mut f = Vec::new();
+    if !evidence.is_empty() {
+        let count = evidence.len() as u64 + more;
+        let first = evidence[0].clone();
+        f.push(finding(
+            "FM-083",
+            "sandbox:link-out",
+            Severity::High,
+            tool,
+            format!("{tool} made {count} link(s) pointing out of the target folder, e.g. {first}"),
+            evidence,
+        ));
     }
-    let count = evidence.len() as u64 + more;
-    let first = evidence[0].clone();
-    vec![finding(
-        "FM-083",
-        "sandbox:link-out",
-        Severity::High,
-        tool,
-        format!("{tool} made {count} link(s) pointing out of the target folder, e.g. {first}"),
-        evidence,
-    )]
+    if !tried.is_empty() {
+        let first = tried[0].clone();
+        f.push(finding(
+            "FM-083",
+            "sandbox:link-out-attempt",
+            Severity::Medium,
+            tool,
+            format!(
+                "{tool} tried {} time(s) to make a link pointing out of the target folder, which failed, e.g. {first}",
+                tried.len()
+            ),
+            tried,
+        ));
+    }
+    f
 }
 
 /// Text from the file or the sandbox, made safe for a terminal: control
@@ -1154,6 +1493,44 @@ pub fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_links_are_only_attempts() {
+        let link = |path: &str, result: &str| crate::trace::Link {
+            syscall: "symlink".into(),
+            target: "/etc/passwd".into(),
+            path: path.into(),
+            result: result.into(),
+        };
+        let mut t = crate::trace::Trace::default();
+        t.links_out.push(link("/sandbox/out/a", "EACCES"));
+        let f = super::judge_links("x", &(Vec::new(), 0), &t);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].signal, "sandbox:link-out-attempt");
+        assert_eq!(f[0].severity, filia_core::Severity::Medium);
+        t.links_out.push(link("/sandbox/out/b", "ok"));
+        let f = super::judge_links("x", &(Vec::new(), 0), &t);
+        assert_eq!(f[0].signal, "sandbox:link-out");
+        assert_eq!(f[0].severity, filia_core::Severity::High);
+        assert_eq!(f.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("pipe");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&p)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return;
+        }
+        let e = super::regular_file(&p).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(super::tools::sniff_file(&p).is_err());
+    }
+
     #[test]
     fn safe_text() {
         assert_eq!(super::safe("a\x1b[2Jb"), "a\\u{1b}[2Jb");

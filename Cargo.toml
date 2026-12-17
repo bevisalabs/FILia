@@ -17,6 +17,7 @@ filia-web = { path = "crates/filia-web" }
 filia-manager = { path = "crates/filia-manager" }
 filia-inspect = { path = "crates/filia-inspect" }
 filia-sandbox = { path = "crates/filia-sandbox" }
+ctrlc = { version = "3.5", features = ["termination"] }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 brush-parser = { version = "0.5.0", default-features = false }

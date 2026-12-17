@@ -130,7 +130,7 @@ vm_cache_endpoint = "/var/run/kata-containers/cache.sock"
 
 ```sh
 sudo kata-runtime factory init            # starts the cache server; keep it running (systemd)
-filia sandbox check                       # shows the runtime that will be used
+filia sandbox check                       # engine, image, and (Docker only) the runtimes it knows
 filia sandbox run scan.filia --select containers --parallel 8
 ```
 
@@ -171,7 +171,15 @@ and `docker load` on the offline machine. Every run uses `--pull=never`.
    are read. Every symbolic link is followed through the others the way the kernel would, so a
    chain such as `d/s -> .` plus `t -> d/s/s/s/../../../home/...` is caught although each step
    looks harmless. Nothing extracted is ever written on the host.
-6. The container is removed.
+6. The container is removed, and a failed removal is reported as an error.
+
+Every engine command has a deadline (120 s; copies in and out only count as hanging when they
+stop moving, since files have no size limit), so a stalled engine ends the run with an error
+instead of hanging. Ctrl-C or SIGTERM removes the run's containers before FILia exits. After an
+uncatchable stop (SIGKILL, power loss) no container outlives its time limit, which `run` also
+enforces inside the container (`timeout -s KILL`, 60 s after `--timeout`), and
+`filia sandbox clean` removes what is left. Only regular files are opened: a FIFO or a device is
+refused before it is opened, since opening one can block for ever.
 
 Programs by type: ZIP → unzip, 7z, bsdtar · 7z → 7z, bsdtar · RAR → unrar, bsdtar ·
 tar/gzip/bzip2/xz/zstd → bsdtar, 7z · PDF → pdfdetach, pdftotext · other → 7z, bsdtar.
@@ -186,6 +194,7 @@ Rule IDs are proposals until the rules are added to FILia-detect.
 | FM-081 | `sandbox:write-outside` – files changed outside the target folder | high | diff |
 | FM-082 | `sandbox:write-attempt` – a write outside the target folder, also refused ones | high | strace |
 | FM-083 | `sandbox:link-out` – a symbolic or hard link pointing out of the target folder (or a loop) | high | links followed from outside, strace |
+| FM-083 | `sandbox:link-out-attempt` – such a link was tried and the call failed | medium | strace |
 | FM-084 | `sandbox:exec` – the program started, or tried to start, other programs | high | strace |
 | FM-085 | `sandbox:net` – network sockets or connection attempts | high | strace |
 | FM-086 | `sandbox:crash` – the program crashed (SIGSEGV, SIGABRT …) | medium | strace, exit status |

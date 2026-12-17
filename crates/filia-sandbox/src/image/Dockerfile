@@ -6,7 +6,7 @@ FROM ubuntu:24.04
 RUN sed -i 's/^Components: main restricted$/Components: main restricted universe multiverse/' /etc/apt/sources.list.d/ubuntu.sources \
  && apt-get update -q \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-      7zip unrar libarchive-tools unzip poppler-utils strace \
+      7zip unrar libarchive-tools unzip poppler-utils strace file \
  && rm -rf /var/lib/apt/lists/*
 # An unprivileged user with a home full of canaries: files that malware likes
 # to plant or change. They are writable on purpose, so that an attempt lands
