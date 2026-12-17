@@ -41,9 +41,10 @@ struct OpenArgs {
     files: Vec<PathBuf>,
     #[command(flatten)]
     engine: EngineArgs,
-    /// OCI runtime. Default: runsc (gVisor, a user-space kernel between the
-    /// programs and the host) when the engine has it, else the engine's
-    /// default; `--runtime runc` to choose that explicitly.
+    /// OCI runtime. Default, when the engine has one: Kata Containers (each
+    /// run in its own lightweight VM), else runsc (gVisor, a user-space kernel
+    /// between the programs and the host), else the engine's default;
+    /// `--runtime runc` to choose that explicitly.
     #[arg(long, value_name = "NAME")]
     runtime: Option<String>,
     /// Program to open the files with (repeatable): unzip, 7z, bsdtar, unrar,
@@ -60,6 +61,10 @@ struct OpenArgs {
     /// (checked from outside every 2 s; reported, never silent); 0 = no limit.
     #[arg(long, value_name = "GIB", default_value_t = 20)]
     disk: u64,
+    /// Run even without a VM per run (no Kata Containers): on gVisor, or on
+    /// the host kernel. Without this flag, `open` refuses then.
+    #[arg(long)]
+    allow_shared_kernel: bool,
     /// Print the reports as JSON (one object per file and line).
     #[arg(long)]
     json: bool,
@@ -70,6 +75,33 @@ struct OpenArgs {
     /// `-- sh -c 'cat {in} | wc -c'`.
     #[arg(last = true, value_name = "COMMAND")]
     command: Vec<String>,
+}
+
+/// A program on PATH (the engine runs on this machine, so its shims are here too).
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// The strongest runtime available: a VM per run (Kata Containers), then
+/// gVisor; registered runtimes by name, shims found on PATH by their
+/// containerd runtime type (which Docker accepts without registration).
+fn default_runtime(registered: &[String]) -> Option<String> {
+    let has = |n: &str| registered.iter().any(|r| r == n);
+    for n in ["kata", "kata-runtime", "kata-qemu", "kata-clh", "kata-fc"] {
+        if has(n) {
+            return Some(n.to_string());
+        }
+    }
+    if on_path("containerd-shim-kata-v2") {
+        return Some("io.containerd.kata.v2".into());
+    }
+    for n in ["runsc", "gvisor"] {
+        if has(n) {
+            return Some(n.to_string());
+        }
+    }
+    on_path("containerd-shim-runsc-v1").then(|| "io.containerd.runsc.v1".into())
 }
 
 fn engine(args: &EngineArgs) -> Result<Engine> {
@@ -159,11 +191,9 @@ fn open(a: OpenArgs) -> Result<()> {
     e.runtime = match a.runtime.as_deref() {
         Some("default") => None,
         Some(r) => Some(r.to_string()),
-        None => status
-            .runtimes
-            .iter()
-            .any(|r| r == "runsc")
-            .then(|| "runsc".to_string()),
+        // strongest available first: a VM per container (Kata Containers),
+        // then gVisor's user-space kernel
+        None => default_runtime(&status.runtimes),
     };
     if status.rootless == Some(false) {
         eprintln!(
@@ -171,9 +201,21 @@ fn open(a: OpenArgs) -> Result<()> {
             e.program
         );
     }
+    let vm = e.runtime.as_deref().is_some_and(|r| r.contains("kata"));
+    if !vm && !a.allow_shared_kernel {
+        bail!(
+            "no VM per run available: install Kata Containers on this analysis machine, \
+             or pass --allow-shared-kernel to run on {} anyway",
+            e.runtime
+                .as_deref()
+                .map_or("the host kernel".to_string(), |r| format!(
+                    "the {r} runtime"
+                ))
+        );
+    }
     if e.runtime.is_none() {
         eprintln!(
-            "Note: running on the host kernel (no gVisor); a container is a weaker boundary than a VM."
+            "Note: running on the host kernel (no Kata VM, no gVisor); a container is a weaker boundary than a VM."
         );
     }
     if let Some(p) = status.problem {

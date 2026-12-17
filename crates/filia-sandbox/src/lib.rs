@@ -926,12 +926,29 @@ pub fn judge_links(
     )]
 }
 
-/// Writes a short human-readable report.
+/// Text from the file or the sandbox, made safe for a terminal: control
+/// characters and bidirectional overrides are shown as escapes, so a file
+/// name cannot move the cursor, hide text or reorder what is shown.
+pub fn safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let bidi = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}');
+        if c.is_control() || bidi {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Writes a short human-readable report; everything that comes from the
+/// file or the sandbox passes [`safe`].
 pub fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {
     writeln!(
         out,
         "{} ({}), opened with {} in {}{}:",
-        report.file.display(),
+        safe(&report.file.display().to_string()),
         report.kind,
         report
             .runs
@@ -981,11 +998,21 @@ pub fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {
             f.severity.as_str(),
             f.rule,
             f.signal,
-            f.detail
+            safe(&f.detail)
         )?;
         for e in f.evidence.iter().take(5) {
-            writeln!(out, "        {e}")?;
+            writeln!(out, "        {}", safe(e))?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn safe_text() {
+        assert_eq!(super::safe("a\x1b[2Jb"), "a\\u{1b}[2Jb");
+        assert_eq!(super::safe("x\u{202e}gpj.exe"), "x\\u{202e}gpj.exe");
+        assert_eq!(super::safe("ä ok"), "ä ok");
+    }
 }

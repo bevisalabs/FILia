@@ -24,21 +24,52 @@ smaller scale, offline and on the user's machine:
 | files dropped | the engine's own `diff` of the container (outside view) + canary files |
 | signatures, MITRE mapping | findings FM-080 … FM-089 |
 
-A container shares the host kernel, unlike a VM. When the engine has gVisor's `runsc` runtime,
-`open` uses it by default: its user-space kernel sits between the programs and the host
-(`--runtime runc` to opt out). Without it, `open` says that it runs on the host kernel, and it
+A container shares the host kernel, unlike a VM. `open` therefore picks the strongest runtime the
+engine offers: Kata Containers (a registered `kata*` runtime, or the shim
+`containerd-shim-kata-v2` on PATH, used as `io.containerd.kata.v2`: each run in its own
+lightweight VM, same commands and image), else gVisor (`runsc`/`gvisor`, or its shim) (a user-space kernel between the programs and the
+host), else the plain container (`--runtime runc` to choose that explicitly). Without it, `open` says that it runs on the host kernel, and it
 warns when the engine runs as root (rootful Docker): prefer rootless podman or rootless Docker.
-gVisor has not been tested with this add-on yet.
+Neither Kata nor gVisor has been tested with this add-on yet (neither could be installed where
+it was built); `filia sandbox check` and the tests show whether the outside diff works with them.
+
+## Where it runs: a dedicated analysis machine
+
+The sandbox runs on a dedicated analysis machine (at least 2 modern multi-core CPUs and 32 GB of
+RAM), never on the machine whose files are scanned. That changes the trade-offs:
+
+* **VMs are affordable**, so a VM per run is the target boundary, not a container on the shared
+  kernel. 32 GB holds 6–8 analysis VMs of 2–4 GB at once.
+* **Linux guests:** Kata Containers ([Docker: alternative runtimes](https://docs.docker.com/engine/daemon/alternative-runtimes/)) as the engine's runtime puts each run in a microVM (Cloud
+  Hypervisor, QEMU or Firecracker on KVM) with the same image, the same `filia sandbox` commands
+  and the same outside diff. Install Kata on the analysis machine; `open` picks it automatically.
+* **Windows guests (later):** a Windows VM on QEMU/KVM with libvirt, started from a clean snapshot
+  with a throw-away overlay disk per run and no network device. To reuse existing work, the
+  candidate is [CAPEv2](https://github.com/kevoreilly/CAPEv2) (open source, the engine behind
+  VirusTotal's CAPE sandboxes), which already does Windows analysis with an in-guest monitor.
+  The outside view stays the same idea: after the run, libguestfs (`virt-diff`, `virt-win-reg`)
+  compares the overlay disk with the snapshot from the host, files and registry, without trusting
+  anything inside the guest. That makes WinRAR and Windows Explorer testable, which the Linux
+  programs cannot replace. The Windows image and its licence come from the user.
+* **A VM per run is required.** Without Kata Containers, `open` refuses unless
+  `--allow-shared-kernel` is given (then gVisor if present, else the host kernel, with a warning;
+  also a warning when the engine runs as root).
+* **Block outbound traffic on the analysis machine itself** (host firewall), in addition to
+  `--network=none`, so that a run which escaped its VM still cannot reach out.
+* Everything shown from a run (file names, paths, program output in evidence) is escaped for the
+  terminal: control characters and bidirectional overrides appear as `\u{…}`.
+* A compromised analysis VM or machine must not reach the scanned data: the file is copied in,
+  results come back as text, and the analysis machine has no access to the libraries it checks.
 
 ## Use
 
 ```sh
 filia sandbox check            # engine, rootless or not, gVisor, image
 filia sandbox build            # once; the only step that needs the network (Ubuntu packages)
-filia sandbox open suspicious.zip invoice.rar report.pdf
+filia sandbox open suspicious.zip invoice.rar report.pdf   # needs Kata Containers (a VM per run)
 filia sandbox open x.7z --tool 7z --json --fail-on high
-filia sandbox open x.zip --runtime runsc
-filia sandbox open x.bin -- sh -c 'file {in}'      # any program in the image
+filia sandbox open x.zip --allow-shared-kernel             # without Kata: gVisor or the host kernel
+filia sandbox open x.bin -- sh -c 'file {in}'              # any program in the image
 filia sandbox clean            # remove containers left by an interrupted open (Ctrl-C)
 ```
 
@@ -104,11 +135,12 @@ lines in it, which is why it adds detail and refused attempts, while the diff gi
   log comes from inside. A monitor outside the container (gVisor's syscall log, seccomp
   user-notify, or eBPF) is the most important next step, with gVisor or a microVM as the default.
 
-* Linux programs only. Windows programs (WinRAR) would need a Windows VM; their bugs are mostly
-  path tricks, which the Linux programs also meet in the same archive and which FILia's own archive checks report as unsafe paths.
+* Linux programs only for now; Windows programs (WinRAR, Explorer) come with the Windows VM
+  backend described above.
 * `strace` can be noticed by malware. A host-side monitor (gVisor's own syscall log, or eBPF with
   Tetragon/Tracee, both need root) is the stronger option.
-* Media files (idea under review): the same chamber with ImageMagick, ffmpeg/ffprobe, exiftool,
+* Media files (idea under review; the review recommends running every media file, also those the
+  static checks found clean, once VMs are in place): the same chamber with ImageMagick, ffmpeg/ffprobe, exiftool,
   gdk-pixbuf, Ghostscript and poppler. Needs recorded reads (file disclosure is the main media
   attack) with read canaries, a baseline of normal reads and programs per tool (measured on files
   the static checks found clean), and licence checks (Ghostscript is AGPL).
