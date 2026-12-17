@@ -713,9 +713,12 @@ mod tests {
                 .iter()
                 .any(|f| f.rule == "FM-105" && f.file == p.files[0].file)
         );
-        assert!(i.rules.iter().any(|x| x.id == "FM-105"));
-        let rule = i.rules.iter().find(|x| x.id == "FM-105").unwrap();
-        assert!(rule.ruleset.starts_with("filia-sandbox@"));
+        // the rule descriptions come from filia-sandbox, built on Linux only
+        #[cfg(target_os = "linux")]
+        {
+            let rule = i.rules.iter().find(|x| x.id == "FM-105").unwrap();
+            assert!(rule.ruleset.starts_with("filia-sandbox@"));
+        }
         assert!(i.rulesets.is_empty(), "compared on a rescan: unchanged");
     }
 
