@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Whether archives, compressed files and PDF attachments are opened. Off by
 /// default: unpackers are a favourite target of exploits, so opening should
 /// run in a sandbox (stage 5); until it does, the user turns it on
-/// (`--open-archives`). Every archive still gets its `container:` signal.
+/// (`inspect.open_archives`). Every archive still gets its `container:` signal.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Turns opening archives and PDF attachments on or off (all threads).
@@ -134,7 +134,7 @@ pub fn walk(
             a.signal(
                 "unpack:closed",
                 format!(
-                    "the files inside the {what} were not checked: opening archives is off until it runs in a sandbox (turn it on with --open-archives)"
+                    "the files inside the {what} were not checked: opening archives is off until it runs in a sandbox (turn it on with inspect.open_archives = true)"
                 ),
                 Some(0),
             );

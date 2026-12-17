@@ -49,9 +49,32 @@ pub fn model_dir(given: Option<&Path>) -> Result<ModelDir> {
     if let Some(d) = std::env::var_os("FILIA_MODELS").filter(|v| !v.is_empty()) {
         return Ok(ModelDir::new(PathBuf::from(d)));
     }
-    let home = filia_manager::Home::default_root()
-        .context("no home folder found: use --models DIR or set FILIA_MODELS")?;
+    let home = data_dir().context("no home folder found: use --models DIR or set FILIA_MODELS")?;
     Ok(ModelDir::new(home.join("models")))
+}
+
+/// FILia's per-user data folder: `$FILIA_HOME`, else Linux
+/// `$XDG_DATA_HOME/filia` (`~/.local/share/filia`), macOS
+/// `~/Library/Application Support/filia`, Windows `%APPDATA%\filia`.
+pub fn data_dir() -> Option<PathBuf> {
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(h) = env("FILIA_HOME") {
+        return Some(h);
+    }
+    if cfg!(windows) {
+        return env("APPDATA").map(|a| a.join("filia"));
+    }
+    let home = env("HOME");
+    if cfg!(target_os = "macos") {
+        return home.map(|h| h.join("Library/Application Support/filia"));
+    }
+    env("XDG_DATA_HOME")
+        .or_else(|| home.map(|h| h.join(".local/share")))
+        .map(|d| d.join("filia"))
 }
 
 #[derive(clap::Subcommand)]
@@ -236,7 +259,10 @@ fn bundle(a: BundleArgs) -> Result<()> {
     let out = std::fs::File::create(&a.out)
         .with_context(|| format!("cannot create {}", a.out.display()))?;
     let mut b = Bundle::new(std::io::BufWriter::new(out));
-    let stamp = filia_manager::utc_display(filia_manager::now_unix());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let stamp = crate::rescan::utc_display(now);
     let mut added = 0;
     for e in chosen {
         let licence_text = net.text(&e.licence_url).unwrap_or_else(|err| {

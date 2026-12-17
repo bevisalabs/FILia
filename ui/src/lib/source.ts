@@ -1,7 +1,7 @@
 import type {
-  BlockDiff, BlockQuery, ChangeQuery, EvidenceQuery, FindingEvidence, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
+  BlockDiff, BlockQuery, ChangeQuery, EvidenceQuery, FindingEvidence, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
-  Snapshot, VariantView,
+  LiveStatus, Snapshot, VariantView,
 } from "./types";
 
 /** Where the UI gets its data: the local `filia serve` API, or a snapshot
@@ -46,19 +46,16 @@ async function apiGet<T>(path: string, params: Record<string, string | number | 
   return (await res.json()) as T;
 }
 
-/** Status of `filia manager`; `null` when served by `filia serve`. */
-export function managerStatus(): Promise<ManagerStatus | null> {
-  return apiGet<ManagerStatus | null>("manager");
+/** The scan running under `filia scan --serve`; null for `filia serve` (no scan runs there). */
+export function liveStatus(): Promise<LiveStatus | null> {
+  return apiGet<LiveStatus | null>("live");
 }
 
 export class ApiSource implements DataSource {
   readonly mode = "server" as const;
 
-  /** `watch`: a watch of the manager; none for `filia serve`. */
-  constructor(private watch: string | null = null) {}
-
   private get<T>(path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
-    return apiGet<T>(path, this.watch ? { ...params, w: this.watch } : params);
+    return apiGet<T>(path, params);
   }
 
   overview() { return this.get<Overview>("overview"); }

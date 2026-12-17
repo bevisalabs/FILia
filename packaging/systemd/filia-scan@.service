@@ -1,0 +1,26 @@
+# systemd user unit: one scheduled rescan of the configuration NAME, i.e.
+#   filia scan -c ~/.config/filia/NAME.toml --rescan
+# It is started by filia-scan@NAME.timer (daily by default).
+#
+# Not started by installing the package. To scan ~/Pictures every day:
+#   mkdir -p ~/.config/filia
+#   filia config init ~/Pictures -o ~/.config/filia/photos.toml
+#   # edit it: output.file = "~/photos.filia"; add keep = 7 under [output]
+#   filia config check ~/.config/filia/photos.toml
+#   systemctl --user enable --now filia-scan@photos.timer
+# The summary of each run is in the journal:
+#   journalctl --user -u filia-scan@photos
+# Browse the latest result with `filia serve ~/photos.filia` (it picks up
+# each new result by itself). To keep scanning while logged out:
+#   loginctl enable-linger "$USER"
+
+[Unit]
+Description=FILia scan of the configuration %i
+Documentation=https://github.com/mrwiora/FILia
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/filia scan -c %E/filia/%i.toml --rescan
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes

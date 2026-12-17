@@ -59,7 +59,7 @@ fn spend_temp(n: u64) -> io::Result<()> {
     });
     match temp_limit() {
         Some(l) if used > l => Err(guard_error(format!(
-            "stopped after writing {} MiB of unpacked data to temporary files, the limit per file (--temp-limit)",
+            "stopped after writing {} MiB of unpacked data to temporary files, the limit per file (inspect.temp_limit)",
             l >> 20
         ))),
         _ => Ok(()),

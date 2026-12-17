@@ -111,6 +111,11 @@ export interface Overview {
   hasher: string;
   prefix_size: number;
   created_unix: number;
+  /** Nanoseconds since the Unix epoch; null where an older FILia did not record it. */
+  started_ns: number | null;
+  finished_ns: number | null;
+  /** The configuration of the scan; null for results of FILia 0.1. */
+  config: ConfigView | null;
   roots: string[];
   exclude: string[];
   ignore_files: string[];
@@ -119,6 +124,84 @@ export interface Overview {
   inspection: InspectionSummary | null;
   top_groups: GroupRow[];
   top_pairs: PairRow[];
+  /** Phase 5, the sandbox, when it was enabled. */
+  sandbox: SandboxView | null;
+}
+
+/** Phase 5 of a scan: the files selected for the sandbox. */
+export interface SandboxView {
+  select: string;
+  selection: string;
+  /** "not-available" (no runner in this build), "done" or "failed". */
+  status: string;
+  message: string;
+  matched: number;
+  total: number;
+  files: { file_id: number; path: string; reason: string }[];
+}
+
+/** A scan running under `filia scan --serve` (`/api/live`). */
+export interface LiveStatus {
+  state: "scanning" | "sandbox" | "writing" | "done" | "failed";
+  error: string | null;
+  started_unix_ms: number;
+  elapsed_ms: number;
+  output: string;
+  roots: string[];
+  config: string;
+  step: number;
+  steps: number;
+  overall: number;
+  phases: LivePhase[];
+  found_files: number;
+  found_bytes: number;
+  read_bytes: number;
+  inspected_files: number;
+  duplicates: {
+    full_groups: number; partial_groups: number; hardlink_groups: number; reclaimable_bytes: number; folder_pairs: number;
+    top: { size: number; copies: number; reclaimable_bytes: number; paths: string[] }[];
+  } | null;
+  findings: { total: number; by_severity: Record<Severity, number>; items: { path: string; rule: string; severity: Severity; detail: string }[] };
+  sandbox: { status: string; message: string; selected: number } | null;
+}
+
+export interface LivePhase {
+  key: string;
+  label: string;
+  state: "pending" | "running" | "done" | "skipped";
+  done: number;
+  total: number;
+  bytes: number;
+  total_bytes: number;
+  elapsed_ms: number;
+  fraction: number | null;
+  rate: number | null;
+  rate_unit: "B/s" | "files/s";
+  eta_secs: number | null;
+  note: string | null;
+}
+
+export interface ConfigSource {
+  kind: "defaults" | "file" | "result" | string;
+  path?: string;
+  sha256?: string;
+  overrides?: string[];
+}
+
+/** The stored scan configuration (resolved TOML) and its values as JSON. */
+export interface ConfigView {
+  toml: string;
+  values: {
+    version?: number;
+    scan?: { paths?: string[]; exclude?: string[]; exclude_from?: string[]; ignore_files?: boolean; follow_symlinks?: boolean; min_size?: number; prefix_size?: number };
+    output?: { file?: string; keep?: number; json_pretty?: boolean };
+    inspect?: { enabled?: boolean; scope?: string; rules?: string[]; time_limit?: number; open_archives?: boolean; temp_limit?: number; yara?: { enabled?: boolean; rulesets?: string[] } };
+    sandbox?: { enabled?: boolean; select?: string; min_severity?: string; also_rules?: string[]; max_files?: number; runtime?: string };
+    performance?: { threads?: number; split_rules?: boolean };
+  } | null;
+  sha256: string;
+  inspect_sha256: string;
+  source: ConfigSource;
 }
 
 export interface ChangeSummary {
@@ -183,63 +266,6 @@ export interface PairQuery {
   limit?: number;
 }
 
-// Manager (`filia manager`), mirrors crates/filia-manager/src/{manager,history}.rs
-
-export interface RunChanges {
-  new: number;
-  modified: number;
-  moved: number;
-  removed: number;
-  fallback?: string;
-}
-
-export interface Run {
-  started_unix: number;
-  finished_unix: number;
-  ok: boolean;
-  error?: string;
-  report?: string;
-  files: number;
-  bytes_total: number;
-  bytes_read: number;
-  reused_files: number;
-  full_groups: number;
-  partial_groups: number;
-  reclaimable_bytes: number;
-  errors: number;
-  changes?: RunChanges;
-  findings?: number;
-}
-
-export interface RunningInfo {
-  started_unix: number;
-  phase: "walk" | "prefix" | "full" | "folders";
-  done: number;
-  total: number;
-  bytes_done: number;
-  bytes_total: number;
-}
-
-export interface WatchStatus {
-  name: string;
-  paths: string[];
-  every: string | null;
-  exclude: string[];
-  config_error: string | null;
-  start_error: string | null;
-  running: RunningInfo | null;
-  next_run_unix: number | null;
-  has_report: boolean;
-  report_file: string | null;
-  history: Run[];
-}
-
-export interface ManagerStatus {
-  now_unix: number;
-  home: string;
-  watches: WatchStatus[];
-}
-
 // Folder sets (tile maps of many folders), mirrors view.rs
 
 export interface SetRoot { folder: FolderRef; partners: number; shared: number }
@@ -277,7 +303,7 @@ export type CopyKind = "this" | "identical" | "truncated" | "complete" | "other"
 export interface CopyRow { file_id: number; path: string; size: number; kind: CopyKind }
 export interface Copies { file: CopyRow; copies: number; total: number; items: CopyRow[] }
 
-// Byte comparison (filia serve / manager only), mirrors filia-web/src/hexdiff.rs
+// Byte comparison (filia serve only), mirrors filia-web/src/hexdiff.rs
 export interface HexSide { id: number; path: string; size: number; changed: boolean }
 export interface HexDiff {
   a: HexSide; b: HexSide;
@@ -302,7 +328,7 @@ export interface FindingRow {
   /** The bytes behind the finding are stored (results of FILia 0.1.4 and later). */
   has_evidence: boolean;
 }
-// The bytes behind a finding (filia serve / manager only), mirrors filia-web/src/evidence.rs
+// The bytes behind a finding (filia serve only), mirrors filia-web/src/evidence.rs
 export interface FindingEvidence {
   finding: FindingRow;
   /** What the rule saw at scan time; `offset` is null when the bytes are not a copy of the file (names, decoded text). */

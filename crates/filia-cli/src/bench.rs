@@ -1,4 +1,4 @@
-//! `filia inspect --benchmark`: times the inspection of the given files with
+//! `filia bench`: times the inspection of the given files with
 //! several thread settings, checks that every setting finds the same, and
 //! recommends the fastest for this machine.
 
@@ -63,11 +63,10 @@ fn secs(d: Duration) -> String {
 }
 
 fn flags(m: &Measured) -> String {
-    let mut s = format!("--threads {}", m.threads);
-    if m.par.split_rules {
-        s.push_str(" --split-rules");
-    }
-    s
+    format!(
+        "threads = {}, split_rules = {}",
+        m.threads, m.par.split_rules
+    )
 }
 
 pub fn run(files: &[PathBuf], rules: &Ruleset, scope: Scope, rounds: u32) -> Result<()> {
@@ -108,9 +107,9 @@ pub fn run(files: &[PathBuf], rules: &Ruleset, scope: Scope, rounds: u32) -> Res
                 let (t, fp) = pass(files, rules, scope, par)?;
                 if fp != reference {
                     bail!(
-                        "--threads {threads}{} found something else than the first pass: \
-                         the inspection is not safe to run in parallel (please report this)",
-                        if split_rules { " --split-rules" } else { "" }
+                        "threads = {threads}, split_rules = {split_rules} found something else \
+                         than the first pass: the inspection is not safe to run in parallel \
+                         (please report this)"
                     );
                 }
                 times.push(t);
@@ -146,11 +145,15 @@ pub fn run(files: &[PathBuf], rules: &Ruleset, scope: Scope, rounds: u32) -> Res
         SAME_SPEED * 100.0,
         flags(best)
     );
-    println!("  filia inspect {} <paths>", flags(best));
+    println!("  in the configuration file:");
+    println!("    [performance]");
+    println!("    threads = {}", best.threads);
+    println!("    split_rules = {}", best.par.split_rules);
     println!(
-        "  filia scan --inspect {} <paths>   (--threads also sets the scan's hashing workers)",
-        flags(best)
+        "  or for one run: --set performance.threads={} --set performance.split_rules={}",
+        best.threads, best.par.split_rules
     );
+    println!("  (threads also sets the scan's hashing workers)");
     if files.len() < 200 || fastest.median < Duration::from_millis(200) {
         println!(
             "Note: few files or short runs give noisy numbers; measure a folder like the ones you inspect."

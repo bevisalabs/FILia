@@ -221,10 +221,19 @@ pub fn in_scope(path: &Path) -> bool {
 
 /// The inspection settings that change findings, as tags stored next to the
 /// rulesets of a report: a rescan reuses findings of unchanged files only if
-/// these are the same (e.g. a file inspected without `--open-archives` is
+/// these are the same (e.g. a file inspected without `inspect.open_archives` is
 /// checked again when archives are opened).
 pub fn settings_tags() -> Vec<String> {
+    settings_tags_for(Scope::Media)
+}
+
+/// [`settings_tags`] for an inspection of `scope` (`inspect.scope = "all"`
+/// reads every file, so its findings differ from those of the default).
+pub fn settings_tags_for(scope: Scope) -> Vec<String> {
     let mut v = Vec::new();
+    if scope == Scope::All {
+        v.push("setting:scope=all".to_string());
+    }
     if containers::open() {
         v.push("setting:open-archives".to_string());
         v.push(match source::temp_limit() {
@@ -263,9 +272,27 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
     progress: &P,
     par: Parallelism,
 ) -> io::Result<()> {
+    inspect_report_scoped(report, rules, previous, progress, par, Scope::Media)
+}
+
+/// [`inspect_report_with`] for a scope: [`Scope::All`] reads every file by
+/// content, not only photos, videos, PDFs and archives.
+pub fn inspect_report_scoped<P: Progress + ?Sized>(
+    report: &mut ScanReport,
+    rules: &Ruleset,
+    previous: Option<&ScanReport>,
+    progress: &P,
+    par: Parallelism,
+    scope: Scope,
+) -> io::Result<()> {
     let pool = par.pool()?;
     // what the findings depend on: the rulesets and the settings that change them
-    let tags: Vec<String> = rules.names.iter().cloned().chain(settings_tags()).collect();
+    let tags: Vec<String> = rules
+        .names
+        .iter()
+        .cloned()
+        .chain(settings_tags_for(scope))
+        .collect();
     let reuse: HashMap<&Path, Vec<&Finding>> = previous
         .and_then(|p| p.inspection.as_ref().map(|i| (p, i)))
         .filter(|(_, i)| i.rulesets == tags)
@@ -295,10 +322,12 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
             .into_iter()
             .flatten()
         {
-            findings.push(Finding {
+            let f = Finding {
                 file: id,
                 ..(*f).clone()
-            });
+            };
+            progress.finding(&report.files[id].path, &f);
+            findings.push(f);
         }
     }
     progress.event(Event::PhaseStarted {
@@ -313,7 +342,7 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
                 let f = &files_ref[id];
                 // empty files have no content to check, only a name
                 let res = if f.size > 0 {
-                    inspect_one(&f.path, rules, Scope::Media, &par)
+                    inspect_one(&f.path, rules, scope, &par)
                 } else {
                     let (name, lossless) = name_of(&f.path);
                     Ok(par.evaluate(rules, &analyze_name(&name, lossless)))
@@ -323,13 +352,17 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
                     bytes: 0,
                 });
                 let hits = res.unwrap_or_default();
-                hits.into_iter().map(move |h| Finding {
-                    file: id,
-                    rule: rules.rules[h.rule].info.id.clone(),
-                    severity: rules.rules[h.rule].info.severity,
-                    detail: h.detail,
-                    offset: h.offset,
-                    evidence: h.evidence,
+                hits.into_iter().map(move |h| {
+                    let found = Finding {
+                        file: id,
+                        rule: rules.rules[h.rule].info.id.clone(),
+                        severity: rules.rules[h.rule].info.severity,
+                        detail: h.detail,
+                        offset: h.offset,
+                        evidence: h.evidence,
+                    };
+                    progress.finding(&f.path, &found);
+                    found
                 })
             })
             .collect()

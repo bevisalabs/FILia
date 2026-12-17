@@ -122,6 +122,7 @@ impl State {
                 s.done += 1;
                 s.bytes += bytes;
             }
+            Event::Read { phase, bytes } => self.steps[index(phase)].bytes += bytes,
             Event::PhaseFinished { phase } => self.steps[index(phase)].finished = Some(now),
         }
     }

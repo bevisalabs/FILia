@@ -54,7 +54,7 @@
 
 <div class="space-y-3 rounded-xl border p-4 text-sm" style="background:var(--n-panel);border-color:var(--n-line)" data-testid="evidence">
   {#if source.mode !== "server"}
-    <p data-testid="no-evidence-export">The bytes behind a finding are read from the result and the file, so they show in <code class="font-mono">filia serve</code> and <code class="font-mono">filia manager</code>, not in an exported page.</p>
+    <p data-testid="no-evidence-export">The bytes behind a finding are read from the result and the file, so they show in <code class="font-mono">filia serve</code>, not in an exported page.</p>
   {:else if error}
     <Loading {error} />
   {:else if !data && busy}

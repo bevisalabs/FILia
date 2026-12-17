@@ -17,33 +17,10 @@ pub struct FeaturesArgs {
     /// Files or folders (searched recursively).
     #[arg(required = true)]
     paths: Vec<PathBuf>,
-    /// Output as JSON lines (the only format; accepted for clarity in scripts).
-    #[arg(long)]
-    jsonl: bool,
-    /// Load more rules, as for `filia inspect`; the ids of the rules that fire
-    /// are part of each line.
-    #[arg(long, value_name = "PATH")]
-    rules: Vec<PathBuf>,
-    /// Most seconds one file may take (0: no limit).
-    #[arg(long, value_name = "SECS", default_value_t = crate::inspect::DEFAULT_TIME_LIMIT)]
-    time_limit: u64,
-    /// Most temporary disk space per file in GiB, as for `filia inspect`.
-    #[arg(long, value_name = "GIB", default_value_t = crate::inspect::DEFAULT_TEMP_LIMIT_GIB)]
-    temp_limit: u64,
-    /// Models and YARA rule sets to use instead of the installed ones: a
-    /// bundle from `filia models bundle` (used directly, nothing is
-    /// installed; every file is checked against FILia's manifest) or a model
-    /// folder.
-    #[arg(long, value_name = "TAR|DIR")]
-    models: Option<PathBuf>,
-    /// With --models: check the bundle against this manifest instead of the
-    /// one built into FILia (as for `filia models install --manifest`).
-    #[arg(long, value_name = "FILE", requires = "models")]
-    models_manifest: Option<PathBuf>,
-    /// Open archives, compressed files and PDF attachments (off by default, as
-    /// for `filia inspect`).
-    #[arg(long)]
-    open_archives: bool,
+    /// The `[inspect]` table applies: its rules (the ids of the rules that
+    /// fire are part of each line), time limit and open archives.
+    #[command(flatten)]
+    cfg: crate::config::ConfigArgs,
     /// Write to FILE instead of standard output.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
@@ -63,19 +40,9 @@ struct Line<'a> {
 }
 
 pub fn run(a: FeaturesArgs) -> Result<()> {
-    crate::inspect::set_models(a.models.clone(), a.models_manifest.clone());
-    let rules = crate::inspect::load_rules(&a.rules)?;
-    crate::inspect::set_time_limit(a.time_limit);
-    crate::inspect::set_temp_limit(a.temp_limit);
-    filia_inspect::containers::set_open(a.open_archives);
-    let mut files = Vec::new();
+    let (_, rules) = crate::inspect::prepare(&a.cfg)?;
     let mut unreadable = Vec::new();
-    for p in &a.paths {
-        if !p.exists() {
-            bail!("{} does not exist", p.display());
-        }
-        crate::inspect::files_in_noting(p, &mut files, &mut unreadable);
-    }
+    let files = crate::inspect::collect_noting(&a.paths, &mut unreadable)?;
     for u in &unreadable {
         eprintln!("{u}: cannot read");
     }

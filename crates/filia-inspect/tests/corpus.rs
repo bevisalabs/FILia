@@ -405,7 +405,7 @@ fn archives_are_not_opened_by_default() {
     // the archive, and (medium) that what is inside was not checked
     assert_eq!(ids, ["FM-060", "FM-066"]);
     assert!(
-        hits[1].detail.contains("--open-archives"),
+        hits[1].detail.contains("inspect.open_archives = true"),
         "{}",
         hits[1].detail
     );

@@ -6,6 +6,8 @@
   import KindBadge from "./KindBadge.svelte";
   import PathText from "./PathText.svelte";
   import Meter from "./Meter.svelte";
+  import ScanParameters from "./ScanParameters.svelte";
+  import SandboxPhase from "./SandboxPhase.svelte";
 
   const { overview: o, source } = app();
   const s = o.stats;
@@ -109,4 +111,8 @@
       </ul>
     </div>
   </div>
+
+  {#if o.sandbox}<SandboxPhase />{/if}
+
+  <ScanParameters />
 </section>

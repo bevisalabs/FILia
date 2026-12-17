@@ -167,16 +167,45 @@ fn bundle_install_and_use_a_yara_rule_set() {
         assert_eq!(out.matches("FM-080").count(), 1, "{out}");
         assert!(out.contains("yara:test-rules"), "{out}");
     }
+    let inspect_with = |set: &str| {
+        filia(&offline)
+            .args(["inspect", "--no-config", "--set", set])
+            .arg(&photos)
+            .output()
+            .unwrap()
+    };
+    // [inspect.yara]: off, or only the named sets
+    let out = ok(&inspect_with("inspect.yara.enabled=false"));
+    assert!(!out.contains("FM-080"), "{out}");
+    let o = inspect_with("inspect.yara.rulesets=[\"test-rules\"]");
+    if cfg!(feature = "yara") {
+        let out = ok(&o);
+        assert!(out.contains("FM-080"), "{out}");
+    } else {
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("built without the YARA engine"), "{err}");
+    }
+    // a named set that is not installed stops before anything is read
+    let o = inspect_with("inspect.yara.rulesets=[\"nope\"]");
+    assert!(!o.status.success());
+    if cfg!(feature = "yara") {
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("inspect.yara.rulesets: nope is not installed"),
+            "{err}"
+        );
+    }
 
     // the bundle used directly, on a machine where nothing is installed
     let empty = dir.path().join("nothing-installed");
     let o = filia(&empty)
         .arg("inspect")
         .arg(&photos)
-        .arg("--models")
-        .arg(&tar)
-        .arg("--models-manifest")
-        .arg(&manifest)
+        .arg("--set")
+        .arg(format!("inspect.models={}", toml_path(&tar)))
+        .arg("--set")
+        .arg(format!("inspect.models_manifest={}", toml_path(&manifest)))
         .output()
         .unwrap();
     let out = ok(&o);
@@ -192,8 +221,8 @@ fn bundle_install_and_use_a_yara_rule_set() {
     let o = filia(&empty)
         .arg("inspect")
         .arg(&photos)
-        .arg("--models")
-        .arg(&tar)
+        .arg("--set")
+        .arg(format!("inspect.models={}", toml_path(&tar)))
         .output()
         .unwrap();
     assert!(!o.status.success());
@@ -210,4 +239,19 @@ fn bundle_install_and_use_a_yara_rule_set() {
         .output()
         .unwrap());
     assert!(!out.contains("FM-080"), "{out}");
+    if cfg!(feature = "yara") {
+        let o = inspect_with("inspect.yara.rulesets=[\"test-rules\"]");
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("test-rules changed since it was installed"),
+            "{err}"
+        );
+    }
+}
+
+/// A path as a TOML string for `--set` (a literal string: Windows backslashes
+/// stay as they are).
+fn toml_path(p: &std::path::Path) -> String {
+    format!("'{}'", p.display())
 }
