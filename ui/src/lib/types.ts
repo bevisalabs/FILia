@@ -132,7 +132,7 @@ export interface Overview {
 export interface SandboxView {
   select: string;
   selection: string;
-  /** "not-available" (no runner in this build), "done" or "failed". */
+  /** "not-available" (the sandbox cannot run here), "done" or "failed". */
   status: string;
   message: string;
   matched: number;

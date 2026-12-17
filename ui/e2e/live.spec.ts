@@ -24,7 +24,9 @@ function sparse(path: string, size: number) {
 
 /** Starts `filia scan --serve` and waits for the URL it prints. */
 async function startScan(args: string[], cwd: string): Promise<{ child: ChildProcess; loginUrl: string; log: () => string }> {
-  const child = spawn(filiaBin(), args, { cwd, stdio: ["ignore", "ignore", "pipe"] });
+  // no container engine: the sandbox phase records its selection and opens nothing
+  const env = { ...process.env, FILIA_SANDBOX_ENGINE: "filia-no-such-engine" };
+  const child = spawn(filiaBin(), args, { cwd, env, stdio: ["ignore", "ignore", "pipe"] });
   let buf = "";
   const loginUrl = await new Promise<string>((ok, fail) => {
     child.stderr!.on("data", (d: Buffer) => {
@@ -95,7 +97,7 @@ test.describe("filia scan --serve", () => {
       await expect(page.getByTestId("mode")).toContainText("Local server");
       await expect(page.getByText("Identical groups", { exact: true })).toBeVisible();
       await expect(page.getByTestId("sandbox-phase")).toHaveAttribute("data-status", "not-available");
-      await expect(page.getByTestId("sandbox-status")).toContainText("not available in this build");
+      await expect(page.getByTestId("sandbox-status")).toContainText("not available");
       await expect(page.getByTestId("sandbox-file")).toHaveCount(2);
       await expect(page.getByTestId("sandbox-phase")).toContainText("avatar.gif");
       await expect(page.getByTestId("sandbox-phase")).toContainText("bundle.zip");

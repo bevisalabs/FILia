@@ -3,15 +3,14 @@
 //! throw-away VMs or containers, hands them to a [`Runner`], and records the
 //! outcome in the result (`ScanReport::sandbox`).
 //!
-//! No runner is part of this build: the sandbox add-on (`filia-sandbox`,
-//! `filia sandbox open`) is developed separately. Until it is wired in, the
-//! phase computes and records the selection and says that nothing was opened.
-//! Wiring it in: implement [`Runner`] for the add-on (one `filia_sandbox::open`
-//! per file, its findings mapped to [`Finding`]s) and return it from
-//! [`runner`]; the selection, the result and the output stay as they are.
+//! The runner is the sandbox add-on (`filia-sandbox`, [`crate::sandbox::AddOn`]).
+//! When it cannot run here (no engine, image or VM runtime), the phase still
+//! records the selection, says why, and opens nothing.
 
 use filia_config::{Sandbox, SandboxSelect};
-use filia_core::{FileId, Finding, MatchKind, SandboxFile, SandboxPhase, ScanReport, Severity};
+use filia_core::{
+    FileId, Finding, MatchKind, RuleInfo, SandboxFile, SandboxPhase, ScanReport, Severity,
+};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
@@ -22,11 +21,62 @@ pub trait Runner {
     fn name(&self) -> String;
     /// Opens `files` and returns what was seen, as findings of those files.
     fn run(&self, report: &ScanReport, files: &[SandboxFile]) -> anyhow::Result<Vec<Finding>>;
+    /// The rule set of its findings: (name, `name@version`).
+    fn ruleset(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Why it cannot run here (no engine, runtime or image), if so.
+    fn unavailable(&self) -> Option<&str> {
+        None
+    }
+    /// Descriptions of the rules of `found`.
+    fn rules(&self, _found: &[Finding]) -> Vec<RuleInfo> {
+        Vec::new()
+    }
 }
 
-/// The sandbox runner of this build: none yet.
+/// A runner that could not be set up: the phase records why.
+struct Unavailable(String);
+
+impl Runner for Unavailable {
+    fn name(&self) -> String {
+        "the sandbox".into()
+    }
+    fn run(&self, _: &ScanReport, _: &[SandboxFile]) -> anyhow::Result<Vec<Finding>> {
+        anyhow::bail!("{}", self.0)
+    }
+    fn unavailable(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+/// The sandbox add-on (`filia-sandbox`), set up from `[sandbox]`.
+#[cfg(target_os = "linux")]
+pub fn runner(settings: &Sandbox) -> Option<Box<dyn Runner>> {
+    Some(match crate::sandbox::AddOn::from_config(settings) {
+        Ok(a) => Box::new(a),
+        Err(e) => Box::new(Unavailable(format!("{e:#}"))),
+    })
+}
+
+/// Outside Linux: the selection is recorded, nothing is opened.
+#[cfg(not(target_os = "linux"))]
 pub fn runner(_settings: &Sandbox) -> Option<Box<dyn Runner>> {
-    None
+    Some(Box::new(Unavailable(
+        crate::sandbox::LINUX_ONLY.to_string(),
+    )))
+}
+
+/// Name of the sandbox's rule set (`filia_sandbox::RULESET`).
+const SANDBOX_RULESET: &str = "filia-sandbox";
+
+/// Findings of the sandbox itself, which never make a file suspicious.
+fn from_sandbox(f: &Finding, report: &ScanReport) -> bool {
+    report.inspection.as_ref().is_some_and(|i| {
+        i.rules
+            .iter()
+            .any(|r| r.id == f.rule && r.ruleset.starts_with(SANDBOX_RULESET))
+    })
 }
 
 /// The first bytes of a file as a container kind, as the sandbox add-on
@@ -91,6 +141,9 @@ pub fn select(report: &ScanReport, s: &Sandbox) -> (u64, Vec<SandboxFile>) {
             let min = s.min_severity.severity();
             let mut best: HashMap<FileId, &Finding> = HashMap::new();
             for f in report.inspection.iter().flat_map(|i| &i.findings) {
+                if from_sandbox(f, report) {
+                    continue;
+                }
                 if f.severity >= min || s.matches_rule(&f.rule) {
                     let e = best.entry(f.file).or_insert(f);
                     if f.severity > e.severity {
@@ -148,11 +201,49 @@ pub fn run(report: &mut ScanReport, s: &Sandbox, runner: Option<&dyn Runner>) {
                  {n} {files_word} would be sent to it."
             ),
         ),
+        Some(r) if r.unavailable().is_some() => (
+            "not-available",
+            format!(
+                "The sandbox cannot run here, nothing was opened: {}. {n} {files_word} would be sent to it.",
+                r.unavailable().unwrap_or_default()
+            ),
+        ),
         Some(_) if n == 0 => ("done", "No file matched the selection.".to_string()),
         Some(r) => match r.run(report, &files) {
             Ok(found) => {
                 let k = found.len();
-                if let Some(i) = report.inspection.as_mut() {
+                let ruleset = r.ruleset();
+                let rules = r.rules(&found);
+                let rerun: HashSet<FileId> = files.iter().map(|f| f.file).collect();
+                let i = report.inspection.get_or_insert_with(Default::default);
+                {
+                    // a rerun replaces the sandbox findings of its files
+                    if let Some((name, full)) = &ruleset {
+                        let old: HashSet<String> = i
+                            .rules
+                            .iter()
+                            .filter(|x| x.ruleset.starts_with(name.as_str()))
+                            .map(|x| x.id.clone())
+                            .collect();
+                        i.findings
+                            .retain(|f| !(rerun.contains(&f.file) && old.contains(&f.rule)));
+                        let kept: HashSet<String> = i
+                            .findings
+                            .iter()
+                            .filter(|f| old.contains(&f.rule))
+                            .map(|f| f.rule.clone())
+                            .collect();
+                        i.rules.retain(|x| {
+                            !x.ruleset.starts_with(name.as_str()) || kept.contains(&x.id)
+                        });
+                        for x in rules {
+                            if !i.rules.iter().any(|y| y.id == x.id) {
+                                i.rules.push(x);
+                            }
+                        }
+                        i.rulesets.retain(|x| !x.starts_with(name.as_str()));
+                        i.rulesets.push(full.clone());
+                    }
                     i.findings.extend(found);
                     i.findings.sort_by(|a, b| {
                         b.severity
@@ -355,11 +446,7 @@ mod tests {
     fn without_a_runner_the_selection_is_recorded_and_nothing_opened() {
         let (_d, mut r) = sample();
         let before = r.inspection.as_ref().unwrap().findings.len();
-        run(
-            &mut r,
-            &Sandbox::default(),
-            runner(&Sandbox::default()).as_deref(),
-        );
+        run(&mut r, &Sandbox::default(), None);
         let p = r.sandbox.as_ref().unwrap();
         assert_eq!(p.status, "not-available");
         assert_eq!(p.select, "suspicious");
@@ -375,7 +462,7 @@ mod tests {
             "a fake".into()
         }
         fn run(&self, _: &ScanReport, files: &[SandboxFile]) -> anyhow::Result<Vec<Finding>> {
-            Ok(vec![finding(files[0].file, "FM-084", Severity::High)])
+            Ok(vec![finding(files[0].file, "FM-104", Severity::High)])
         }
     }
 
@@ -387,7 +474,7 @@ mod tests {
         assert_eq!(p.status, "done");
         assert_eq!(p.message, "Opened 4 files with a fake: 1 findings.");
         let f = &r.inspection.as_ref().unwrap().findings;
-        assert!(f.iter().any(|f| f.rule == "FM-084"));
+        assert!(f.iter().any(|f| f.rule == "FM-104"));
         assert_eq!(f[0].severity, Severity::High);
     }
 

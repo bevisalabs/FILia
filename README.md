@@ -289,6 +289,23 @@ filia rules test detect/                          # run the FILia-detect test ca
 `inspect.enabled = true` check the same way. `inspect.scope = "all"` checks every file by
 content, not only photos, videos, PDFs and archives.
 
+### Sandbox: open archives and media with the real programs (optional add-on, off by default)
+
+`filia sandbox` opens an archive, PDF, photo, video or audio file with unzip, 7-Zip, bsdtar,
+unrar, poppler, ffmpeg, ImageMagick, ExifTool or djpeg inside a throw-away container (docker or
+podman, no network, no capabilities, an unprivileged user), then opens the files it extracted
+the same way, and reports what opening them tried to do: change files outside the target folder
+or the canary files in a fake home folder, make links out of it, start programs, open network
+connections, crash. A scan runs it as phase 5 (below). Linux only: on macOS and Windows FILia
+finds duplicates and runs the static checks, and the sandbox says it needs Linux. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
+
+```sh
+filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network
+filia sandbox open suspicious.zip invoice.rar --fail-on high   # a VM per run (Kata Containers);
+                                              # --allow-shared-kernel without it
+filia sandbox run scan.filia --select suspicious # after `scan --inspect`: adds the findings to the result
+```
+
 The rules come from the separate repository
 [FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
 the binary. A newer checkout, or your own rule files, load with `inspect.rules = ["PATH", …]`;
@@ -337,9 +354,9 @@ agree, and prints the recommended `[performance]` keys.
 
 ### Sandbox (phase 5, optional, after the static scan)
 
-The static checks never run the files. The sandbox add-on (`filia sandbox`, developed separately,
-[docs/SANDBOX.md](https://github.com/mrwiora/FILia/pull/9)) opens files with the real programs
-(unzip, 7z, bsdtar, unrar, poppler) in throw-away VMs or containers without network, and reports
+The static checks never run the files. The sandbox add-on (`filia sandbox`,
+[docs/SANDBOX.md](docs/SANDBOX.md)) opens files with the real programs (archive tools, poppler,
+media decoders) in throw-away VMs or containers without network, and reports
 what opening them tried to change, start or connect to. In a scan it is phase 5, after the static
 scan, on a selection of the files:
 
@@ -360,13 +377,14 @@ guard (FM-024) and an encrypted PDF (FM-078) are medium findings. `select = "con
 (`"auto"`: Kata Containers, a VM per run), `allow_shared_kernel`, `tools`, `timeout`, `memory`,
 `disk` and `parallel` are the settings of `filia sandbox open`.
 
-**This build has no sandbox runner.** With `enabled = true` the scan computes the selection,
-prints it, and records it in the result (`sandbox` in the JSON report, the **Sandbox (phase 5)**
-card on the Overview page): which files would be opened and why, with the status "not available
-in this build". Nothing is opened. Once the add-on is merged, the same configuration runs it.
-To run the sandbox later on an existing result, the proposed command is `filia sandbox run
-RESULT.filia [--select suspicious|containers|all] [--min SEV]` (in the add-on's namespace; not
-part of this build).
+With `enabled = true` the scan opens the selection after the static scan and adds the findings
+(FM-100 … FM-110, rule set `filia-sandbox`) to the result; the result also records which files
+were opened and why (`sandbox` in the JSON report, the **Sandbox (phase 5)** card on the Overview
+page). When the sandbox cannot run (no engine, no image: `filia sandbox build`, no VM per run
+without `allow_shared_kernel`), the scan still records the selection with the status "not
+available" and the reason, and opens nothing. On an existing result, `filia sandbox run
+RESULT.filia [--select suspicious|containers|all] [--min SEV]` runs the same phase; a rerun
+replaces the sandbox findings of the files it opened.
 
 ## Changing the UI
 

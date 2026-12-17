@@ -1218,6 +1218,9 @@ fn rescan_replaces_in_place_keeps_copies_and_locks() {
     let o = in_dir(d, &["scan", "--rescan", "-q"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("busy"), "{}", stderr(&o));
+    // unlock explicitly: a process another test forks at this moment holds a copy of the
+    // descriptor until it execs, and dropping ours alone would leave the lock held
+    lock.unlock().unwrap();
     drop(lock);
     let o = in_dir(d, &["scan", "--rescan", "-q"]);
     assert!(o.status.success(), "{}", stderr(&o));
@@ -1246,18 +1249,23 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
         stderr(&o)
     );
 
-    let o = scan_to(
-        lib.tree.root(),
-        &out,
-        &[
+    // no container engine: the selection is still recorded
+    let o = filia()
+        .env("FILIA_SANDBOX_ENGINE", "filia-no-such-engine")
+        .arg("scan")
+        .arg(lib.tree.root())
+        .arg("-o")
+        .arg(&out)
+        .args([
             "--set",
             "inspect.enabled=true",
             "--set",
             "sandbox.enabled=true",
             "--set",
             "sandbox.min_severity=high",
-        ],
-    );
+        ])
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
     let err = stderr(&o);
     assert!(

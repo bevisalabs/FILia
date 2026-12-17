@@ -1,0 +1,19 @@
+[package]
+name = "filia-sandbox"
+description = "Optional add-on for FILia: open archives and PDFs with the real programs in a container, offline, and record what they try to change"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+filia-core.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
