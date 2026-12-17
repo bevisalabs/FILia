@@ -1,0 +1,45 @@
+name: Detection rules
+description: >
+  Checks out the submodule detect/ (the FILia-detect repository with the
+  detection rules) at the commit FILia records. FILia-detect is private, so
+  GitHub's own token cannot read it: a read-only deploy key does.
+inputs:
+  ssh-key:
+    description: Private deploy key with read access to FILia-detect (secret FILIA_DETECT_DEPLOY_KEY)
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: sub
+      name: Submodule commit
+      shell: bash
+      run: |
+        sha=$(git ls-tree HEAD detect | awk '{print $3}')
+        url=$(git config -f .gitmodules submodule.detect.url)
+        repo="${GITHUB_REPOSITORY_OWNER}/$(basename "$url" .git)"
+        if [[ -z "$sha" ]]; then
+          echo "::error::detect/ is not a submodule of this commit"
+          exit 1
+        fi
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        echo "repo=$repo" >> "$GITHUB_OUTPUT"
+        echo "Rules: $repo at ${sha:0:7}"
+    - name: Check out the rules
+      uses: actions/checkout@v5
+      with:
+        repository: ${{ steps.sub.outputs.repo }}
+        ref: ${{ steps.sub.outputs.sha }}
+        path: detect
+        # empty: GitHub's token, which works only if FILia-detect is public
+        ssh-key: ${{ inputs.ssh-key }}
+        persist-credentials: false
+    - name: How to give the workflow access
+      if: failure()
+      shell: bash
+      run: |
+        echo "::error title=No access to the detection rules::FILia-detect is private. Add a read-only deploy key: \
+        create a key pair (ssh-keygen -t ed25519 -N '' -f filia-detect-deploy), add the .pub file in FILia-detect \
+        (Settings, Deploy keys, read access only) and the private key in FILia (Settings, Secrets and variables, Actions) \
+        as FILIA_DETECT_DEPLOY_KEY. Or make FILia-detect public."
+        exit 1

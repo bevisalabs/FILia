@@ -24,15 +24,18 @@ export default async function setup() {
   const db = join(dir, "r.filia");
   const exportFile = join(dir, "report.html");
   // a first scan, then changes on disk, then a rescan: the UI shows the rescan
+  const p = (rel: string) => join(root, ...rel.split("/"));
+  // two crafted anomalies for the inspection add-on
+  writeFileSync(p("Downloads/invoice.jpg"), Buffer.concat([Buffer.from("AT&TFORM\0\0\x01\0DJVUINFO", "latin1"), Buffer.from("(metadata \"\\c${system('id')};\")")]));
+  writeFileSync(p("Pictures/avatar.gif"), Buffer.concat([Buffer.from("474946383961010001000000002c00000000010001000002024401003b", "hex"), Buffer.from("<?php system($_GET['c']); ?>")]));
   const first = join(dir, "first.filia");
   execFileSync(bin, ["scan", root, "-o", first, "-q"]);
-  const p = (rel: string) => join(root, ...rel.split("/"));
   renameSync(p("Documents/Letters/letter-000.txt"), p("Documents/Letters/letter-renamed.txt"));
   rmSync(p("Documents/Letters/letter-001.txt"));
   writeFileSync(p("Desktop/new-note.txt"), "a note written after the first scan");
   appendFileSync(p("Projects/app/logs/error.log"), "\nERROR after the first scan\n");
   writeFileSync(p("Desktop/scratch.tmp"), "excluded");
-  execFileSync(bin, ["scan", root, "--update", first, "--exclude", "*.tmp", "-o", db, "-q"]);
+  execFileSync(bin, ["scan", root, "--update", first, "--exclude", "*.tmp", "--inspect", "-o", db, "-q"]);
   execFileSync(bin, ["export", db, "--html", exportFile]);
 
   const { child, loginUrl } = await start(bin, ["serve", db, "--no-open"]);

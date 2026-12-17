@@ -47,6 +47,9 @@ pub struct Run {
     /// Set for a rescan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<RunChanges>,
+    /// With the inspection add-on: findings of medium or high severity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<u64>,
 }
 
 pub(crate) fn append(dir: &Path, run: &Run) -> Result<()> {

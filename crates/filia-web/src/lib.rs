@@ -8,6 +8,7 @@
 //! The UI is built once from `ui/` into one `index.html` (JS and CSS inlined)
 //! and embedded into the binary, so nothing is loaded from the network.
 
+pub mod evidence;
 pub mod export;
 pub mod hexdiff;
 mod page;

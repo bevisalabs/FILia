@@ -16,11 +16,13 @@ anyhow.workspace = true
 clap.workspace = true
 filia-core.workspace = true
 filia-manager.workspace = true
+filia-inspect.workspace = true
 filia-store.workspace = true
 filia-web.workspace = true
 serde.workspace = true
 tokio.workspace = true
 indicatif.workspace = true
+console.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

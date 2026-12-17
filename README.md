@@ -27,18 +27,28 @@ exclude patterns, a manager for recurring scans, and release builds.
 Release builds for Linux (x86_64, aarch64; static, any distribution), macOS (Apple silicon,
 Intel) and Windows (x86_64) are attached to each
 [GitHub release](https://github.com/mrwiora/FILia/releases), with `SHA256SUMS.txt`.
-One file, no installation: unpack and run `filia`. To publish a release, push a tag that
-matches the version in `Cargo.toml`, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+One file, no installation: unpack and run `filia`.
+
+**Publishing** (`.github/workflows/release.yml`):
+- **Release:** push a tag that matches the version in `Cargo.toml`, e.g.
+  `git tag v0.1.2 && git push origin v0.1.2`, or create the release on GitHub with that tag.
+- **Pre-release of a feature branch:** Actions → Release → "Run workflow", choose the branch,
+  leave the tag empty. It publishes `v<version>-rc-<branch>` (e.g. `v0.1.2-rc-anomaly-scan`) from
+  the branch's latest commit, marked as pre-release. Any tag `v<version>-<suffix>` works too, also
+  pushed by hand. A tag is never moved: for a newer commit, run it with a tag such as
+  `v0.1.2-rc-anomaly-scan.2`.
+- `filia --version` shows the full version, e.g. `filia 0.1.2-rc-anomaly-scan`.
 
 **Arch Linux:** each release also has a package for x86_64 and aarch64:
 
 ```sh
-sudo pacman -U filia-bin-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U filia-bin-0.1.2-1-x86_64.pkg.tar.zst
 systemctl --user enable --now filia-manager   # optional: run the manager in the background
 journalctl --user -u filia-manager | grep Open:   # its login URL
 ```
 
-It installs `/usr/bin/filia`, a systemd user unit for `filia manager` (not enabled by
+Pre-release packages are named e.g. `filia-bin-0.1.2rc_anomaly_scan-1-x86_64.pkg.tar.zst`
+(Arch versions cannot contain `-`); pacman sorts them after 0.1.1 and before 0.1.2. It installs `/usr/bin/filia`, a systemd user unit for `filia manager` (not enabled by
 installing), the README and the licenses. The release also carries the `PKGBUILD` (with
 checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 ([packaging/arch/PKGBUILD](packaging/arch/PKGBUILD)).
@@ -46,6 +56,7 @@ checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 ## Usage
 
 ```sh
+git submodule update --init      # the detection rules (submodule detect/), needed to build
 cargo build --release            # one binary, the web UI is built in; no Node needed
 filia scan ~/Pictures /mnt/backup -o photos.filia
 filia serve photos.filia         # opens the result in your browser (local only)
@@ -107,6 +118,36 @@ folded hex dump shows the bytes (with `filia serve` / `filia manager`).
 
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
+
+### Anomalies in photos and videos (optional add-on)
+
+FILia can check photos and videos for anomalies that can be dangerous for programs which
+process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
+metadata, data appended after the end of the image, broken length fields. It only reports; it
+never changes files and never runs other programs on them. Details:
+[docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
+
+```sh
+filia scan ~/Pictures --inspect -o photos.filia   # duplicates + anomalies; Findings page in serve
+                                                  # ("show bytes": the matched script, its hex)
+filia inspect ~/Pictures                          # anomalies only, printed to the terminal
+filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
+filia inspect ~/Pictures --benchmark              # find the fastest --threads for this machine
+filia rules                                       # list the bundled rules
+filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
+```
+
+The rules come from the separate repository
+[FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
+the binary. A newer checkout, or your own rule files, load with `--rules PATH` (repeatable) on
+`scan`, `inspect`, `rules` and `watch add`; a checkout replaces the bundled ruleset of the same
+name. Details: [docs/RULES.md](docs/RULES.md).
+
+Files are inspected in parallel: `--threads N` (default: number of CPUs) on `inspect` and
+`scan --inspect`, and `--split-rules` also spreads the rules of one file over the threads, for
+folders where a few large files take most of the time. Every setting finds the same, in the
+same order. `filia inspect PATHS --benchmark [--rounds 3]` times each setting on your files,
+checks that all agree, and prints the recommended flags.
 
 ## Changing the UI
 

@@ -9,6 +9,8 @@ pub enum Phase {
     /// Full comparison of files whose prefixes match.
     Full,
     FolderAnalysis,
+    /// The optional inspection add-on: looking for anomalies in photos and videos.
+    Inspect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,7 @@ pub enum Event {
         total_bytes: u64,
     },
     /// One item finished; `bytes` were read for it. Sent from worker threads.
+    /// While walking nothing is read: `bytes` is then the size of the file found.
     Advanced {
         phase: Phase,
         bytes: u64,

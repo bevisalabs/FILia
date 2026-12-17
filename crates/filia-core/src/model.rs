@@ -125,6 +125,201 @@ pub struct Removed {
     pub size: u64,
 }
 
+/// How serious an anomaly found by the inspection add-on is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Info, Self::Low, Self::Medium, Self::High]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
+/// An anomaly in a file, reported by a rule of the inspection add-on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub file: FileId,
+    /// Id of the rule that fired.
+    pub rule: String,
+    pub severity: Severity,
+    /// What was found and where (location, matched text, sizes).
+    pub detail: String,
+    /// Byte offset of the anomaly, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// The bytes that led to the finding, as the rule saw them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
+}
+
+/// The bytes behind a finding: the matched text with what surrounds it (e.g.
+/// the whole script in a metadata field), or the start of the data a check
+/// reported (appended data, a disguised file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// Where the bytes come from, e.g. "EXIF ImageDescription", "file name",
+    /// "data after the end of the JPEG image".
+    pub location: String,
+    /// File offset of the first byte, if the bytes are an exact copy of the
+    /// file there (not for names, or text decoded from UTF-16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// At most [`Evidence::MAX`] bytes.
+    #[serde(with = "hex_bytes")]
+    pub bytes: Vec<u8>,
+    /// The part of `bytes` that matched: `bytes[start..start + len]`.
+    pub start: u32,
+    pub len: u32,
+}
+
+impl Evidence {
+    /// Most bytes kept per finding.
+    pub const MAX: usize = 4096;
+    /// Bytes kept before the match.
+    pub const BEFORE: usize = 512;
+
+    /// The bytes around `region[start..end]`: from up to [`Self::BEFORE`]
+    /// bytes before the match to at most [`Self::MAX`] bytes in all.
+    /// `offset`: file offset of `region[0]`, if `region` is a copy of the file.
+    pub fn around(
+        location: impl Into<String>,
+        offset: Option<u64>,
+        region: &[u8],
+        start: usize,
+        end: usize,
+    ) -> Self {
+        let end = end.min(region.len());
+        let start = start.min(end);
+        let from = start.saturating_sub(Self::BEFORE);
+        let to = region.len().min(from + Self::MAX);
+        let end = end.min(to);
+        Self {
+            location: location.into(),
+            offset: offset.map(|o| o + from as u64),
+            bytes: region[from..to].to_vec(),
+            start: (start - from) as u32,
+            len: (end - start) as u32,
+        }
+    }
+
+    /// The bytes as hex digits, two per byte.
+    pub fn hex(&self) -> String {
+        hex_bytes::encode(&self.bytes)
+    }
+}
+
+mod hex_bytes {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn encode(b: &[u8]) -> String {
+        const D: &[u8; 16] = b"0123456789abcdef";
+        let mut s = String::with_capacity(b.len() * 2);
+        for &x in b {
+            s.push(D[(x >> 4) as usize] as char);
+            s.push(D[(x & 15) as usize] as char);
+        }
+        s
+    }
+
+    pub fn decode(s: &str) -> Option<Vec<u8>> {
+        if !s.len().is_multiple_of(2) {
+            return None;
+        }
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+            .collect()
+    }
+
+    pub fn serialize<S: Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&encode(b))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let s = String::deserialize(d)?;
+        decode(&s).ok_or_else(|| D::Error::custom("expected hex digits"))
+    }
+}
+
+pub use hex_bytes::decode as decode_hex;
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::Evidence;
+
+    #[test]
+    fn around_keeps_context_and_stays_bounded() {
+        let region: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let e = Evidence::around("x", Some(100), &region, 2000, 2010);
+        assert_eq!(e.bytes.len(), Evidence::MAX);
+        assert_eq!((e.start, e.len), (Evidence::BEFORE as u32, 10));
+        assert_eq!(e.offset, Some(100 + 2000 - Evidence::BEFORE as u64));
+        assert_eq!(e.bytes[e.start as usize], region[2000]);
+        // a match at the start, a short region, a match longer than the cap
+        let e = Evidence::around("x", None, b"abc", 0, 2);
+        assert_eq!(
+            (e.bytes.as_slice(), e.start, e.len, e.offset),
+            (&b"abc"[..], 0, 2, None)
+        );
+        let e = Evidence::around("x", None, &region, 10, 9000);
+        assert_eq!((e.start, e.len as usize), (10, Evidence::MAX - 10));
+    }
+
+    #[test]
+    fn bytes_are_hex_in_json() {
+        let e = Evidence::around("x", Some(0), b"\x00<?php", 1, 6);
+        let j = serde_json::to_value(&e).unwrap();
+        assert_eq!(j["bytes"], "003c3f706870");
+        assert_eq!(serde_json::from_value::<Evidence>(j).unwrap(), e);
+    }
+}
+
+/// A rule that fired, as described by its ruleset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleInfo {
+    pub id: String,
+    pub severity: Severity,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub references: Vec<String>,
+    /// `name@version` of the ruleset it comes from.
+    pub ruleset: String,
+}
+
+/// Result of the optional inspection add-on (`scan --inspect`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inspection {
+    /// `name@version` of every ruleset used.
+    pub rulesets: Vec<String>,
+    /// Files inspected: photos and videos by name and content, other files
+    /// by name only.
+    pub inspected: u64,
+    /// Of those, results taken over from the previous scan (rescans).
+    #[serde(default)]
+    pub reused: u64,
+    /// Sorted by severity (highest first), then file.
+    pub findings: Vec<Finding>,
+    /// The rules that fired.
+    pub rules: Vec<RuleInfo>,
+}
+
 /// What changed since the previous scan (`scan --update`).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Changes {
@@ -339,6 +534,9 @@ pub struct ScanReport {
     /// Set by `scan --update`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
+    /// Set by the inspection add-on (`scan --inspect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Inspection>,
 }
 
 impl ScanReport {

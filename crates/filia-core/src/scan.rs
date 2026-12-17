@@ -152,10 +152,10 @@ where
         total: 0,
         total_bytes: 0,
     });
-    let walked = walk::walk(&rules, &walk_opts, &|| {
+    let walked = walk::walk(&rules, &walk_opts, &|size| {
         progress.event(Event::Advanced {
             phase: Phase::Walk,
-            bytes: 0,
+            bytes: size,
         })
     });
     progress.event(Event::PhaseFinished { phase: Phase::Walk });
@@ -395,7 +395,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         self.errors.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(ScanReport {
             schema_version: SCHEMA_VERSION,
-            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            tool_version: crate::VERSION.to_string(),
             hasher: self.hasher.name().to_string(),
             prefix_size: self.opts.prefix_size,
             started_ns: self.started_ns,
@@ -410,6 +410,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             errors: self.errors,
             stats,
             changes,
+            inspection: None,
         })
     }
 

@@ -109,6 +109,7 @@ impl Progress for RunProgress {
                     Phase::Prefix => "prefix",
                     Phase::Full => "full",
                     Phase::FolderAnalysis => "folders",
+                    Phase::Inspect => "inspect",
                 };
                 (r.done, r.total, r.bytes_done, r.bytes_total) = (0, total, 0, total_bytes);
             }

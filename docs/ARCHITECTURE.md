@@ -10,7 +10,7 @@ modifies files. File actions are out of scope for now.
 **Targets:** Linux (required), macOS and Windows. Sizing target: about 300,000 files
 and 1 TB per scan, reading at full speed (no I/O throttling).
 
-Status: **M1–M5 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, a manager for recurring scans, release builds, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
+Status: **M1–M6 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, a manager for recurring scans, an optional anomaly inspection add-on, release builds, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
 
 ---
 
@@ -83,7 +83,9 @@ filia/
 │   │   └── view.rs            #   JSON shapes shared by the API and the HTML export
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
 │   ├── filia-manager/         # watches, scheduled rescans, history (6.3)          [M5]
-│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager
+│   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
+│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules
+├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
 │   ├── src/components/        #   Overview, Groups, GroupDetail, Pairs, PairDetail, Issues
@@ -394,6 +396,25 @@ and Playwright tests for the Watches page and browsing a watch's result.
 
 ---
 
+### 6.4 Anomaly inspection add-on  [M6]
+
+Optional (`--inspect`). Crate `filia-inspect`: content type detection, read-only format walkers
+(JPEG, PNG, GIF, RIFF, ISO BMFF, TIFF) that produce *signals* and text *regions*, and a TOML rule
+engine that turns them into findings. The rules live in the repository FILia-detect, included as
+the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
+run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
+in parallel, with an 8 MiB read budget per file; on a rescan, unchanged files keep their findings
+if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
+`/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
+bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in
+a metadata field, the script), where they come from, and their file offset when they are an
+exact copy of the file (not for names or text decoded from UTF-16 or GIF sub-blocks). For a
+signal, the evidence is the region that starts there (appended data, a disguised file's
+content). `/api/findings/<id>/evidence[?at&len]` returns it with a live window of the file
+(512 bytes, at most 4 KiB) around the match; the Findings page shows it as text with the match
+highlighted, as a hex dump, and as the file on disk now (server only). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
+rule format: [RULES.md](RULES.md).
+
 ## 7. Web UI  [M3]
 
 **Stack:** Svelte 5 (runes) + TypeScript + Vite + Tailwind CSS 4, built by
@@ -475,7 +496,8 @@ colors are always paired with a text label.
   `frame-ancestors 'none'`. Plus `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
   `Cache-Control: no-store` and COOP/CORP `same-origin`.
 * **Read-only API:** GET only. It opens the report read-only and never writes to the scanned files.
-* **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`):
+* **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`)
+  and the evidence of a finding (`/api/findings/<id>/evidence`):
   files are named by their id in the report (no paths from the request) and opened
   read-only; at most 4 KiB of bytes are returned per request, the block map returns only
   block numbers, and one request reads at most 16 GiB (block map) or 1 GiB (next difference). Like the rest
@@ -516,6 +538,10 @@ filia export report.filia [--html out.html] [--json out.json [--pretty]] [--forc
 filia watch add NAME PATH... [--every 1d] [-x PATTERN]... [--keep 10] [--force] [--home DIR]
 filia watch list | run NAME...|--all | remove NAME [--delete-results]      [--home DIR]
 filia manager [--port 7676] [--bind 127.0.0.1] [--no-open] [--home DIR]
+filia scan ... --inspect [--rules PATH]...           # optional anomaly add-on
+filia inspect <PATH>... [--rules PATH]... [--all-files] [--min SEV] [--fail-on SEV]
+filia rules [--rules PATH]... [--test DIR]
+filia watch add ... --inspect [--rules PATH]...
 
 planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
 ```
@@ -596,7 +622,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 3. **M3 – Web UI (done):** `filia serve`, overview, duplicates, folder comparison, issues, offline HTML export.
 4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); `--exclude`, `--exclude-from`, `.filiaignore` (6.2).
 5. **M5 – Manager and releases (done):** `filia watch`, `filia manager` with scheduled rescans and a Watches page (6.3); release pipeline (12).
-6. **M6 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
+6. **M6 – Anomaly inspection add-on (done, branch `anomaly-scan`):** `filia-inspect`, `scan --inspect`, `filia inspect`, `filia rules`, Findings page (6.4).
+7. **M7 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
 
 Out of scope for now: deleting, moving or linking files.
 

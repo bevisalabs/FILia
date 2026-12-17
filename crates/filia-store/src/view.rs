@@ -18,6 +18,8 @@ pub struct Overview {
     pub stats: filia_core::Stats,
     /// Set for a rescan (`scan --update`).
     pub changes: Option<ChangeSummary>,
+    /// Set when the inspection add-on ran (`scan --inspect`).
+    pub inspection: Option<InspectionSummary>,
     /// Largest wins first.
     pub top_groups: Vec<GroupRow>,
     /// Folder pairs with the most files in common.
@@ -201,6 +203,8 @@ pub struct Snapshot {
     pub issues: Issues,
     /// All changes of a rescan, sorted by path (empty otherwise).
     pub changes: Vec<ChangeRow>,
+    /// All findings of the inspection add-on (empty otherwise).
+    pub findings: Vec<FindingRow>,
 }
 
 fn default_limit() -> u64 {
@@ -376,4 +380,59 @@ pub struct Copies {
     /// All rows, of which `items` lists at most 1000.
     pub total: u64,
     pub items: Vec<CopyRow>,
+}
+
+/// Counts of the inspection add-on.
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectionSummary {
+    pub rulesets: Vec<String>,
+    /// Photos and videos inspected, and how many results came from the previous scan.
+    pub inspected: u64,
+    pub reused: u64,
+    /// Findings in all.
+    pub total: u64,
+    /// Files with at least one finding.
+    pub files: u64,
+    /// "high", "medium", "low", "info" → count (all four present).
+    pub by_severity: BTreeMap<String, u64>,
+    /// The rules that fired, highest severity first, with their counts.
+    pub rules: Vec<RuleCount>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleCount {
+    #[serde(flatten)]
+    pub rule: filia_core::RuleInfo,
+    pub count: u64,
+}
+
+/// One finding, with its file.
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingRow {
+    /// Id of the finding in this result.
+    pub id: u64,
+    pub file_id: u64,
+    pub path: String,
+    pub size: u64,
+    pub rule: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub offset: Option<u64>,
+    /// The bytes behind the finding are stored (see `Store::finding`).
+    pub has_evidence: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FindingQuery {
+    /// "high", "medium", "low", "info", or "atleast-medium" etc.; empty: all.
+    pub severity: Option<String>,
+    /// A rule id.
+    pub rule: Option<String>,
+    /// Substring of the path or the detail.
+    pub q: Option<String>,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_limit")]
+    pub limit: u64,
 }

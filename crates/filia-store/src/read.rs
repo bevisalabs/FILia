@@ -3,8 +3,9 @@ use crate::paths::from_bytes;
 use crate::schema::{MIN_READ_VERSION, SCHEMA_VERSION};
 use crate::view::*;
 use filia_core::{
-    Change, Changes, Digest, DupGroup, FileEntry, Folder, FolderPair, FolderRelation, MatchKind,
-    Move, MoveKind, Removed, ScanIssue, ScanReport, Side, Stats, Variant,
+    Change, Changes, Digest, DupGroup, Evidence, FileEntry, Finding, Folder, FolderPair,
+    FolderRelation, Inspection, MatchKind, Move, MoveKind, Removed, RuleInfo, ScanIssue,
+    ScanReport, Severity, Side, Stats, Variant,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,6 +239,258 @@ impl Store {
         Ok(v)
     }
 
+    /// Counts of the inspection add-on, if it ran.
+    pub fn inspection_summary(&self) -> Result<Option<InspectionSummary>> {
+        #[derive(serde::Deserialize)]
+        struct M {
+            rulesets: Vec<String>,
+            inspected: u64,
+            reused: u64,
+        }
+        let Some(m) = self.json_meta::<M>("inspection")? else {
+            return Ok(None);
+        };
+        let mut by_severity: BTreeMap<String, u64> = ["high", "medium", "low", "info"]
+            .iter()
+            .map(|s| (s.to_string(), 0))
+            .collect();
+        let mut st = self
+            .conn
+            .prepare("SELECT severity, COUNT(*) FROM findings GROUP BY severity")?;
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, u(r, 1)?)))? {
+            let (k, n) = r?;
+            by_severity.insert(k, n);
+        }
+        let total = by_severity.values().sum();
+        let files: u64 =
+            self.conn
+                .query_row("SELECT COUNT(DISTINCT file_id) FROM findings", [], |r| {
+                    u(r, 0)
+                })?;
+        let counts: BTreeMap<String, u64> = {
+            let mut st = self
+                .conn
+                .prepare("SELECT rule, COUNT(*) FROM findings GROUP BY rule")?;
+            st.query_map([], |r| Ok((r.get::<_, String>(0)?, u(r, 1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let rules = self
+            .inspection_rules()?
+            .into_iter()
+            .map(|rule| RuleCount {
+                count: counts.get(&rule.id).copied().unwrap_or(0),
+                rule,
+            })
+            .collect();
+        Ok(Some(InspectionSummary {
+            rulesets: m.rulesets,
+            inspected: m.inspected,
+            reused: m.reused,
+            total,
+            files,
+            by_severity,
+            rules,
+        }))
+    }
+
+    fn inspection_rules(&self) -> Result<Vec<RuleInfo>> {
+        if self.version < 3 {
+            return Ok(Vec::new());
+        }
+        let mut st = self.conn.prepare(
+            "SELECT id, severity, title, description, refs, ruleset FROM inspection_rules
+             ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END, id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, sev, title, description, refs, ruleset) = row?;
+            out.push(RuleInfo {
+                id,
+                severity: Severity::parse(&sev).ok_or_else(|| Error::Corrupt("severity".into()))?,
+                title,
+                description,
+                references: serde_json::from_str(&refs)
+                    .map_err(|e| Error::Corrupt(e.to_string()))?,
+                ruleset,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Findings of the inspection add-on, highest severity first.
+    pub fn findings(&self, q: &FindingQuery) -> Result<Page<FindingRow>> {
+        if self.version < 3 {
+            return Ok(Page {
+                total: 0,
+                offset: q.offset,
+                items: vec![],
+            });
+        }
+        let sev = q.severity.as_deref().filter(|s| !s.is_empty());
+        let (exact, at_least) = match sev {
+            None => (None, None),
+            Some(s) => match s.strip_prefix("atleast-") {
+                Some(min) => (None, Some(min)),
+                None => (Some(s), None),
+            },
+        };
+        let rank = |s: &str| -> Result<i64> {
+            Severity::parse(s)
+                .map(|x| 3 - x as i64)
+                .ok_or_else(|| Error::InvalidQuery(format!("unknown severity {s:?}")))
+        };
+        if let Some(s) = exact {
+            rank(s)?;
+        }
+        let max_rank = at_least.map(rank).transpose()?;
+        let like = like_pattern(&q.q);
+        let rule = q.rule.as_deref().filter(|r| !r.is_empty());
+        let from = "findings x JOIN files f ON f.id = x.file_id LEFT JOIN inspection_rules r ON r.id = x.rule
+             WHERE (?1 IS NULL OR x.severity = ?1) AND (?2 IS NULL OR x.sev_rank <= ?2)
+               AND (?3 IS NULL OR x.rule = ?3)
+               AND (?4 IS NULL OR f.display LIKE ?4 ESCAPE '\\' OR x.detail LIKE ?4 ESCAPE '\\')";
+        let total: u64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM {from}"),
+            params![exact, max_rank, rule, like],
+            |r| u(r, 0),
+        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {FINDING_COLS}, {}
+             FROM {from} ORDER BY x.sev_rank, x.rule, f.display LIMIT ?5 OFFSET ?6",
+            self.has_evidence_col()
+        ))?;
+        let items = st
+            .query_map(
+                params![
+                    exact,
+                    max_rank,
+                    rule,
+                    like,
+                    clamp_limit(q.limit),
+                    q.offset as i64
+                ],
+                finding_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Page {
+            total,
+            offset: q.offset,
+            items,
+        })
+    }
+
+    /// `x.ev_bytes IS NOT NULL`, for layouts that have the column.
+    fn has_evidence_col(&self) -> &'static str {
+        if self.version >= 4 {
+            "x.ev_bytes IS NOT NULL"
+        } else {
+            "0"
+        }
+    }
+
+    /// One finding by its id, with the bytes behind it (schema 4 and later).
+    pub fn finding(&self, id: u64) -> Result<Option<(FindingRow, Option<Evidence>)>> {
+        if self.version < 3 {
+            return Ok(None);
+        }
+        let ev = if self.version >= 4 {
+            "x.ev_location, x.ev_offset, x.ev_bytes, x.ev_start, x.ev_len"
+        } else {
+            "NULL, NULL, NULL, NULL, NULL"
+        };
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {FINDING_COLS}, {}, {ev}
+                     FROM findings x JOIN files f ON f.id = x.file_id LEFT JOIN inspection_rules r ON r.id = x.rule
+                     WHERE x.id = ?1",
+                    self.has_evidence_col()
+                ),
+                [id as i64],
+                |r| Ok((finding_row(r)?, evidence_at(r, 10)?)),
+            )
+            .optional()?)
+    }
+
+    fn all_findings(&self) -> Result<Vec<FindingRow>> {
+        let mut out = Vec::new();
+        let mut q = FindingQuery {
+            limit: MAX_LIMIT,
+            ..Default::default()
+        };
+        loop {
+            let page = self.findings(&q)?;
+            let n = page.items.len() as u64;
+            out.extend(page.items);
+            q.offset += n;
+            if n == 0 || q.offset >= page.total {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn load_inspection(&self) -> Result<Option<Inspection>> {
+        #[derive(serde::Deserialize)]
+        struct M {
+            rulesets: Vec<String>,
+            inspected: u64,
+            reused: u64,
+        }
+        let Some(m) = self.json_meta::<M>("inspection")? else {
+            return Ok(None);
+        };
+        let ev = if self.version >= 4 {
+            "ev_location, ev_offset, ev_bytes, ev_start, ev_len"
+        } else {
+            "NULL, NULL, NULL, NULL, NULL"
+        };
+        let mut st = self.conn.prepare(&format!(
+            "SELECT file_id, rule, severity, detail, offset, {ev} FROM findings ORDER BY id"
+        ))?;
+        let findings = st
+            .query_map([], |r| {
+                Ok((
+                    u(r, 0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    ou(r, 4)?,
+                    evidence_at(r, 5)?,
+                ))
+            })?
+            .map(|row| {
+                let (file, rule, sev, detail, offset, evidence) = row?;
+                Ok(Finding {
+                    file: file as usize,
+                    rule,
+                    severity: Severity::parse(&sev)
+                        .ok_or_else(|| Error::Corrupt("severity".into()))?,
+                    detail,
+                    offset,
+                    evidence,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(Inspection {
+            rulesets: m.rulesets,
+            inspected: m.inspected,
+            reused: m.reused,
+            findings,
+            rules: self.inspection_rules()?,
+        }))
+    }
+
     /// Change counts of a rescan.
     pub fn change_summary(&self) -> Result<Option<ChangeSummary>> {
         self.json_meta("changes")
@@ -356,6 +609,7 @@ impl Store {
             ignore_files: self.display_list("ignore_files")?,
             stats: self.stats()?,
             changes: self.change_summary()?,
+            inspection: self.inspection_summary()?,
             top_groups,
             top_pairs,
         })
@@ -978,6 +1232,7 @@ impl Store {
             folder_files,
             issues: self.issues(10_000)?,
             changes: self.all_changes()?,
+            findings: self.all_findings()?,
         })
     }
 
@@ -1178,6 +1433,7 @@ impl Store {
             errors,
             stats: self.stats()?,
             changes,
+            inspection: self.load_inspection()?,
         })
     }
 
@@ -1239,6 +1495,43 @@ fn file_name(display: &str) -> &str {
         .rsplit(|c| c == '/' || (cfg!(windows) && c == '\\'))
         .next()
         .unwrap_or(display)
+}
+
+/// The columns [`finding_row`] reads (then one for whether evidence is stored).
+const FINDING_COLS: &str = "x.id, f.id, f.display, f.size, x.rule, x.severity, COALESCE(r.title, x.rule), x.detail, x.offset";
+
+fn finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRow> {
+    Ok(FindingRow {
+        id: u(r, 0)?,
+        file_id: u(r, 1)?,
+        path: r.get(2)?,
+        size: u(r, 3)?,
+        rule: r.get(4)?,
+        severity: r.get(5)?,
+        title: r.get(6)?,
+        detail: r.get(7)?,
+        offset: ou(r, 8)?,
+        has_evidence: r.get(9)?,
+    })
+}
+
+/// The evidence stored in columns `i..i + 5` (location, offset, bytes, start, len).
+fn evidence_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Evidence>> {
+    let Some(mut bytes) = r.get::<_, Option<Vec<u8>>>(i + 2)? else {
+        return Ok(None);
+    };
+    // FILia writes at most `Evidence::MAX` bytes; a result file from elsewhere may not
+    bytes.truncate(Evidence::MAX);
+    let n = bytes.len() as u32;
+    let start = r.get::<_, u32>(i + 3)?.min(n);
+    let len = r.get::<_, u32>(i + 4)?.min(n - start);
+    Ok(Some(Evidence {
+        location: r.get(i)?,
+        offset: ou(r, i + 1)?,
+        bytes,
+        start,
+        len,
+    }))
 }
 
 #[cfg(test)]

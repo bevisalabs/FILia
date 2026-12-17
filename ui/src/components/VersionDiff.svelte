@@ -136,6 +136,14 @@
     return out;
   });
   const hx = (n: number) => `0x${n.toString(16)}`;
+  /** The byte as a hex editor prints it: printable ASCII as itself, anything else as a dot. */
+  const ascii = (byte: string | null) => {
+    if (byte === null) return { ch: " ", printable: false };
+    const c = parseInt(byte, 16);
+    return c >= 0x20 && c <= 0x7e ? { ch: String.fromCharCode(c), printable: true } : { ch: ".", printable: false };
+  };
+  // offset, then hex and text of A, then hex and text of B
+  const COLS = "grid-template-columns: 76px 368px 124px 392px 124px";
   const before = $derived(hex && sel && hex.diff !== null ? hex.diff - sel.from : 0);
 </script>
 
@@ -213,28 +221,29 @@
             {:else}First difference at {hx(hex.diff)} ({num(hex.diff)}).{/if}
           </p>
           <div class="mt-2 overflow-x-auto font-mono text-[12.5px]">
-            <div class="grid min-w-[760px] gap-x-4 px-2 py-1 text-[11px] tracking-wider text-[var(--n-dim)]" style="grid-template-columns: 96px 1fr 1fr">
-              <span>OFFSET</span><span>A · VERSION {ref.v.idx + 1}</span><span>B · VERSION {sel.idx + 1}</span>
+            <div class="grid min-w-[1180px] gap-x-4 px-2 py-1 text-[11px] tracking-wider text-[var(--n-dim)]" style={COLS}>
+              <span>OFFSET</span><span>A · VERSION {ref.v.idx + 1}</span><span>TEXT</span><span class="pl-6">B · VERSION {sel.idx + 1}</span><span>TEXT</span>
             </div>
             {#if before > 0}
-              <div class="my-1 min-w-[760px] rounded-md border border-dashed px-3 py-1.5 text-center text-xs text-[var(--n-muted)]" style="border-color:var(--n-line2)">
+              <div class="my-1 min-w-[1180px] rounded-md border border-dashed px-3 py-1.5 text-center text-xs text-[var(--n-muted)]" style="border-color:var(--n-line2)">
                 <span style="color:var(--n-accent)">⋯</span> {num(before)} identical bytes · {hx(sel.from)}–{hx(hex.diff ?? sel.from)}
               </div>
             {/if}
             {#each rows as r (r.kind + r.off)}
               {#if r.kind === "fold"}
-                <div class="my-1 min-w-[760px] rounded-md border border-dashed px-3 py-1.5 text-center text-xs text-[var(--n-muted)]" style="border-color:var(--n-line2)" data-testid="hex-fold">
+                <div class="my-1 min-w-[1180px] rounded-md border border-dashed px-3 py-1.5 text-center text-xs text-[var(--n-muted)]" style="border-color:var(--n-line2)" data-testid="hex-fold">
                   <span style="color:var(--n-accent)">⋯</span> {r.n} identical rows · {num(r.n * 16)} bytes
                 </div>
               {:else}
-                <div class="grid min-w-[760px] gap-x-4 rounded px-2 py-0.5" style="grid-template-columns: 96px 1fr 1fr;{r.diff ? 'background:var(--t-other-bg)' : ''}" data-testid="hex-row">
+                <div class="grid min-w-[1180px] gap-x-4 rounded px-2 py-0.5" style="{COLS};{r.diff ? 'background:var(--t-other-bg)' : ''}" data-testid="hex-row">
                   <span class="text-[var(--n-dim)]">{r.off.toString(16).padStart(8, "0")}</span>
                   {#each [r.a, r.b] as side, s (s)}
-                    <span class="flex flex-wrap gap-x-1.5">
+                    <span class="flex gap-x-1.5" class:pl-6={s === 1}>
                       {#each side as byte, k (k)}
                         <span class="rounded-sm px-px" style={r.d[k] ? "background:var(--t-other-line);color:var(--n-bg)" : byte === null ? "opacity:.35" : ""}>{byte ?? "··"}</span>
                       {/each}
                     </span>
+                    <span class="whitespace-pre" data-testid="hex-ascii">{#each side as byte, k (k)}{@const t = ascii(byte)}<span style={r.d[k] && byte !== null ? "background:var(--t-other-line);color:var(--n-bg)" : t.printable ? "color:var(--n-strong)" : "color:var(--n-dim)"}>{t.ch}</span>{/each}</span>
                   {/each}
                 </div>
               {/if}

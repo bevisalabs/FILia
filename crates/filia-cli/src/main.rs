@@ -7,13 +7,15 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+mod bench;
+mod inspect;
 mod progress;
 mod watch;
 
 #[derive(Parser)]
 #[command(
     name = "filia",
-    version,
+    version = filia_core::VERSION,
     about = "Find duplicate files and folders (read-only: nothing is ever modified)"
 )]
 struct Cli {
@@ -33,6 +35,10 @@ enum Command {
     Watch(watch::WatchArgs),
     /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
     Manager(watch::ManagerArgs),
+    /// Add-on: check file names, and photos and videos by content, for anomalies, without a scan.
+    Inspect(inspect::InspectArgs),
+    /// Add-on: list the rules of the anomaly checks.
+    Rules(inspect::RulesArgs),
 }
 
 #[derive(clap::Args)]
@@ -47,6 +53,18 @@ struct ScanArgs {
     /// With --update: still classify changes, but read every file again.
     #[arg(long, requires = "update")]
     rehash: bool,
+    /// Add-on: also check for anomalies: tricks in file names (shell commands,
+    /// Unicode, fake extensions) in every file, and disguised formats, appended
+    /// data, broken structures and code in metadata of photos and videos.
+    #[arg(long)]
+    inspect: bool,
+    /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
+    #[arg(long, value_name = "PATH", requires = "inspect")]
+    rules: Vec<PathBuf>,
+    /// With --inspect: also spread the rules of one file over the threads
+    /// (see `filia inspect --benchmark` for whether it helps here).
+    #[arg(long, requires = "inspect")]
+    split_rules: bool,
     /// Skip files and folders matching PATTERN (repeatable). Without `/` it matches a
     /// name at any depth (`node_modules`, `*.tmp`); with `/` a path relative to the
     /// scan root (`Photos/cache`, `backup/**/*.bak`).
@@ -74,7 +92,7 @@ struct ScanArgs {
     /// Ignore files smaller than this many bytes (suffixes allowed).
     #[arg(long, default_value = "0", value_parser = size_bytes)]
     min_size: u64,
-    /// Number of worker threads (default: number of CPUs).
+    /// Number of worker threads for hashing and for --inspect (default: number of CPUs).
     #[arg(long)]
     threads: Option<usize>,
     /// Pretty-print JSON output.
@@ -143,6 +161,8 @@ fn main() -> Result<()> {
         Command::Export(args) => export(args),
         Command::Watch(args) => watch::watch(args),
         Command::Manager(args) => watch::manager(args),
+        Command::Inspect(args) => inspect::inspect(args),
+        Command::Rules(args) => inspect::rules(args),
     }
 }
 
@@ -226,13 +246,26 @@ fn scan(a: ScanArgs) -> Result<()> {
         ignore_files: !a.no_ignore_file,
         rehash: a.rehash,
     };
-    let bars = progress::Bars::new(a.quiet);
+    // invalid rules stop the scan before it starts
+    let rules = a
+        .inspect
+        .then(|| inspect::load_rules(&a.rules))
+        .transpose()?;
+    let bars = progress::Bars::new(a.quiet, a.inspect);
     let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
-    let report = match &previous {
+    let mut report = match &previous {
         Some(prev) => filia_core::rescan_with(&paths, &opts, prev, &hasher, &scorer, &bars),
         None => filia_core::scan_with(&paths, &opts, &hasher, &scorer, &bars),
     }
     .context("scan failed")?;
+    if let Some(rules) = &rules {
+        let par = filia_inspect::Parallelism {
+            threads: a.threads,
+            split_rules: a.split_rules,
+        };
+        filia_inspect::inspect_report_with(&mut report, rules, previous.as_ref(), &bars, par)
+            .context("cannot start the inspection threads")?;
+    }
     drop(previous);
     bars.finish();
 
@@ -415,6 +448,7 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
             eprintln!("Browse it with: filia serve {}", o.display());
         }
     }
+    inspect::print_findings(r, out);
     print_issues(r, out);
 }
 
@@ -442,7 +476,11 @@ pub(crate) fn print_issues(r: &ScanReport, out: Option<&PathBuf>) {
         if n == 1 { "it is" } else { "they are" }
     );
     for e in r.errors.iter().take(5) {
-        eprintln!("   {}: {}", e.path.display(), e.message);
+        eprintln!(
+            "   {}: {}",
+            filia_inspect::visible(&e.path.to_string_lossy()),
+            e.message
+        );
     }
     if n > 5 {
         eprintln!("   … and {} more", n - 5);

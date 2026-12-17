@@ -116,6 +116,7 @@ export interface Overview {
   ignore_files: string[];
   stats: Stats;
   changes: ChangeSummary | null;
+  inspection: InspectionSummary | null;
   top_groups: GroupRow[];
   top_pairs: PairRow[];
 }
@@ -163,6 +164,7 @@ export interface Snapshot {
   folders: Record<string, FolderRef>;
   issues: Issues;
   changes: ChangeRow[];
+  findings: FindingRow[];
 }
 
 export interface GroupQuery {
@@ -206,6 +208,7 @@ export interface Run {
   reclaimable_bytes: number;
   errors: number;
   changes?: RunChanges;
+  findings?: number;
 }
 
 export interface RunningInfo {
@@ -284,3 +287,31 @@ export interface HexDiff {
 export interface HexQuery { a: number; b: number; from?: number; at?: number; len?: number }
 export interface BlockDiff { a: HexSide; b: HexSide; block: number; diff_blocks: number[]; more: boolean; compared_to: number }
 export interface BlockQuery { a: number; b: number; block?: number }
+
+// Inspection add-on (anomalies in photos and videos), mirrors view.rs
+export type Severity = "high" | "medium" | "low" | "info";
+export interface RuleCount {
+  id: string; severity: Severity; title: string; description: string; references: string[]; ruleset: string; count: number;
+}
+export interface InspectionSummary {
+  rulesets: string[]; inspected: number; reused: number; total: number; files: number;
+  by_severity: Record<Severity, number>; rules: RuleCount[];
+}
+export interface FindingRow {
+  id: number; file_id: number; path: string; size: number; rule: string; severity: Severity; title: string; detail: string; offset: number | null;
+  /** The bytes behind the finding are stored (results of FILia 0.1.4 and later). */
+  has_evidence: boolean;
+}
+// The bytes behind a finding (filia serve / manager only), mirrors filia-web/src/evidence.rs
+export interface FindingEvidence {
+  finding: FindingRow;
+  /** What the rule saw at scan time; `offset` is null when the bytes are not a copy of the file (names, decoded text). */
+  evidence: { location: string; offset: number | null; hex: string; start: number; len: number } | null;
+  file: HexSide | null; file_error: string | null;
+  /** The file as it is now, around the match. */
+  window: { start: number; len: number; hex: string } | null;
+  /** File range of the match: [offset, length]. */
+  mark: [number, number] | null;
+}
+export interface EvidenceQuery { at?: number; len?: number }
+export interface FindingQuery { severity?: string; rule?: string; q?: string; offset?: number; limit?: number }

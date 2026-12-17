@@ -475,3 +475,154 @@ async fn hexdiff_compares_two_files_of_the_report() {
         .collect();
     assert!(tiles.contains(&(movie as u64)) && tiles.contains(&(part as u64)));
 }
+
+#[tokio::test]
+async fn findings_endpoint() {
+    let t = filia_testkit::Tree::new();
+    t.write(
+        "a/invoice.jpg",
+        b"AT&TFORM\0\0\x01\0DJVU(metadata \"\\c${system('id')};\")",
+    );
+    let mut r = filia_core::scan(&[t.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    filia_inspect::inspect_report(
+        &mut r,
+        &filia_inspect::Ruleset::bundled(),
+        None,
+        &filia_core::NoProgress,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    let app =
+        filia_web::server::router(Store::open(&path).unwrap(), TOKEN.into(), vec![HOST.into()]);
+    let c = session();
+    let (s, _, body) = send(
+        &app,
+        "GET",
+        "/api/findings?severity=high",
+        Some(HOST),
+        Some(&c),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["items"][0]["rule"], "FM-001");
+    let (_, _, ov) = send(&app, "GET", "/api/overview", Some(HOST), Some(&c)).await;
+    assert!(ov.contains("\"inspection\":{"));
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            "/api/findings?severity=bad",
+            Some(HOST),
+            Some(&c)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&app, "GET", "/api/findings", Some(HOST), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn finding_evidence_shows_the_bytes_behind_a_finding() {
+    let t = filia_testkit::Tree::new();
+    // a JPEG with PHP in its comment, and a DjVu file named .jpg
+    let php = b"<?php system($_GET['c']); ?>";
+    let mut jpeg = b"\xFF\xD8\xFF\xFE".to_vec();
+    jpeg.extend_from_slice(&((php.len() + 2) as u16).to_be_bytes());
+    jpeg.extend_from_slice(php);
+    jpeg.extend_from_slice(b"\xFF\xD9");
+    t.write("a/comment.jpg", &jpeg);
+    t.write(
+        "a/invoice.jpg",
+        b"AT&TFORM\0\0\x01\0DJVU(metadata \"\\c${system('id')};\")",
+    );
+    let mut r = filia_core::scan(&[t.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    filia_inspect::inspect_report(
+        &mut r,
+        &filia_inspect::Ruleset::bundled(),
+        None,
+        &filia_core::NoProgress,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    let app =
+        filia_web::server::router(Store::open(&path).unwrap(), TOKEN.into(), vec![HOST.into()]);
+    let c = session();
+    let get = |u: String| {
+        let (app, c) = (app.clone(), c.clone());
+        async move { send(&app, "GET", &u, Some(HOST), Some(&c)).await }
+    };
+    let (_, _, body) = get("/api/findings?limit=500".into()).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let items = v["items"].as_array().unwrap();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+
+    let php_hit = items
+        .iter()
+        .find(|f| f["path"].as_str().unwrap().ends_with("comment.jpg") && f["has_evidence"] == true)
+        .unwrap_or_else(|| panic!("no finding with evidence in comment.jpg: {body}"));
+    let (s, _, body) = get(format!("/api/findings/{}/evidence", php_hit["id"])).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let e: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let ev = &e["evidence"];
+    assert_eq!(ev["location"], "JPEG comment");
+    // the stored bytes are the whole comment, a copy of the file at offset 6
+    assert_eq!(ev["offset"], 6);
+    assert_eq!(ev["hex"], hex(php));
+    let (start, len) = (ev["start"].as_u64().unwrap(), ev["len"].as_u64().unwrap());
+    assert!(len > 0 && start + len <= php.len() as u64);
+    // the live window holds the file; the mark points at the match in it
+    assert_eq!(e["window"]["start"], 0);
+    assert_eq!(e["window"]["hex"], hex(&jpeg));
+    assert_eq!(e["mark"], serde_json::json!([6 + start, len]));
+    assert_eq!(e["file"]["changed"], false);
+    // paging through the file stays bounded
+    let (_, _, body) = get(format!(
+        "/api/findings/{}/evidence?at=16&len=999999",
+        php_hit["id"]
+    ))
+    .await;
+    let e: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(e["window"]["start"], 16);
+    assert_eq!(e["window"]["hex"], hex(&jpeg[16..]));
+
+    // the disguised file: its content is the evidence
+    let djvu = items
+        .iter()
+        .find(|f| f["path"].as_str().unwrap().ends_with("invoice.jpg") && f["has_evidence"] == true)
+        .unwrap_or_else(|| panic!("no finding with evidence in invoice.jpg: {body}"));
+    let (_, _, body) = get(format!("/api/findings/{}/evidence", djvu["id"])).await;
+    let e: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        e["evidence"]["hex"]
+            .as_str()
+            .unwrap()
+            .starts_with(&hex(b"AT&TFORM")),
+        "{body}"
+    );
+
+    // a finding that does not exist, and no session
+    assert_eq!(
+        get("/api/findings/999999/evidence".into()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            &format!("/api/findings/{}/evidence", djvu["id"]),
+            Some(HOST),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+}

@@ -88,12 +88,20 @@ fn scan<P: Progress + ?Sized>(
     // a previous result that cannot be read only costs reuse, not the scan
     let previous: Option<ScanReport> = latest_report(home, &watch.name)
         .and_then(|p| filia_store::Store::open(&p).ok()?.load_report().ok());
-    let report = match &previous {
+    let rules = watch
+        .inspect
+        .then(|| filia_inspect::Ruleset::load(&watch.rules))
+        .transpose()
+        .map_err(|e| Error::Invalid(format!("inspection rules: {e}")))?;
+    let mut report = match &previous {
         Some(prev) => {
             filia_core::rescan_with(&watch.paths, &opts, prev, &hasher, &scorer, progress)?
         }
         None => filia_core::scan_with(&watch.paths, &opts, &hasher, &scorer, progress)?,
     };
+    if let Some(rules) = &rules {
+        filia_inspect::inspect_report(&mut report, rules, previous.as_ref(), progress);
+    }
     drop(previous);
     // one result per second at most; a second run in the same second waits
     let mut stamp = started;
@@ -117,6 +125,12 @@ fn scan<P: Progress + ?Sized>(
         partial_groups: s.partial_groups,
         reclaimable_bytes: s.reclaimable_bytes,
         errors: s.errors,
+        findings: report.inspection.as_ref().map(|i| {
+            i.findings
+                .iter()
+                .filter(|f| f.severity >= filia_core::Severity::Medium)
+                .count() as u64
+        }),
         changes: report.changes.as_ref().map(|c| RunChanges {
             new: c.new,
             modified: c.modified,

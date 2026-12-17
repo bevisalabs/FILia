@@ -1,10 +1,16 @@
-# Builds release binaries when a version tag (v1.2.3) is pushed, and publishes
-# them as a GitHub release with SHA-256 checksums. A release created by hand on
-# GitHub (which pushes the tag) gets the files added instead.
+# Builds release binaries when a version tag is pushed, and publishes them as a
+# GitHub release with SHA-256 checksums. A release created by hand on GitHub
+# (which pushes the tag) gets the files added instead.
 #
-# To build an existing tag again (e.g. after a failed run), start this workflow
-# by hand in the Actions tab ("Run workflow") with that tag: it builds the
-# tag's code and adds the files to its release.
+# Tags: v1.2.3 is a release; v1.2.3-<anything> (e.g. v0.1.2-rc-anomaly-scan) is
+# a pre-release. 1.2.3 must be the version in Cargo.toml of the tagged commit.
+#
+# "Run workflow" in the Actions tab:
+#   - on a feature branch with the tag left empty: publishes a pre-release
+#     v<version>-rc-<branch> of the branch's latest commit (creates the tag);
+#   - with a tag that exists: builds that tag again and adds the files to its
+#     release (e.g. after a failed run);
+#   - with a new tag: creates it on the chosen branch's latest commit.
 #
 # Pushing a change to this file on a branch runs the same build as a dry run
 # (artifacts are kept on the workflow run, no release is created).
@@ -14,8 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing version tag to build and publish, e.g. v0.1.0"
-        required: true
+        description: "Tag to publish, e.g. v0.1.2 or v0.1.2-rc-mybranch. Empty on a feature branch: v<version>-rc-<branch>"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
     # dry run when the pipeline itself changes (path filters do not apply to tags)
@@ -27,31 +34,95 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # the tag being released: a pushed tag, or the one given to "Run workflow"
-  RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
 
 jobs:
   check:
     name: Check version, UI bundle and tests
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      # tag to publish ("" for a dry run), version in file names, commit to build
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      ref: ${{ steps.version.outputs.ref }}
     steps:
+      - id: version
+        name: Work out the tag and version
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch=""
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            branch="$GITHUB_REF_NAME"
+            tag="$INPUT_TAG"
+            if [[ -z "$tag" && "$branch" == "$DEFAULT_BRANCH" ]]; then
+              echo "::error::on $branch give the tag to publish, e.g. v1.2.3"
+              exit 1
+            fi
+          else
+            tag=""   # dry run
+            branch="$GITHUB_REF_NAME"
+          fi
+          # build an existing tag's code, otherwise the commit the run started on
+          ref="$GITHUB_SHA"
+          if [[ -n "$tag" ]] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            ref="refs/tags/$tag"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ steps.version.outputs.ref }}
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@stable
-      - id: version
+      - id: check
         name: Tag matches the version in Cargo.toml
         shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          BRANCH: ${{ steps.version.outputs.branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
+          set -euo pipefail
+          base=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "filia-cli") | .version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
-            echo "::error::tag $RELEASE_TAG does not match version $version in Cargo.toml"
+          # a feature branch without a tag: v<version>-rc-<branch>, the branch
+          # name reduced to letters, digits, dots and dashes
+          if [[ -z "$TAG" && -n "$BRANCH" && "$BRANCH" != "$DEFAULT_BRANCH" ]]; then
+            suffix=$(printf '%s' "$BRANCH" | tr -c 'A-Za-z0-9.' '-' | sed -e 's/--*/-/g' -e 's/^-//' -e 's/-$//')
+            version="$base-rc-$suffix"
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              TAG="v$version"
+              # a tag is never moved: a newer commit needs another tag
+              # (gh prints the error body on stdout when the tag does not exist)
+              if old=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha 2>/dev/null) \
+                  && [[ "$old" != "$GITHUB_SHA" ]]; then
+                echo "::error::$TAG already exists for commit ${old:0:7}. Run again with a tag such as $TAG.2, or delete that release and its tag first."
+                exit 1
+              fi
+            fi
+          elif [[ -z "$TAG" ]]; then
+            version="$base"
+          else
+            version="${TAG#v}"
+          fi
+          if ! [[ "$version" == "$base" || "$version" =~ ^"$base"-[0-9A-Za-z][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::tag ${TAG:-v$version} does not match version $base in Cargo.toml (use v$base or v$base-<suffix>)"
             exit 1
           fi
+          echo "Publishing: ${TAG:-(dry run)}, version $version"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -82,13 +153,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.check.outputs.ref }}
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - if: matrix.musl
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - name: Build
+        env:
+          # shown by `filia --version` and stored in result files
+          FILIA_VERSION: ${{ needs.check.outputs.version }}
         run: cargo build --release --locked -p filia-cli --target ${{ matrix.target }}
       - name: Smoke test
         # x86_64 macOS binaries run under Rosetta on the arm64 runner
@@ -96,7 +174,7 @@ jobs:
         run: |
           bin=target/${{ matrix.target }}/release/filia
           [[ "${{ matrix.target }}" == *windows* ]] && bin="$bin.exe"
-          "$bin" --version
+          "$bin" --version | grep -qx "filia ${{ needs.check.outputs.version }}"
           mkdir -p smoke/a smoke/b
           echo same > smoke/a/x.txt
           echo same > smoke/b/x.txt
@@ -131,7 +209,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.check.outputs.ref }}
       - uses: actions/download-artifact@v8
         with:
           pattern: "*-unknown-linux-musl"
@@ -145,7 +223,10 @@ jobs:
           pacman -Syu --noconfirm --needed namcap >/dev/null
           cd pkg
           sum() { sha256sum "filia-$VERSION-$1-unknown-linux-musl.tar.gz" | cut -d' ' -f1; }
-          sed -e "s/^pkgver=.*/pkgver=$VERSION/" \
+          # Arch versions cannot contain "-": 0.1.2-rc-x -> 0.1.2rc_x
+          pkgver=$(printf '%s' "$VERSION" | sed -e 's/-/_/g' -e 's/_rc/rc/')
+          sed -e "s/^_version=.*/_version=$VERSION/" \
+              -e "s/^pkgver=.*/pkgver=$pkgver/" \
               -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('$(sum x86_64)')/" \
               -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('$(sum aarch64)')/" \
               ../packaging/arch/PKGBUILD > PKGBUILD
@@ -167,7 +248,7 @@ jobs:
       - name: Install and run the x86_64 package
         run: |
           pacman -U --noconfirm dist/filia-bin-*-x86_64.pkg.tar.zst
-          filia --version
+          filia --version | grep -qx "filia ${{ needs.check.outputs.version }}"
           test -f /usr/lib/systemd/user/filia-manager.service
           test -f /usr/share/licenses/filia-bin/LICENSE-MIT
           pacman -Ql filia-bin
@@ -180,7 +261,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: needs.check.outputs.tag != ''
     needs: [check, build, arch]
     runs-on: ubuntu-latest
     permissions:
@@ -196,15 +277,22 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ env.RELEASE_TAG }}
+          TAG: ${{ needs.check.outputs.tag }}
+          REF: ${{ needs.check.outputs.ref }}
         run: |
           # a release made by hand on GitHub (which also creates the tag) keeps its
           # title and notes; the files are added to it, replacing older ones
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            flags=(--generate-notes --title "FILia $TAG" --verify-tag)
-            # v1.2.3-rc.1 and similar are pre-releases
-            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            flags=(--generate-notes --title "FILia $TAG")
+            if [[ "$REF" == refs/tags/* ]]; then
+              flags+=(--verify-tag)
+            else
+              # "Run workflow" with a new tag: create it on the commit that was built
+              flags+=(--target "$REF")
+            fi
+            # v1.2.3-rc-branch and similar are pre-releases (never "latest")
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease --latest=false); fi
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
           fi

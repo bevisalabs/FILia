@@ -5,6 +5,7 @@
   import { ApiError, type DataSource } from "../lib/source";
   import type { Overview as OverviewData } from "../lib/types";
   import Changes from "./Changes.svelte";
+  import Findings from "./Findings.svelte";
   import FolderSet from "./FolderSet.svelte";
   import SetRoots from "./SetRoots.svelte";
   import GroupDetail from "./GroupDetail.svelte";
@@ -37,6 +38,8 @@
     { key: "/sets", label: "Sets", href: href("/sets") },
     // only for a rescan (scan --update)
     ...(overview?.changes ? [{ key: "/changes", label: "Changes", href: href("/changes") }] : []),
+    // only when the inspection add-on ran
+    ...(overview?.inspection ? [{ key: "/findings", label: `Findings (${overview.inspection.total})`, href: href("/findings") }] : []),
     { key: "/issues", label: "Issues", href: href("/issues") },
   ]);
   // the former "Folders" pages live on in the sets
@@ -63,6 +66,8 @@
     <FolderSet id={detailId} />
   {:else if section === "/sets"}
     <SetRoots />
+  {:else if section === "/findings" && overview.inspection}
+    <Findings />
   {:else if section === "/changes"}
     <Changes />
   {:else if section === "/issues"}

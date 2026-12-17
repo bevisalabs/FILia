@@ -41,11 +41,16 @@ pub fn text(rng: &mut Rng, size: usize) -> Vec<u8> {
 
 /// JPEG/JFIF with EXIF-like camera text and a high-entropy scan segment.
 pub fn jpeg(rng: &mut Rng, size: usize) -> Vec<u8> {
+    // structurally valid: every segment length matches its data
     let mut v = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
     v.extend_from_slice(b"JFIF\0\x01\x01\x00\x00\x48\x00\x48\x00\x00");
-    v.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x40]);
-    v.extend_from_slice(b"Exif\0\0Canon EOS R6 2023:07:14 18:22:31 f/2.8 1/250 ISO100");
-    v.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x0C]);
+    let app1: &[u8] = b"Exif\0\0Canon EOS R6 2023:07:14 18:22:31 f/2.8 1/250 ISO100";
+    v.extend_from_slice(&[0xFF, 0xE1]);
+    v.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+    v.extend_from_slice(app1);
+    v.extend_from_slice(&[
+        0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3F, 0x00,
+    ]);
     let payload = size.saturating_sub(v.len() + 2);
     v.extend(rng.bytes(payload));
     v.extend_from_slice(&[0xFF, 0xD9]);
@@ -100,8 +105,9 @@ pub fn mp3(rng: &mut Rng, size: usize, title: &str) -> Vec<u8> {
 /// MP4 with ftyp/moov boxes and a large mdat payload.
 pub fn mp4(rng: &mut Rng, size: usize) -> Vec<u8> {
     let mut v = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41".to_vec();
-    v.extend_from_slice(b"\x00\x00\x01\x00moovmvhd");
-    v.extend(rng.bytes(244));
+    // moov (256 bytes) holding a complete mvhd box (248 bytes)
+    v.extend_from_slice(b"\x00\x00\x01\x00moov\x00\x00\x00\xf8mvhd");
+    v.extend(rng.bytes(240));
     v.extend_from_slice(b"\x00\x00\x00\x00mdat");
     let n = size.saturating_sub(v.len());
     v.extend(rng.bytes(n));

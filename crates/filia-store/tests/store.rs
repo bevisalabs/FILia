@@ -555,3 +555,110 @@ fn folder_sets_tiles_and_copies() {
     );
     assert!(store.copies(9_999_999).unwrap().is_none());
 }
+
+/// Findings of the inspection add-on survive the result file and can be filtered.
+#[test]
+fn inspection_findings_round_trip_and_query() {
+    use filia_store::view::FindingQuery;
+    let t = Tree::new();
+    t.write(
+        "p/invoice.jpg",
+        b"AT&TFORM\0\0\x01\0DJVU(metadata \"\\c${system('id')};\")",
+    );
+    t.write("p/real-png.jpg", b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB`\x82");
+    t.write("p/notes.txt", b"only its name is checked");
+    let mut r = scan(&t);
+    filia_inspect::inspect_report(
+        &mut r,
+        &filia_inspect::Ruleset::bundled(),
+        None,
+        &filia_core::NoProgress,
+    );
+    let (_d, _p, store) = stored(&r);
+    let back = store.load_report().unwrap();
+    assert_eq!(
+        serde_json::to_value(&r).unwrap(),
+        serde_json::to_value(&back).unwrap()
+    );
+
+    let s = store.inspection_summary().unwrap().unwrap();
+    assert_eq!(s.inspected, 3, "notes.txt by name");
+    assert_eq!((s.by_severity["high"], s.by_severity["info"]), (2, 1));
+    assert_eq!(s.files, 2);
+    assert_eq!(s.rules[0].rule.id, "FM-001");
+    assert!(store.overview().unwrap().inspection.is_some());
+
+    let all = store
+        .findings(&FindingQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(all.total, 3);
+    assert_eq!(all.items[0].severity, "high", "highest first");
+    let q = |sev: &str| {
+        store
+            .findings(&FindingQuery {
+                severity: Some(sev.into()),
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap()
+            .total
+    };
+    assert_eq!(
+        (q("high"), q("info"), q("atleast-medium"), q("atleast-info")),
+        (2, 1, 2, 3)
+    );
+    assert!(
+        store
+            .findings(&FindingQuery {
+                severity: Some("severe".into()),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    let by_rule = store
+        .findings(&FindingQuery {
+            rule: Some("FM-006".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        by_rule.items[0].title,
+        "Photo or video format differs from the extension"
+    );
+    let by_text = store
+        .findings(&FindingQuery {
+            q: Some("system(".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_text.total, 1);
+    assert_eq!(store.snapshot().unwrap().findings.len(), 3);
+
+    // the bytes behind a finding, kept with it
+    assert!(
+        r.inspection
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| f.evidence.is_some())
+    );
+    let row = &by_text.items[0];
+    assert!(row.has_evidence);
+    let (again, ev) = store.finding(row.id).unwrap().unwrap();
+    assert_eq!(again.id, row.id);
+    let ev = ev.unwrap();
+    let hit = &ev.bytes[ev.start as usize..(ev.start + ev.len) as usize];
+    assert!(String::from_utf8_lossy(hit).contains("system"), "{ev:?}");
+    assert!(store.finding(999_999).unwrap().is_none());
+
+    // a report without the add-on has no inspection
+    let (_d2, _p2, plain) = stored(&scan(&t));
+    assert!(plain.inspection_summary().unwrap().is_none());
+    assert_eq!(plain.findings(&FindingQuery::default()).unwrap().total, 0);
+}

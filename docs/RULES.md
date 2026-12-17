@@ -1,0 +1,75 @@
+# Detection rules
+
+The rules of the inspection add-on (`filia scan --inspect`, `filia inspect`) live in their own
+repository, [FILia-detect](https://github.com/mrwiora/FILia-detect), which FILia includes as
+the git submodule **`detect/`**. There you find:
+
+- the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos and videos by
+  content) and `rulesets/names/` (`filia-names`, the names of all files);
+- the test cases for every rule (`tests/media/`, `tests/names/`);
+- the rule format, severity guide and how to add a rule (`docs/FORMAT.md`, `CONTRIBUTING.md`);
+- the signals, regions and types FILia produces (`schema/vocabulary.toml`).
+
+## How FILia uses it
+
+**Bundled at build time.** `crates/filia-inspect/build.rs` embeds every ruleset folder under
+`detect/rulesets/` into the binary, so FILia runs offline with no rule files next to it. New
+rule files or rulesets need no change in FILia's code. Building needs the submodule:
+
+```sh
+git clone --recurse-submodules https://github.com/mrwiora/FILia
+# or, in an existing clone:
+git submodule update --init
+```
+
+**Checked against FILia.** FILia's tests run every test case of the submodule with the real
+engine (`crates/filia-inspect/tests/rules.rs`) and compare its vocabulary
+(`crates/filia-inspect/src/vocab.rs`) with `schema/vocabulary.toml`. Loading a rule that uses an
+unknown signal, region or type fails with a message pointing to `min_filia`.
+
+**Newer rules without a new FILia.** A checkout loaded with `--rules` replaces the bundled
+ruleset of the same name:
+
+```sh
+git clone https://github.com/mrwiora/FILia-detect ~/filia-detect
+filia rules --rules ~/filia-detect                         # "replaces the bundled filia-media@…"
+filia rules --rules ~/filia-detect --test ~/filia-detect   # run its test cases
+filia scan ~/Pictures --inspect --rules ~/filia-detect -o photos.filia
+```
+
+`--rules` (repeatable, on `scan`, `inspect`, `rules`, `watch add`) takes a checkout of
+FILia-detect, a ruleset folder (with `ruleset.toml`), a folder of single-file rulesets, or one
+`.toml` file. A ruleset declares the oldest FILia it works with (`min_filia`); an older FILia
+refuses it with a clear message.
+
+## Updating the bundled rules
+
+```sh
+git -C detect pull origin main
+cargo test -p filia-inspect        # every test case with the real engine
+git add detect && git commit -m "Rules: filia-media <version>"
+```
+
+## GitHub workflows
+
+FILia-detect is private, so the workflows read it with a deploy key
+(`.github/actions/rules`): add a read-only deploy key to FILia-detect and its private key to
+FILia's Actions secrets as `FILIA_DETECT_DEPLOY_KEY`. If FILia-detect becomes public, the key is
+no longer needed.
+
+## File names (`filia-names`)
+
+With `--inspect`, FILia checks the **name of every file**, not only photos and videos; their
+content is still checked only for photos and videos (or every file with `inspect --all-files`).
+`crates/filia-inspect/src/names.rs` gathers the facts and leaves the judgement to the rules:
+
+- **bash's view** (brush-parser): `name:shell-substitution`, `-chain`, `-pipe`, `-redirect`,
+  `-expansion`, `-background`, `-ansi-c`, and a `shell` region with one line per command bash
+  would run, so rules match command words (`rm`, `curl`) rather than characters;
+- **Unicode** (unicode-security, UTS #39; unicode-normalization): `name:mixed-script`,
+  `name:confusable` (with the plain name it imitates), `name:hidden-text` (decoded tag
+  characters), `name:compat-form` and a `name` region with the NFKC form without invisible
+  characters; `name:invalid-utf8`.
+
+Everything FILia prints about a file name shows control, direction and invisible characters
+as `<U+XXXX>`, so hostile names can't rewrite the terminal. About 10 µs per name on one core.

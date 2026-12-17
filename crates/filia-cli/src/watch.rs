@@ -93,6 +93,12 @@ struct AddArgs {
     /// Replace an existing watch of the same name.
     #[arg(long)]
     force: bool,
+    /// Add-on: check file names, and photos and videos by content, for anomalies on every scan.
+    #[arg(long)]
+    inspect: bool,
+    /// With --inspect: more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file.
+    #[arg(long, value_name = "PATH", requires = "inspect")]
+    rules: Vec<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -169,7 +175,12 @@ fn add(home: &Home, a: AddArgs) -> Result<()> {
         min_size: a.min_size,
         follow_symlinks: a.follow_symlinks,
         keep: a.keep,
+        inspect: a.inspect,
+        rules: a.rules,
     };
+    if w.inspect {
+        crate::inspect::load_rules(&w.rules)?;
+    }
     let path = w.save(home, a.force)?;
     eprintln!("Saved watch {:?} to {}", w.name, path.display());
     eprintln!(
@@ -264,7 +275,7 @@ fn run(home: &Home, names: Vec<String>, all: bool, quiet: bool) -> Result<()> {
         if !quiet {
             eprintln!("Scanning {name} …");
         }
-        let bars = progress::Bars::new(quiet);
+        let bars = progress::Bars::new(quiet, w.inspect);
         let r = filia_manager::run_watch(home, &w, &bars)?;
         bars.finish();
         if r.ok {

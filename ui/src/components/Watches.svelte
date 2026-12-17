@@ -53,6 +53,7 @@
   const changes = (r: Run) => r.changes
     ? `${num(r.changes.new)} new · ${num(r.changes.modified)} modified · ${num(r.changes.moved)} moved · ${num(r.changes.removed)} removed`
     : "first scan";
+  const anomalies = (r: Run) => (r.findings ? ` · ${num(r.findings)} anomalies (medium/high)` : "");
 </script>
 
 <Header nav={[{ key: "/watches", label: "Watches", href: href("/", {}, null) }]} active="/watches" mode="Manager · read-only" />
@@ -122,7 +123,7 @@
       {#if last}
         <div class="border-t border-zinc-200 px-4 py-3 text-sm dark:border-zinc-800" data-testid="last-run">
           {#if last.ok}
-            Last scan {relative(last.started_unix)}: {num(last.files)} files · {num(last.full_groups)} identical groups · {bytes(last.reclaimable_bytes)} reclaimable · {changes(last)}
+            Last scan {relative(last.started_unix)}: {num(last.files)} files · {num(last.full_groups)} identical groups · {bytes(last.reclaimable_bytes)} reclaimable · {changes(last)}{anomalies(last)}
           {:else}
             <span aria-hidden="true" style:color="var(--critical)">⚠</span> Last scan {relative(last.started_unix)} failed: {last.error}
           {/if}

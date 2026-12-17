@@ -609,3 +609,132 @@ fn manager_scans_due_watches_and_serves_them_read_only() {
     child.kill().unwrap();
     let _ = child.wait();
 }
+
+const DJVU_JPG: &[u8] = b"AT&TFORM\0\0\x01\0DJVUINFO\0\0\0\x0a(metadata \"\\c${system('id')};\")";
+
+#[test]
+fn inspect_and_rules_commands() {
+    let t = Tree::new();
+    t.write("Photos/invoice.jpg", DJVU_JPG);
+    t.write("Photos/ok.txt", b"not a photo");
+    let o = filia().arg("inspect").arg(t.root()).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("invoice.jpg") && out.contains("FM-001") && out.contains("DjVu"),
+        "{out}"
+    );
+    assert!(stderr(&o).contains("Checked 2 files"), "{}", stderr(&o));
+    // --fail-on for scripts, --min to hide lower findings
+    let o = filia()
+        .arg("inspect")
+        .arg(t.root())
+        .args(["--fail-on", "high"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let o = filia()
+        .arg("inspect")
+        .arg(t.path("Photos/ok.txt"))
+        .args(["--all-files", "--fail-on", "low"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "a text file is no anomaly");
+
+    // any thread setting prints the same, in the same order
+    {
+        let t2 = Tree::new();
+        for i in 0..40 {
+            t2.write(format!("p/{i:02}.jpg"), DJVU_JPG);
+            t2.write(format!("p/{i:02} $(id).txt"), b"x");
+        }
+        let run = |extra: &[&str]| {
+            let o = filia()
+                .arg("inspect")
+                .arg(t2.root())
+                .args(extra)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", stderr(&o));
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        let one = run(&["--threads", "1"]);
+        assert!(one.matches("FM-001").count() == 40, "{one}");
+        assert_eq!(run(&["--threads", "7", "--split-rules"]), one);
+        // the benchmark checks every setting against the first pass
+        let b = run(&["--benchmark", "--rounds", "1"]);
+        assert!(
+            b.contains("Benchmark: 80 files") && b.contains("Recommended"),
+            "{b}"
+        );
+        assert!(b.contains("All ") && b.contains("found the same"), "{b}");
+    }
+
+    let o = filia().arg("rules").output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("filia-media@") && out.contains("FM-050"),
+        "{out}"
+    );
+    // a broken extra rules folder is rejected with the file named
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("bad.toml"), "[ruleset]\nname='x'\n").unwrap();
+    let o = filia()
+        .arg("rules")
+        .arg("--rules")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("bad.toml"), "{}", stderr(&o));
+}
+
+#[test]
+fn scan_with_the_inspection_add_on() {
+    let lib = generate_library(61, 1);
+    lib.tree.write("Downloads/invoice.jpg", DJVU_JPG);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("r.json");
+    // without --inspect: no inspection at all
+    assert!(scan_to(lib.tree.root(), &out, &["-q"]).status.success());
+    assert!(read_report(&out).get("inspection").is_none());
+    let o = scan_to(lib.tree.root(), &out, &["--inspect", "--force"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("Inspected ") && err.contains("HIGH") && err.contains("invoice.jpg"),
+        "{err}"
+    );
+    let r = read_report(&out);
+    let i = &r["inspection"];
+    assert!(i["inspected"].as_u64().unwrap() > 10);
+    assert!(
+        i["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "FM-001")
+    );
+    // --rules needs --inspect
+    let o = scan_to(lib.tree.root(), &out, &["--rules", "x", "--force"]);
+    assert!(!o.status.success());
+}
+
+#[test]
+fn watches_can_inspect() {
+    let t = Tree::new();
+    t.write("p/invoice.jpg", DJVU_JPG);
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let o = watch_cmd(
+        &home,
+        &["add", "w", t.root().to_str().unwrap(), "--inspect"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let toml = std::fs::read_to_string(home.join("watches/w.toml")).unwrap();
+    assert!(toml.contains("inspect = true"), "{toml}");
+    let o = watch_cmd(&home, &["run", "w", "-q"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let hist = std::fs::read_to_string(home.join("results/w/history.jsonl")).unwrap();
+    assert!(hist.contains("\"findings\":2"), "{hist}");
+}
