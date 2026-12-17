@@ -34,7 +34,8 @@ fn checkout(dir: &Path) -> PathBuf {
 }
 
 fn edit(p: &Path, from: &str, to: &str) {
-    let s = fs::read_to_string(p).unwrap();
+    // git on Windows may check the rules out with CRLF line endings
+    let s = fs::read_to_string(p).unwrap().replace("\r\n", "\n");
     assert!(s.contains(from), "{from:?} not in {}", p.display());
     fs::write(p, s.replacen(from, to, 1)).unwrap();
 }
