@@ -65,9 +65,9 @@ pub fn walk(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
                     return Ok(());
                 };
                 if label == 0xFE {
-                    a.region(RegionKind::Metadata, "GIF comment", p as u64 + 2, data);
+                    a.region_decoded(RegionKind::Metadata, "GIF comment", p as u64 + 2, data);
                 } else if label == 0xFF {
-                    a.region(
+                    a.region_decoded(
                         RegionKind::Metadata,
                         "GIF application extension",
                         p as u64 + 2,

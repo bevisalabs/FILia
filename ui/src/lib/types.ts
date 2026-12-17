@@ -298,6 +298,20 @@ export interface InspectionSummary {
   by_severity: Record<Severity, number>; rules: RuleCount[];
 }
 export interface FindingRow {
-  file_id: number; path: string; size: number; rule: string; severity: Severity; title: string; detail: string; offset: number | null;
+  id: number; file_id: number; path: string; size: number; rule: string; severity: Severity; title: string; detail: string; offset: number | null;
+  /** The bytes behind the finding are stored (results of FILia 0.1.4 and later). */
+  has_evidence: boolean;
 }
+// The bytes behind a finding (filia serve / manager only), mirrors filia-web/src/evidence.rs
+export interface FindingEvidence {
+  finding: FindingRow;
+  /** What the rule saw at scan time; `offset` is null when the bytes are not a copy of the file (names, decoded text). */
+  evidence: { location: string; offset: number | null; hex: string; start: number; len: number } | null;
+  file: HexSide | null; file_error: string | null;
+  /** The file as it is now, around the match. */
+  window: { start: number; len: number; hex: string } | null;
+  /** File range of the match: [offset, length]. */
+  mark: [number, number] | null;
+}
+export interface EvidenceQuery { at?: number; len?: number }
 export interface FindingQuery { severity?: string; rule?: string; q?: string; offset?: number; limit?: number }

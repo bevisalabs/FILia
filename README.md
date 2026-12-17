@@ -129,6 +129,7 @@ never changes files and never runs other programs on them. Details:
 
 ```sh
 filia scan ~/Pictures --inspect -o photos.filia   # duplicates + anomalies; Findings page in serve
+                                                  # ("show bytes": the matched script, its hex)
 filia inspect ~/Pictures                          # anomalies only, printed to the terminal
 filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
 filia rules                                       # list the bundled rules

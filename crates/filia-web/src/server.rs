@@ -11,6 +11,7 @@
 //!   the manager's status is read-only too (watches are managed on the command line),
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
+use crate::evidence::{self, EvidenceQuery, FileWindow, FindingEvidence, StoredBytes};
 use crate::hexdiff::{self, BlockDiff, BlockQuery, HexDiff, HexQuery, HexSide};
 use crate::page::{INDEX_HTML, server_csp};
 use axum::extract::{Path as UrlPath, Query, Request, State};
@@ -208,6 +209,7 @@ pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>)
         .route("/hexdiff", get(hexdiff))
         .route("/blockdiff", get(blockdiff))
         .route("/findings", get(findings))
+        .route("/findings/{id}/evidence", get(finding_evidence))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -578,4 +580,66 @@ async fn hexdiff(State(st): St, Query(w): W, Query(q): Query<HexQuery>) -> Respo
 
 async fn findings(State(st): St, Query(w): W, Query(q): Query<FindingQuery>) -> Response {
     query(st, w, move |s| s.findings(&q).map(Some)).await
+}
+
+/// The bytes behind one finding: stored at scan time, and the file around
+/// them read now (only the file of that finding, a bounded window).
+async fn finding_evidence(
+    State(st): St,
+    Query(w): W,
+    UrlPath(id): UrlPath<u64>,
+    Query(q): Query<EvidenceQuery>,
+) -> Response {
+    let Some(store) = st.reports.store(w.w.as_deref()) else {
+        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+    };
+    respond(
+        tokio::task::spawn_blocking(move || -> Result<Option<FindingEvidence>, Fail> {
+            let (found, location) = {
+                let s = store.lock().unwrap_or_else(|p| p.into_inner());
+                let internal =
+                    |e: filia_store::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                let Some(found) = s.finding(id).map_err(internal)? else {
+                    return Ok(None);
+                };
+                let location = s.file_location(found.0.file_id).map_err(internal)?;
+                (found, location)
+            };
+            let (finding, stored) = found;
+            let mark = evidence::mark(&finding, stored.as_ref());
+            let evidence = stored.as_ref().map(StoredBytes::from);
+            let (file, file_error) = match location.as_ref().map(side) {
+                Some(Ok(f)) => (Some(f), None),
+                Some(Err((_, m))) => (None, Some(m)),
+                None => (None, Some("the file is not in this result".into())),
+            };
+            let at = q.at.or(mark.map(|(o, _)| evidence::window_start(o)));
+            let window = match (at, &file, &location) {
+                (Some(at), Some(f), Some(l)) if at < f.size => {
+                    let start = at / 16 * 16;
+                    let len = q
+                        .len
+                        .unwrap_or(evidence::WINDOW)
+                        .clamp(16, evidence::MAX_WINDOW)
+                        .min(f.size - start);
+                    Some(FileWindow {
+                        start,
+                        len,
+                        hex: hexdiff::read_hex(&l.path, start, len)
+                            .map_err(|e| unreadable(e, l))?,
+                    })
+                }
+                _ => None,
+            };
+            Ok(Some(FindingEvidence {
+                finding,
+                evidence,
+                file,
+                file_error,
+                window,
+                mark,
+            }))
+        })
+        .await,
+    )
 }

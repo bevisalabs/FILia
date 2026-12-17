@@ -639,6 +639,24 @@ fn inspection_findings_round_trip_and_query() {
     assert_eq!(by_text.total, 1);
     assert_eq!(store.snapshot().unwrap().findings.len(), 3);
 
+    // the bytes behind a finding, kept with it
+    assert!(
+        r.inspection
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .any(|f| f.evidence.is_some())
+    );
+    let row = &by_text.items[0];
+    assert!(row.has_evidence);
+    let (again, ev) = store.finding(row.id).unwrap().unwrap();
+    assert_eq!(again.id, row.id);
+    let ev = ev.unwrap();
+    let hit = &ev.bytes[ev.start as usize..(ev.start + ev.len) as usize];
+    assert!(String::from_utf8_lossy(hit).contains("system"), "{ev:?}");
+    assert!(store.finding(999_999).unwrap().is_none());
+
     // a report without the add-on has no inspection
     let (_d2, _p2, plain) = stored(&scan(&t));
     assert!(plain.inspection_summary().unwrap().is_none());

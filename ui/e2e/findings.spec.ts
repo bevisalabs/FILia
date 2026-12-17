@@ -34,3 +34,31 @@ test("findings can be filtered by severity, rule and text", async ({ page, open 
   await expect(page).toHaveURL(/rule=FM-001/);
   await expect(rows).toHaveCount(1);
 });
+
+test("the bytes behind a finding: the script as text, its hex, and the file now", async ({ page, open, mode }) => {
+  await open("/findings?q=avatar");
+  const row = page.locator("[data-testid=finding][data-rule=FM-011]");
+  await expect(row).toContainText("Pictures/avatar.gif");
+  if (mode === "export") {
+    // the export holds no file contents
+    await expect(row.getByTestId("show-bytes")).toHaveCount(0);
+    return;
+  }
+  await row.getByTestId("show-bytes").click();
+  const ev = page.getByTestId("evidence");
+  // the PHP appended after the GIF trailer, as text and as bytes
+  await expect(ev.getByTestId("evidence-text")).toContainText("<?php system($_GET['c']); ?>");
+  await expect(ev.getByTestId("evidence-match")).not.toBeEmpty();
+  await expect(ev.getByTestId("evidence-location")).toContainText("after the end of the GIF");
+  const hex = ev.getByTestId("evidence-hex");
+  await expect(hex.locator("[data-marked]").first()).toBeVisible();
+  await expect(hex.getByTestId("hex-ascii").filter({ hasText: "system($_GET" }).first()).toBeVisible();
+  // the file as it is on disk: the GIF header and the mark
+  await ev.getByRole("radio", { name: "File now" }).click();
+  const file = ev.getByTestId("file-hex");
+  await expect(file.getByTestId("hex-row").first()).toContainText("00000000");
+  await expect(file.getByTestId("hex-ascii").first()).toContainText("GIF89a");
+  await expect(file.locator("[data-marked]").first()).toBeVisible();
+  await row.getByTestId("show-bytes").click();
+  await expect(page.getByTestId("evidence")).toHaveCount(0);
+});

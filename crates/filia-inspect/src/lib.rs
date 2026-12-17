@@ -161,6 +161,7 @@ pub fn inspect_report<P: Progress + ?Sized>(
                 severity: rules.rules[h.rule].info.severity,
                 detail: h.detail,
                 offset: h.offset,
+                evidence: h.evidence,
             })
         })
         .collect();

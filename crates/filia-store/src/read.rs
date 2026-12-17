@@ -3,9 +3,9 @@ use crate::paths::from_bytes;
 use crate::schema::{MIN_READ_VERSION, SCHEMA_VERSION};
 use crate::view::*;
 use filia_core::{
-    Change, Changes, Digest, DupGroup, FileEntry, Finding, Folder, FolderPair, FolderRelation,
-    Inspection, MatchKind, Move, MoveKind, Removed, RuleInfo, ScanIssue, ScanReport, Severity,
-    Side, Stats, Variant,
+    Change, Changes, Digest, DupGroup, Evidence, FileEntry, Finding, Folder, FolderPair,
+    FolderRelation, Inspection, MatchKind, Move, MoveKind, Removed, RuleInfo, ScanIssue,
+    ScanReport, Severity, Side, Stats, Variant,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -365,8 +365,9 @@ impl Store {
             |r| u(r, 0),
         )?;
         let mut st = self.conn.prepare(&format!(
-            "SELECT f.id, f.display, f.size, x.rule, x.severity, COALESCE(r.title, x.rule), x.detail, x.offset
-             FROM {from} ORDER BY x.sev_rank, x.rule, f.display LIMIT ?5 OFFSET ?6"
+            "SELECT {FINDING_COLS}, {}
+             FROM {from} ORDER BY x.sev_rank, x.rule, f.display LIMIT ?5 OFFSET ?6",
+            self.has_evidence_col()
         ))?;
         let items = st
             .query_map(
@@ -378,18 +379,7 @@ impl Store {
                     clamp_limit(q.limit),
                     q.offset as i64
                 ],
-                |r| {
-                    Ok(FindingRow {
-                        file_id: u(r, 0)?,
-                        path: r.get(1)?,
-                        size: u(r, 2)?,
-                        rule: r.get(3)?,
-                        severity: r.get(4)?,
-                        title: r.get(5)?,
-                        detail: r.get(6)?,
-                        offset: ou(r, 7)?,
-                    })
-                },
+                finding_row,
             )?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Page {
@@ -397,6 +387,40 @@ impl Store {
             offset: q.offset,
             items,
         })
+    }
+
+    /// `x.ev_bytes IS NOT NULL`, for layouts that have the column.
+    fn has_evidence_col(&self) -> &'static str {
+        if self.version >= 4 {
+            "x.ev_bytes IS NOT NULL"
+        } else {
+            "0"
+        }
+    }
+
+    /// One finding by its id, with the bytes behind it (schema 4 and later).
+    pub fn finding(&self, id: u64) -> Result<Option<(FindingRow, Option<Evidence>)>> {
+        if self.version < 3 {
+            return Ok(None);
+        }
+        let ev = if self.version >= 4 {
+            "x.ev_location, x.ev_offset, x.ev_bytes, x.ev_start, x.ev_len"
+        } else {
+            "NULL, NULL, NULL, NULL, NULL"
+        };
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {FINDING_COLS}, {}, {ev}
+                     FROM findings x JOIN files f ON f.id = x.file_id LEFT JOIN inspection_rules r ON r.id = x.rule
+                     WHERE x.id = ?1",
+                    self.has_evidence_col()
+                ),
+                [id as i64],
+                |r| Ok((finding_row(r)?, evidence_at(r, 10)?)),
+            )
+            .optional()?)
     }
 
     fn all_findings(&self) -> Result<Vec<FindingRow>> {
@@ -426,9 +450,14 @@ impl Store {
         let Some(m) = self.json_meta::<M>("inspection")? else {
             return Ok(None);
         };
-        let mut st = self
-            .conn
-            .prepare("SELECT file_id, rule, severity, detail, offset FROM findings ORDER BY id")?;
+        let ev = if self.version >= 4 {
+            "ev_location, ev_offset, ev_bytes, ev_start, ev_len"
+        } else {
+            "NULL, NULL, NULL, NULL, NULL"
+        };
+        let mut st = self.conn.prepare(&format!(
+            "SELECT file_id, rule, severity, detail, offset, {ev} FROM findings ORDER BY id"
+        ))?;
         let findings = st
             .query_map([], |r| {
                 Ok((
@@ -437,10 +466,11 @@ impl Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     ou(r, 4)?,
+                    evidence_at(r, 5)?,
                 ))
             })?
             .map(|row| {
-                let (file, rule, sev, detail, offset) = row?;
+                let (file, rule, sev, detail, offset, evidence) = row?;
                 Ok(Finding {
                     file: file as usize,
                     rule,
@@ -448,6 +478,7 @@ impl Store {
                         .ok_or_else(|| Error::Corrupt("severity".into()))?,
                     detail,
                     offset,
+                    evidence,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1464,6 +1495,38 @@ fn file_name(display: &str) -> &str {
         .rsplit(|c| c == '/' || (cfg!(windows) && c == '\\'))
         .next()
         .unwrap_or(display)
+}
+
+/// The columns [`finding_row`] reads (then one for whether evidence is stored).
+const FINDING_COLS: &str = "x.id, f.id, f.display, f.size, x.rule, x.severity, COALESCE(r.title, x.rule), x.detail, x.offset";
+
+fn finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRow> {
+    Ok(FindingRow {
+        id: u(r, 0)?,
+        file_id: u(r, 1)?,
+        path: r.get(2)?,
+        size: u(r, 3)?,
+        rule: r.get(4)?,
+        severity: r.get(5)?,
+        title: r.get(6)?,
+        detail: r.get(7)?,
+        offset: ou(r, 8)?,
+        has_evidence: r.get(9)?,
+    })
+}
+
+/// The evidence stored in columns `i..i + 5` (location, offset, bytes, start, len).
+fn evidence_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Evidence>> {
+    let Some(bytes) = r.get::<_, Option<Vec<u8>>>(i + 2)? else {
+        return Ok(None);
+    };
+    Ok(Some(Evidence {
+        location: r.get(i)?,
+        offset: ou(r, i + 1)?,
+        bytes,
+        start: r.get(i + 3)?,
+        len: r.get(i + 4)?,
+    }))
 }
 
 #[cfg(test)]

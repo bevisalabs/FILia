@@ -86,7 +86,12 @@ pub fn walk(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
                         x.to_vec(),
                     );
                 } else if let Some(x) = d.strip_prefix(XMP_EXT) {
-                    a.region(RegionKind::Metadata, "XMP (extended)", data_at, x.to_vec());
+                    a.region(
+                        RegionKind::Metadata,
+                        "XMP (extended)",
+                        data_at + XMP_EXT.len() as u64,
+                        x.to_vec(),
+                    );
                 } else {
                     a.region(RegionKind::Metadata, "APP1", data_at, d);
                 }

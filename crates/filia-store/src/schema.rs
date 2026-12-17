@@ -1,5 +1,5 @@
 /// Version of the SQLite layout written by this FILia.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 /// Oldest layout this FILia can still read (version 1 lacks the rescan data:
 /// it can be browsed, and serves `--update` only to classify changes).
 pub const MIN_READ_VERSION: u32 = 1;
@@ -66,7 +66,13 @@ CREATE TABLE findings (
     severity TEXT    NOT NULL,
     sev_rank INTEGER NOT NULL,
     detail   TEXT    NOT NULL,
-    offset   INTEGER
+    offset   INTEGER,
+    -- the bytes behind the finding (schema 4)
+    ev_location TEXT,
+    ev_offset   INTEGER,
+    ev_bytes    BLOB,
+    ev_start    INTEGER,
+    ev_len      INTEGER
 );
 CREATE INDEX findings_file ON findings(file_id);
 CREATE INDEX findings_rank ON findings(sev_rank, rule);

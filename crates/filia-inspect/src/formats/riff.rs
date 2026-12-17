@@ -85,7 +85,8 @@ fn list(
             b"EXIF" => {
                 let d = src.read(pos + 8, len as usize)?;
                 let t = d.strip_prefix(b"Exif\0\0").unwrap_or(&d);
-                tiff::walk_buf(t, a, pos + 8, "WebP EXIF");
+                let skipped = (d.len() - t.len()) as u64;
+                tiff::walk_buf(t, a, pos + 8 + skipped, "WebP EXIF");
             }
             b"XMP " => {
                 let d = src.read(pos + 8, len as usize)?;

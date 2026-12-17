@@ -409,6 +409,8 @@ pub struct RuleCount {
 /// One finding, with its file.
 #[derive(Debug, Clone, Serialize)]
 pub struct FindingRow {
+    /// Id of the finding in this result.
+    pub id: u64,
     pub file_id: u64,
     pub path: String,
     pub size: u64,
@@ -417,6 +419,8 @@ pub struct FindingRow {
     pub title: String,
     pub detail: String,
     pub offset: Option<u64>,
+    /// The bytes behind the finding are stored (see `Store::finding`).
+    pub has_evidence: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

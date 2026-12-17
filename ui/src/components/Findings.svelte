@@ -3,6 +3,7 @@
   import { bytes, num, relative } from "../lib/format";
   import { href, navigate, route } from "../lib/router.svelte";
   import type { FindingRow, Severity } from "../lib/types";
+  import FindingEvidence from "./FindingEvidence.svelte";
   import Loading from "./Loading.svelte";
   import SearchBox from "./SearchBox.svelte";
   import Segmented from "./Segmented.svelte";
@@ -21,6 +22,13 @@
   let error = $state<unknown>(null);
   let gen = 0;
   let open = $state<string | null>(null);
+  /** Findings whose bytes are shown. */
+  let shown = $state<Set<number>>(new Set());
+  function toggle(id: number) {
+    const n = new Set(shown);
+    if (!n.delete(id)) n.add(id);
+    shown = n;
+  }
 
   function set(k: string, v: string) {
     navigate("/findings", { severity, rule, q, [k]: v }, true);
@@ -117,7 +125,8 @@
           <tr><th class="w-28 px-4 py-2 font-medium">Severity</th><th class="px-4 py-2 font-medium">File and finding</th><th class="w-28 px-4 py-2 text-right font-medium">Offset</th></tr>
         </thead>
         <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800">
-          {#each items as f, i (i)}
+          {#each items as f (f.id)}
+            {@const canShow = source.mode === "server" && (f.has_evidence || f.offset !== null)}
             <tr data-testid="finding" data-rule={f.rule} data-severity={f.severity}>
               <td class="px-4 py-2 align-top text-xs font-semibold uppercase text-zinc-700 dark:text-zinc-300"><span aria-hidden="true" style="color:{SEV[f.severity].color}">{SEV[f.severity].icon}</span> {SEV[f.severity].label}</td>
               <td class="max-w-0 px-4 py-2">
@@ -125,8 +134,16 @@
                 <div class="text-sm">{ruleInfo.get(f.rule)?.title ?? f.title} <span class="font-mono text-xs text-zinc-500">{f.rule} · {bytes(f.size)}</span></div>
                 <div class="truncate font-mono text-xs text-zinc-600 dark:text-zinc-400" title={f.detail}>{f.detail}</div>
               </td>
-              <td class="px-4 py-2 text-right align-top font-mono text-xs tabular-nums">{f.offset === null ? "–" : hx(f.offset)}</td>
+              <td class="px-4 py-2 text-right align-top font-mono text-xs tabular-nums">
+                <div>{f.offset === null ? "–" : hx(f.offset)}</div>
+                {#if canShow}
+                  <button class="mt-1 font-sans text-xs text-[var(--n-accent)] hover:underline" onclick={() => toggle(f.id)} aria-expanded={shown.has(f.id)} data-testid="show-bytes">{shown.has(f.id) ? "hide bytes" : "show bytes"}</button>
+                {/if}
+              </td>
             </tr>
+            {#if shown.has(f.id)}
+              <tr data-testid="finding-bytes"><td colspan="3" class="px-4 pb-4 pt-1"><FindingEvidence finding={f} /></td></tr>
+            {/if}
           {:else}
             {#if !busy}<tr><td colspan="3" class="px-4 py-10 text-center text-zinc-500">No findings match.</td></tr>{/if}
           {/each}
