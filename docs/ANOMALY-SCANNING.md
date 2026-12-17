@@ -111,6 +111,7 @@ Rust engine; rules run in its own limits (timeouts per file).
 | Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `--rules PATH` loads a newer checkout or own rules |
 | Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
+| File names (0.1.3) | the name of every file, with bash parsing and Unicode checks; ruleset `filia-names` with 61 rules in 8 categories in FILia-detect ([RULES.md](RULES.md#file-names-filia-names)) |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
 
 **Own rule format instead of YARA-X.** YARA-X would add wasmtime and a large build to FILia, and

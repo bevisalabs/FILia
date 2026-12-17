@@ -59,7 +59,7 @@
     <StatTile label="Data" value={bytes(s.bytes_total)} hint="{bytes(s.bytes_hashed)} read ({Math.round(readShare * 100)} %)" />
     <StatTile label="Hardlinks" value={num(s.hardlink_groups)} hint="groups, stored once" href={href("/groups", { kind: "hardlink" })} />
     {#if o.inspection}
-      <StatTile label="Anomalies" value={num(o.inspection.by_severity.high + o.inspection.by_severity.medium)} hint="high and medium, in {num(o.inspection.inspected)} photos and videos" href={href("/findings", { severity: "atleast-medium" })} />
+      <StatTile label="Anomalies" value={num(o.inspection.by_severity.high + o.inspection.by_severity.medium)} hint="high and medium, in {num(o.inspection.inspected)} files checked" href={href("/findings", { severity: "atleast-medium" })} />
     {/if}
     <StatTile label="Issues" value={num(s.errors + s.empty_files)} hint="{num(s.errors)} errors · {num(s.empty_files)} empty" href={href("/issues")} />
   </div>

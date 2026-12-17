@@ -183,7 +183,8 @@ pub struct RuleInfo {
 pub struct Inspection {
     /// `name@version` of every ruleset used.
     pub rulesets: Vec<String>,
-    /// Photo and video files inspected (others are skipped).
+    /// Files inspected: photos and videos by name and content, other files
+    /// by name only.
     pub inspected: u64,
     /// Of those, results taken over from the previous scan (rescans).
     #[serde(default)]

@@ -93,7 +93,7 @@ struct AddArgs {
     /// Replace an existing watch of the same name.
     #[arg(long)]
     force: bool,
-    /// Add-on: check photos and videos for anomalies on every scan.
+    /// Add-on: check file names, and photos and videos by content, for anomalies on every scan.
     #[arg(long)]
     inspect: bool,
     /// With --inspect: more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file.

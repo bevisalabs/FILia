@@ -14,8 +14,11 @@ pub enum RegionKind {
     Metadata,
     /// Data after the format's end (polyglots, appended payloads).
     Trailing,
-    /// The file name.
+    /// The file name (also in its normalised form, when that differs).
     Name,
+    /// The file name read as shell commands: one line per command bash would
+    /// run, including those inside `$(…)` and backticks.
+    Shell,
     /// The content of a file that is not a photo or video format at all
     /// (a disguised document, script or program): its first MiB.
     Content,
@@ -27,6 +30,7 @@ impl RegionKind {
             "metadata" => Some(Self::Metadata),
             "trailing" => Some(Self::Trailing),
             "name" => Some(Self::Name),
+            "shell" => Some(Self::Shell),
             "content" => Some(Self::Content),
             _ => None,
         }
@@ -111,11 +115,13 @@ impl Analysis {
 
 /// Analyzes the bytes of a file named `name`.
 pub fn analyze(src: &mut dyn Bytes, name: &str) -> io::Result<Analysis> {
-    let mut a = Analysis {
-        ext: extension(name),
-        ..Analysis::default()
-    };
-    a.region(RegionKind::Name, "file name", 0, name.as_bytes().to_vec());
+    analyze_named(src, name, true)
+}
+
+/// Like [`analyze`]; `lossless` is false if the real name was not valid UTF-8
+/// and `name` is a lossy copy of it.
+pub fn analyze_named(src: &mut dyn Bytes, name: &str, lossless: bool) -> io::Result<Analysis> {
+    let mut a = analyze_name(name, lossless);
     let head = src.read(0, 4096)?;
     a.detected = detect::detect(&head);
     type_checks(&mut a);
@@ -151,6 +157,18 @@ pub fn analyze(src: &mut dyn Bytes, name: &str) -> io::Result<Analysis> {
     }
     embedded_checks(&mut a);
     Ok(a)
+}
+
+/// The facts about a file name alone, without reading the file: for files
+/// outside the photo and video scope, whose names are still checked.
+pub fn analyze_name(name: &str, lossless: bool) -> Analysis {
+    let mut a = Analysis {
+        ext: extension(name),
+        ..Analysis::default()
+    };
+    a.region(RegionKind::Name, "file name", 0, name.as_bytes().to_vec());
+    crate::names::check(&mut a, name, lossless);
+    a
 }
 
 fn type_checks(a: &mut Analysis) {

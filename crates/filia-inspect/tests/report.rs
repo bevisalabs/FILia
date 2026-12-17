@@ -30,7 +30,7 @@ fn findings_are_stored_in_the_report_and_reused_on_rescans() {
     t.write("Photos/invoice.jpg", DJVU);
     t.write(
         "Docs/readme.txt",
-        b"$(rm -rf /) is not checked: not a photo",
+        b"$(rm -rf /) is not checked: only the name of other files is",
     );
     t.age_all(Duration::from_secs(3600));
     let rules = Ruleset::bundled();
@@ -38,7 +38,10 @@ fn findings_are_stored_in_the_report_and_reused_on_rescans() {
     let mut first = filia_core::scan(&[t.root().to_path_buf()], &o).unwrap();
     inspect_report(&mut first, &rules, None, &NoProgress);
     let i = first.inspection.as_ref().unwrap();
-    assert_eq!(i.inspected, 3, "photos and videos only");
+    assert_eq!(
+        i.inspected, 4,
+        "photos and videos by content, other files by name"
+    );
     assert_eq!(i.rulesets, rules.names);
     assert_eq!(
         ids(&first, &t),
@@ -61,8 +64,8 @@ fn findings_are_stored_in_the_report_and_reused_on_rescans() {
     let mut second = filia_core::rescan(&[t.root().to_path_buf()], &o, &first).unwrap();
     inspect_report(&mut second, &rules, Some(&first), &NoProgress);
     let j = second.inspection.as_ref().unwrap();
-    assert_eq!(j.inspected, 4);
-    assert_eq!(j.reused, 3);
+    assert_eq!(j.inspected, 5);
+    assert_eq!(j.reused, 4);
     let found = ids(&second, &t);
     assert!(
         found.contains(&("Photos/invoice.jpg".into(), "FM-001".into())),
@@ -81,7 +84,7 @@ fn findings_are_stored_in_the_report_and_reused_on_rescans() {
     )
     .unwrap();
     let more = Ruleset::load(&[dir.path().to_path_buf()]).unwrap();
-    assert_eq!(more.names.len(), 2);
+    assert_eq!(more.names.len(), rules.names.len() + 1);
     let mut third = filia_core::rescan(&[t.root().to_path_buf()], &o, &second).unwrap();
     inspect_report(&mut third, &more, Some(&second), &NoProgress);
     assert_eq!(third.inspection.as_ref().unwrap().reused, 0);

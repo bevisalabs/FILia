@@ -34,7 +34,7 @@ enum Command {
     Watch(watch::WatchArgs),
     /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
     Manager(watch::ManagerArgs),
-    /// Add-on: check photos and videos for anomalies, without a scan.
+    /// Add-on: check file names, and photos and videos by content, for anomalies, without a scan.
     Inspect(inspect::InspectArgs),
     /// Add-on: list the rules of the anomaly checks.
     Rules(inspect::RulesArgs),
@@ -52,8 +52,9 @@ struct ScanArgs {
     /// With --update: still classify changes, but read every file again.
     #[arg(long, requires = "update")]
     rehash: bool,
-    /// Add-on: also check photos and videos for anomalies (disguised formats,
-    /// appended data, broken structures, code in metadata).
+    /// Add-on: also check for anomalies: tricks in file names (shell commands,
+    /// Unicode, fake extensions) in every file, and disguised formats, appended
+    /// data, broken structures and code in metadata of photos and videos.
     #[arg(long)]
     inspect: bool,
     /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
@@ -465,7 +466,11 @@ pub(crate) fn print_issues(r: &ScanReport, out: Option<&PathBuf>) {
         if n == 1 { "it is" } else { "they are" }
     );
     for e in r.errors.iter().take(5) {
-        eprintln!("   {}: {}", e.path.display(), e.message);
+        eprintln!(
+            "   {}: {}",
+            filia_inspect::visible(&e.path.to_string_lossy()),
+            e.message
+        );
     }
     if n > 5 {
         eprintln!("   … and {} more", n - 5);

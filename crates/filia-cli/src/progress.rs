@@ -382,7 +382,7 @@ fn render(st: &State, now: Instant, width: usize, paint: Paint) -> Vec<String> {
         }
         let inspect = &st.steps[4];
         if inspect.started.is_some() {
-            parts.push(format!("{} photos and videos checked", count(inspect.done)));
+            parts.push(format!("{} files checked", count(inspect.done)));
         }
         lines.push(paint.dim(&fit("   ", &parts, width)));
     }
