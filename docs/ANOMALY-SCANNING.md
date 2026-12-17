@@ -123,7 +123,7 @@ Rust engine; rules run in its own limits (timeouts per file).
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
 | File names (0.1.3) | the name of every file, with bash parsing and Unicode checks; ruleset `filia-names` with 61 rules in 8 categories in FILia-detect ([RULES.md](RULES.md#file-names-filia-names)) |
 | Parallel runs (0.1.4) | files on `performance.threads` workers (also in a scan), `performance.split_rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia bench` times every setting, checks they agree and recommends one |
-| Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`, or `"all"`: every file by content, also in a scan), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`; the sandbox is `[sandbox]`, phase 5 of a scan (selection recorded, runner pending: ARCHITECTURE 6.7); findings are reused on a rescan only with the same rulesets and settings |
+| Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`; `"content"`: also every file whose first bytes are a known format, whatever its extension; or `"all"`: every file by content), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`; the sandbox is `[sandbox]`, phase 5 of a scan (ARCHITECTURE 6.7, SANDBOX.md); findings are reused on a rescan only with the same rulesets and settings |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
 
 **Own rule format instead of YARA-X.** YARA-X would add wasmtime and a large build to FILia, and

@@ -1580,6 +1580,11 @@ pub const RULES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Whether `id` is a sandbox rule.
+pub fn is_rule(id: &str) -> bool {
+    RULES.iter().any(|(r, _, _)| *r == id)
+}
+
 /// The sandbox findings of `report` as FILia findings of file `file`.
 pub fn to_core(report: &Report, file: filia_core::FileId) -> Vec<filia_core::Finding> {
     report

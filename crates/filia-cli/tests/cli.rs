@@ -7,7 +7,11 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn filia() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_filia"))
+    let mut c = Command::new(env!("CARGO_BIN_EXE_filia"));
+    // no container engine for phase 5, whatever this machine has: the
+    // sandbox itself is tested in filia-sandbox (tests/engine.rs)
+    c.env("FILIA_SANDBOX_ENGINE", "filia-test-no-engine");
+    c
 }
 
 fn scan_to(root: &Path, out: &Path, extra: &[&str]) -> Output {
@@ -1266,22 +1270,39 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
         ])
         .output()
         .unwrap();
-    assert!(o.status.success(), "{}", stderr(&o));
+    // no container engine: the static result is written, the exit status is 1
+    assert!(!o.status.success(), "{}", stderr(&o));
     let err = stderr(&o);
+    assert!(err.contains("the sandbox (phase 5) will not run"), "{err}");
     assert!(
         err.contains("Sandbox (phase 5): 2 files selected (suspicious"),
         "{err}"
     );
-    assert!(err.contains("nothing was opened"), "{err}");
+    assert!(
+        err.contains("the sandbox (phase 5) did not run (not-run)"),
+        "{err}"
+    );
     let r = read_report(&out);
+    assert!(
+        r["inspection"]["findings"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty())
+    );
     let p = &r["sandbox"];
-    assert_eq!(p["status"], "not-available");
+    assert_eq!(p["status"], "not-run");
+    assert!(
+        p["message"]
+            .as_str()
+            .unwrap()
+            .contains("no container engine found"),
+        "{p}"
+    );
     assert_eq!(p["select"], "suspicious");
     let files = p["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{p}");
     // the most severe first
     assert_eq!(files[0]["reason"], "FM-001 (high)");
-    // an archive that was not opened (FM-066, medium; matched by also_rules "FM-06*")
+    // an archive that was not opened (FM-066, medium; by its signal unpack:closed)
     assert_eq!(files[1]["reason"], "FM-066 (medium)");
     let path = |f: &Value| r["files"][f["file"].as_u64().unwrap() as usize]["path"].clone();
     assert!(path(&files[0]).as_str().unwrap().ends_with("invoice.jpg"));
@@ -1289,7 +1310,7 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
     let toml = r["config"]["toml"].as_str().unwrap();
     assert!(toml.contains("[sandbox]\nenabled = true"), "{toml}");
 
-    // every file, without the inspection; at most max_files
+    // every archive, PDF and media file in scope, not fully inspected first
     let o = scan_to(
         lib.tree.root(),
         &out,
@@ -1297,17 +1318,24 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
             "--force",
             "-q",
             "--set",
+            "inspect.enabled=true",
+            "--set",
             "sandbox.enabled=true",
             "--set",
-            "sandbox.select=all",
-            "--set",
-            "sandbox.max_files=3",
+            "sandbox.select=in-scope",
         ],
     );
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!o.status.success());
     let r = read_report(&out);
-    assert_eq!(r["sandbox"]["files"].as_array().unwrap().len(), 3);
-    assert!(r["sandbox"]["matched"].as_u64().unwrap() > 3);
+    let files = r["sandbox"]["files"].as_array().unwrap();
+    assert!(files.len() > 3, "{files:?}");
+    assert!(
+        files[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("not fully inspected: FM-066"),
+        "{files:?}"
+    );
 
     // off: no phase 5
     let o = scan_to(lib.tree.root(), &out, &["--force", "-q"]);
@@ -1327,7 +1355,8 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
             "sandbox.select=containers",
         ],
     );
-    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!o.status.success(), "{}", stderr(&o));
+    assert!(db.exists(), "the static result is written");
     let json = dir.path().join("back.json");
     assert!(
         filia()

@@ -1,7 +1,10 @@
 # FILia – Sandbox: opening archives and media with the real programs
 
-Status: **add-on, off unless used**: `filia sandbox`, or phase 5 of a scan (`[sandbox] enabled`).
-Linux containers only, run by docker or podman (on macOS and Windows through their Linux VM).
+Status: **phase 5 of a scan, off unless `[sandbox] enabled = true`** (the `analysis` profile of
+`filia config init` turns it on), and the one-off commands `filia sandbox open|run`. Linux
+containers only, run by podman or docker (on macOS and Windows through their Linux VM). Every
+option is a key of the `[sandbox]` table of the scan configuration (`docs/filia.example.toml`),
+for the scan and the one-off commands alike.
 With Kata Containers (a VM per run) the engine is Docker: Kata does not support Podman, so
 `engine = "auto"` picks Docker when Kata is installed, and Kata with Podman is refused.
 
@@ -26,11 +29,12 @@ smaller scale, offline and on the user's machine:
 | files dropped | the engine's own `diff` of the container (outside view) + canary files |
 | signatures, MITRE mapping | findings FM-100 … FM-110 |
 
-A container shares the host kernel, unlike a VM. `open` therefore picks the strongest runtime the
-engine offers: Kata Containers (a registered `kata*` runtime, or the shim
+A container shares the host kernel, unlike a VM. With `sandbox.runtime = "auto"` the sandbox
+therefore picks the strongest runtime the engine offers: Kata Containers (a registered `kata*` runtime, or the shim
 `containerd-shim-kata-v2` on PATH, used as `io.containerd.kata.v2`: each run in its own
 lightweight VM, same commands and image), else gVisor (`runsc`/`gvisor`, or its shim) (a user-space kernel between the programs and the
-host), else the plain container (`--runtime runc` to choose that explicitly). Without it, `open` says that it runs on the host kernel, and it
+host), else the plain container (`sandbox.runtime = "runc"` to choose that explicitly;
+`"kata"` means Kata Containers or no run at all). On the host kernel the sandbox says so, and it
 warns when the engine runs as root (rootful Docker): prefer rootless podman or rootless Docker.
 Neither Kata nor gVisor has been tested with this add-on yet (neither could be installed where
 it was built); `filia sandbox check` and the tests show whether the outside diff works with them.
@@ -53,9 +57,9 @@ RAM), never on the machine whose files are scanned. That changes the trade-offs:
   compares the overlay disk with the snapshot from the host, files and registry, without trusting
   anything inside the guest. That makes WinRAR and Windows Explorer testable, which the Linux
   programs cannot replace. The Windows image and its licence come from the user.
-* **A VM per run is required.** Without Kata Containers, `open` refuses unless
-  `--allow-shared-kernel` is given (then gVisor if present, else the host kernel, with a warning;
-  also a warning when the engine runs as root).
+* **A VM per run is required.** Without Kata Containers the sandbox does not run unless
+  `sandbox.allow_shared_kernel = true` (then gVisor if present, else the host kernel, with a
+  warning; also a warning when the engine runs as root).
 * **Block outbound traffic on the analysis machine itself** (host firewall), in addition to
   `--network=none`, so that a run which escaped its VM still cannot reach out.
 * Everything shown from a run (file names, paths, program output in evidence) is escaped for the
@@ -88,22 +92,37 @@ selection, from copies on NVMe or RAM:
 
 Run model:
 
-1. `filia scan --inspect` (static stages, archives opened by FILia's own pure-Rust code) writes
-   the result. Archive opening there goes on by default once the sandbox approach is settled.
-2. Optionally, as phase 5 of the same scan (`[sandbox] enabled = true`, same selection settings),
-   or afterwards: `filia sandbox run result.filia --select suspicious|containers|all`
-   (`--min medium` decides what "suspicious" means; `--dry-run` only lists the selection). Each
-   selected file is streamed once from where the scan found it into its container (the image
-   and the containers live on the engine's storage: put that on NVMe or RAM). Runs go
-   `--parallel N` at a time (default: half the CPUs, at most 8), and as many are prepared ahead.
-   The sandbox findings are added to the same result (or `-o other.filia`), replacing those of an
-   earlier sandbox run for the same files, so `filia serve` shows them on the Findings page.
-   Config keys for the planned config file: `sandbox.enabled`, `sandbox.select`,
-   `sandbox.min_severity`, `sandbox.parallel`, `sandbox.runtime`, `sandbox.timeout`,
-   `sandbox.disk`.
+1. `filia scan` runs the static stages (with `inspect.enabled`) and then **phase 5**, when
+   `sandbox.enabled = true`. Which files: `sandbox.select`:
+   * `"suspicious"`: a static finding of at least `min_severity`, or one raised by
+     `also_signals` (default: archives in any form – disguised, appended, in metadata, attached
+     to a PDF – everything about unpacking them, and archives or PDFs not fully checked), or of
+     `also_rules` (rule ids; empty by default). Signals are the facts behind the rules, so the
+     selection does not hardcode rule ids;
+   * `"containers"`: archives, compressed files and PDFs by their first bytes;
+   * `"in-scope"`: every archive, PDF and media file the inspection reads by content
+     (`inspect.scope`), files whose static check was incomplete (an archive not opened, a PDF
+     not fully read, a guard stop) first, then flagged ones by severity;
+   * `"all"`: every file.
+
+   Identical copies and hardlinks are opened once. `sandbox.max_time` is the time budget of the
+   phase (e.g. `"8h"`): no file is started after it, the ones in progress finish, and the files
+   not reached are listed in the result (status `partial`). Each selected file is streamed once
+   from where the scan found it into its container (the image and the containers live on the
+   engine's storage: put that on NVMe or RAM). `sandbox.parallel` runs go at a time (0: the
+   smaller of half the CPUs and memory / 3 GiB), and as many are prepared ahead. The findings
+   join the static ones in the same result; `filia scan --serve` shows the progress and every
+   finding as it comes.
+2. When the sandbox cannot run (no engine, no image, no VM runtime and no
+   `allow_shared_kernel`), the scan says so at the start, still runs and writes the static
+   result, records the selection with status `not-run` and the reason, and exits with status 1.
+3. Later, on an existing result: `filia sandbox run result.filia` (same keys; the configuration
+   stored in the result applies unless a file is given or found; `--dry-run` only lists the
+   selection; `-o other.filia` writes elsewhere). Sandbox findings of the files opened again
+   replace those of the earlier run.
 
 Measured with the plain runtime on the 4-vCPU build machine, small archives, one program each:
-0.43 s per file one at a time, 0.26 s with `--parallel 2`, 0.21 s with `--parallel 4`.
+0.43 s per file one at a time, 0.26 s with `sandbox.parallel = 2`, 0.21 s with 4.
 
 Pre-warmed and reused VMs:
 
@@ -127,14 +146,14 @@ is not recommended here). Setup on the analysis machine, from the
 ```toml
 # /etc/kata-containers/configuration.toml
 [factory]
-vm_cache_number = 8                       # VMs kept booted, e.g. = --parallel
+vm_cache_number = 8                       # VMs kept booted, e.g. = sandbox.parallel
 vm_cache_endpoint = "/var/run/kata-containers/cache.sock"
 ```
 
 ```sh
 sudo kata-runtime factory init            # starts the cache server; keep it running (systemd)
 filia sandbox check                       # engine, image, and (Docker only) the runtimes it knows
-filia sandbox run scan.filia --select containers --parallel 8
+filia sandbox run scan.filia --set sandbox.select=containers --set sandbox.parallel=8
 ```
 
 If the cache is not fast enough, the alternative is FILia driving Firecracker or Cloud
@@ -144,14 +163,19 @@ of its own and is not built.
 ## Use
 
 ```sh
-filia sandbox check            # engine, rootless or not, gVisor, image
+filia sandbox check            # engine, rootless or not, runtimes, image; and whether phase 5 can run
 filia sandbox build            # once; the only step that needs the network (Ubuntu packages)
-filia sandbox open suspicious.zip invoice.rar report.pdf   # needs Kata Containers (a VM per run)
-filia sandbox open x.7z --tool 7z --json --fail-on high
-filia sandbox open x.zip --allow-shared-kernel             # without Kata: gVisor or the host kernel
+filia scan                     # with [sandbox] enabled = true in ./filia.toml: phase 5 after the static scan
+filia sandbox open suspicious.zip invoice.rar report.pdf   # one-off; needs Kata Containers (a VM per run)
+filia sandbox open x.7z --set 'sandbox.tools=["7z"]' --json --fail-on high
+filia sandbox open x.zip --set sandbox.allow_shared_kernel=true   # without Kata: gVisor or the host kernel
 filia sandbox open x.bin -- sh -c 'file {in}'              # any program in the image
-filia sandbox clean            # remove containers left by an interrupted open (Ctrl-C)
+filia sandbox run scan.filia --dry-run                     # phase 5 on an earlier result: the selection
+filia sandbox clean            # remove containers left by an interrupted run (Ctrl-C)
 ```
+
+The one-off commands take `-c FILE`, `--no-config` and `--set` like `filia scan`; `open` adds
+only what a single run needs (the files, `--json`, `--fail-on`, a custom command after `--`).
 
 To use it without any network, build once and move the image: `docker save filia-sandbox:<version>`
 and `docker load` on the offline machine. Every run uses `--pull=never`.
@@ -163,8 +187,8 @@ and `docker load` on the offline machine. Every run uses `--pull=never`.
 2. The file is streamed in as a one-file tar (`cp -`), as `/sandbox/in/input.<type>`. The
    original is never mounted, so nothing can reach it.
 3. `start -a`: `/opt/filia/run` starts the program under `strace -f -y` in `/sandbox/out`; the log
-   comes back on stderr, the program's output on stdout. Time limit per run (`--timeout`, 300 s).
-   Disk limit per run (`--disk`, 20 GiB of writes in the container, checked from outside every
+   comes back on stderr, the program's output on stdout. Time limit per run (`sandbox.timeout`,
+   5 min). Disk limit per run (`sandbox.disk`, 20 GiB of writes in the container, checked from outside every
    2 s): an extraction bomb is stopped and reported, never silently cut. The engine keeps no log
    of the run (`--log-driver=none`), so the trace does not pile up on the host either.
 4. `diff`: every file added, changed or deleted anywhere in the container. `/home/sandbox` holds
@@ -180,7 +204,7 @@ Every engine command has a deadline (120 s; copies in and out only count as hang
 stop moving, since files have no size limit), so a stalled engine ends the run with an error
 instead of hanging. Ctrl-C or SIGTERM removes the run's containers before FILia exits. After an
 uncatchable stop (SIGKILL, power loss) no container outlives its time limit, which `run` also
-enforces inside the container (`timeout -s KILL`, 60 s after `--timeout`), and
+enforces inside the container (`timeout -s KILL`, 60 s after `sandbox.timeout`), and
 `filia sandbox clean` removes what is left. Only regular files are opened: a FIFO or a device is
 refused before it is opened, since opening one can block for ever.
 
@@ -250,7 +274,8 @@ lines in it, which is why it adds detail and refused attempts, while the diff gi
   disclosure is the main media attack), and a baseline of normal reads and programs per tool
   (measured on files the static checks found clean). Running every media file, also clean ones,
   is `select = "all"`; worth it once VMs are in place.
-* Part of the scan as phase 5 (`[sandbox]`), not of `filia inspect`.
+* Planned: `filia kit` / `filia setup` to prepare an analysis machine (engine, Kata Containers,
+  the image) in one step; today that is `filia sandbox check` and `filia sandbox build`.
 
 ## Tests that need the analysis machine (KVM, Kata Containers)
 
@@ -262,13 +287,16 @@ QEMU or Cloud Hypervisor), the repo built with `cargo build --release -p filia-c
 |---|---|---|
 | 1 | `ls -l /dev/kvm && $F sandbox check` | `Engine: docker`, runtimes listed; with only the shim on PATH, no Kata in the list is fine |
 | 2 | `$F sandbox build` | `Built filia-sandbox:<version>.` |
-| 3 | `$F sandbox open /tmp/a.tar` (a plain tar, no flags) | runs without `--allow-shared-kernel`; report header names runtime `io.containerd.kata.v2` (or `kata`); "nothing remarkable"; 3 runs (bsdtar, contents, 7z) |
+| 3 | `$F sandbox open /tmp/a.tar` (a plain tar, default settings) | runs without `sandbox.allow_shared_kernel`; report header names runtime `io.containerd.kata.v2` (or `kata`); "nothing remarkable"; 3 runs (bsdtar, contents, 7z) |
 | 4 | `FILIA_SANDBOX_RUNTIME=io.containerd.kata.v2 FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` | all 6 pass in Kata VMs (the time-limit and disk-limit tests stop their runs) |
-| 5 | `$F sandbox open --engine podman --runtime kata /tmp/a.tar` | refused: "Kata Containers does not support Podman" |
+| 5 | `$F sandbox open --set sandbox.engine=podman --set sandbox.runtime=kata /tmp/a.tar` | refused: "Kata Containers does not support Podman" |
 | 6 | Hostile samples: `$F sandbox open chain.tar symlink.zip outer2.zip --fail-on high` (chain of symlinks, symlink out, symlink in a tar inside a zip; build them as in `tests/engine.rs`) | exit 1; FM-103 `sandbox:link-out` for each, the last one by `contents` |
 | 7 | Inside the VM the host is not reachable: `$F sandbox open x.bin -- sh -c 'cat /proc/version; ls /dev/kvm; ip link 2>&1 # {in}'` | output shows the guest kernel (not the host's), no `/dev/kvm`, only `lo` |
-| 8 | Overhead: 20 small zips, `time $F sandbox run r.filia --select containers --parallel 1` then `--parallel 8` | per file ≈ (VM boot + 0.3 s) × programs; record the numbers in this file next to the runc figures above |
+| 8 | Overhead: 20 small zips, `time $F sandbox run r.filia --set sandbox.select=containers --set sandbox.parallel=1` then `sandbox.parallel=8` | per file ≈ (VM boot + 0.3 s) × programs; record the numbers in this file next to the runc figures above |
 | 9 | Kata VM cache (`[factory] vm_cache_number = 8` in Kata's configuration-qemu.toml, `kata-runtime factory init` running) and test 8 again | lower per-run time than test 8; no memory shared between runs (VM cache, not VM templating) |
-| 10 | Phase 5: `$F scan /data/sample -o r.filia --set inspect.enabled=true --set sandbox.enabled=true` | Overview card "Sandbox (phase 5)" status done; sandbox findings FM-100…110 with rule set `filia-sandbox@<version>`; a second `$F sandbox run r.filia` replaces, not doubles them |
+| 10 | Phase 5: `$F scan /data/sample -o r.filia --set inspect.enabled=true --set sandbox.enabled=true` (or a `filia config init` file, analysis profile) | Overview card "Sandbox (phase 5)" status done; sandbox findings FM-100…110 with rule set `filia-sandbox@<version>`; a second `$F sandbox run r.filia` replaces, not doubles them |
 | 11 | Interrupt: start test 8, press Ctrl-C | "interrupted: removed N sandbox container(s)"; `docker ps -a --filter label=filia-sandbox=1` empty |
 | 12 | Media: a JPEG, PNG, MP4 and MP3 (`ffmpeg -f lavfi -i testsrc …`), and the same inside a RAR | each opened by its decoders (djpeg/ImageMagick/ExifTool/ffmpeg/ffprobe), the RAR's by `contents`; nothing remarkable |
+| 13 | Time budget: test 10 with `--set sandbox.select=all --set sandbox.max_time=30s` on a folder of a few hundred files | status `partial`; the message names the files not reached; their outcome `not-reached` on the card |
+| 14 | Live page: test 10 with `--serve` | the Sandbox progress (files done / selected) moves; sandbox findings appear while it runs |
+| 15 | `$F scan … --set sandbox.enabled=true` with `sandbox.runtime = "kata"` and the Kata shim moved off PATH | "the sandbox (phase 5) will not run" at the start; static result written; status `not-run`; exit status 1 |

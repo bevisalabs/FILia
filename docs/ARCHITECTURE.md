@@ -421,7 +421,7 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
 | `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives`, `temp_limit` (temporary disk space per file while unpacking; `"64GiB"`, 0 = no limit) |
 | `[inspect.yara]` | `enabled` (default `true`), `rulesets` (`[]` = every set installed with `filia models`; named sets must be installed and unchanged, and need a build with the cargo feature `yara`) |
 | `[inspect.magika]`, `[inspect.model]` | reserved for the Magika model (`filia models`, later) and stage 4: they parse, and anything but the defaults is refused for now |
-| `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`all`), `min_severity`, `also_rules`, `max_files`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |
+| `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`in-scope`/`all`), `min_severity`, `also_rules`, `also_signals`, `max_time`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |
 | `[serve]` | the live page of `scan --serve` (6.6): `enabled`, `bind` (loopback only), `port`, `open`; never change results |
 | `[performance]` | `threads`, `split_rules` (never change results) |
 
@@ -483,43 +483,40 @@ login URL (also with `-q`). The scan's `Progress` goes to both (a tee in `filia-
 Code: `filia-web/src/live.rs`, `server.rs` (`Server::bind_live`, `/api/live`),
 `filia-cli/src/main.rs` (`LiveServer`, `Tee`), `ui/src/components/LiveScan.svelte`.
 
-### 6.7 Phase 5: the sandbox after the static scan  [0.2, runner pending]
+### 6.7 Phase 5: the sandbox after the static scan  [0.2]
 
-The static checks (stages 1–3 of the inspection) never run the files. The sandbox add-on (open
-PR 9: `filia-sandbox`, `filia sandbox open`; [SANDBOX.md there](https://github.com/mrwiora/FILia/pull/9))
-opens archives and PDFs with the real programs in throw-away VMs or containers without network.
-In a scan it becomes **phase 5**, after the duplicate scan and the inspection, on a selection:
+The static checks (stages 1–3 of the inspection) never run the files. The sandbox
+(`crates/filia-sandbox`, `filia sandbox …`, [SANDBOX.md](SANDBOX.md)) opens files with the real
+programs in throw-away VMs or containers without network. In a scan it is **phase 5**, after the
+duplicate scan and the inspection, on a selection:
 
 | `sandbox.select` | Files |
 |---|---|
-| `suspicious` (default) | a static finding of at least `min_severity` (default `medium`), or of a rule in `also_rules` at any severity (default: the archive findings `FM-005`, `FM-012`, `FM-031`, `FM-06*`, `FM-073`; a trailing `*` is a prefix). Needs `inspect.enabled` (checked) |
-| `containers` | archives, compressed files and PDFs, by their first bytes (the same signatures as the add-on's `sniff`) |
+| `suspicious` (default) | a static finding of at least `min_severity` (default `medium`), or one raised by a signal of `also_signals` (default: archives in any form, unpacking, archives and PDFs not fully checked), or of a rule in `also_rules` (empty by default), at any severity. Needs `inspect.enabled` (checked) |
+| `containers` | archives, compressed files and PDFs, by their first bytes |
+| `in-scope` | every archive, PDF and media file the inspection reads by content (`inspect.scope`): files with an incomplete static check first (signals `unpack:closed`, `pdf:uninspected`, `limit`, …), then flagged files by severity, then the rest |
 | `all` | every file |
 
-Identical copies (one member per full group) and hardlinks are opened once; empty files never.
-`suspicious` puts the most severe first, and `max_files` keeps that many. The remaining keys
-(`engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel`) are
-the options of `filia sandbox open` and validated as such (engine `auto|podman|docker`, a runtime
-name, the known programs, a memory limit); `select`, the thresholds and the runner settings
-count in `config.sha256`.
+Signals come from the loaded rules (`Rule::signals`), so the selection follows the rules when
+ids change. Identical copies (one member per full group) and hardlinks are opened once; empty
+files never; sandbox findings of an earlier run never select a file.
 
-**This build has no runner.** `filia-cli/src/phase5.rs` computes the selection and records it as
-`ScanReport::sandbox` (`select`, the selection in words, `status = "not-available"`, a message,
-how many matched, the files with their reason), stored as the `meta` key `sandbox` of the
-`.filia` file, in the JSON report, on the Overview (**Sandbox (phase 5)**) and on the live page;
-the CLI prints it after the findings. Nothing is opened.
+Code: `filia-cli/src/phase5.rs` selects (`select`), runs a `Runner` with the time budget
+`max_time` (a deadline after which `filia_sandbox::pool::run_until` starts no file) and records
+`ScanReport::sandbox`: `status` `done`, `partial` (budget reached), `not-run` (no engine, image or
+VM runtime; the reason in `message`) or `failed`, and every selected file with its reason and
+outcome (`opened`, `not-reached`, `error`). `filia-cli/src/sandbox.rs` implements `Runner` with
+`filia-sandbox` (options from `[sandbox]`: engine, runtime, `allow_shared_kernel`, tools,
+limits, `parallel`); the scan builds it before the static scan, so a missing engine is reported
+at the start, and exits 1 after writing the static result if phase 5 did not run. Sandbox
+findings (FM-100 … FM-110, `RuleInfo::ruleset = filia-sandbox@VERSION`) join
+the inspection's; `Inspection::rulesets` is unchanged, and a rescan reuses only findings of the
+loaded rules, so phase 5 renews its own. The live page shows phase 5 with files done / selected
+and each sandbox finding as it comes.
 
-**Wiring PR 9 in** is a small change in `phase5.rs`: implement the `Runner` trait for the add-on
-(build `filia_sandbox::Options` from `[sandbox]`, call `filia_sandbox::open` for each selected
-file, `parallel` at a time, and map its findings to `Finding`s of that file), and return it from
-`runner()`. `run()` already merges a runner's findings into the inspection's (sorted by
-severity) and records `done`/`failed`. A progress step for phase 5 (an `Event` phase) can follow.
-
-**Afterwards on an existing result** (proposed, PR 9's namespace, not part of this build):
-`filia sandbox run RESULT.filia [--select suspicious|containers|all] [--min SEV]` reads the
-result and its stored `[sandbox]` settings, runs the same `phase5::select` and runner, and writes
-the result back (new findings, `sandbox` meta). It shares `select`/`run` with the scan, so a
-scan with `sandbox.enabled` and a later `sandbox run` choose the same files.
+`filia sandbox run RESULT.filia` runs the same `select` and runner on an existing result with
+the configuration stored in it (or a file / `--set`), replacing earlier sandbox findings of the
+files it opens.
 
 ## 7. Web UI  [M3]
 
@@ -631,7 +628,7 @@ colors are always paired with a text label.
 | `Store` queries / exporters | Output formats | `.filia` (SQLite), JSON, HTML; CSV planned |
 | `meta.schema_version` + migrations | Forward-compatible result files | |
 | `Progress` trait | Progress events and findings as they are found, independent of the front-end | CLI bars [M1], the live page of `scan --serve` (6.6), a future TUI |
-| `phase5::Runner` | The sandbox of phase 5 (6.7) | the container/VM add-on of PR 9, a Windows VM backend |
+| `phase5::Runner` | The sandbox of phase 5 (6.7) | `sandbox::SandboxRunner` (filia-sandbox: podman/docker, Kata, gVisor); later a Windows VM backend |
 
 ---
 
@@ -640,7 +637,7 @@ colors are always paired with a text label.
 ```
 filia scan    [PATH...] [-c FILE | --no-config] [--set KEY=VALUE]... [-o report.filia|report.json|-]
               [--update previous.filia | --rescan] [--rehash] [--serve] [--force] [-q]
-filia config  init [--preset duplicates|inspect|thorough] [-o filia.toml|-] [--force]
+filia config  init [--preset analysis|duplicates|inspect|thorough] [-o filia.toml|-] [--force]
 filia config  check [FILE] [--set KEY=VALUE]...
 filia config  show [FILE | --from report.filia | --no-config] [--set KEY=VALUE]...
 filia serve   report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
@@ -651,10 +648,13 @@ filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
 filia models  list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
                      [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
+filia sandbox check | build | clean  [-c FILE | --no-config] [--set KEY=VALUE]...
+filia sandbox open FILE... [-c FILE] [--set ...] [--json] [--fail-on SEV] [-- COMMAND]
+filia sandbox run report.filia [-c FILE] [--set ...] [-o FILE] [--dry-run] [--fail-on SEV]
 
 planned: filia models verify ; scan --verify ;
          export --csv ; filia verify report.filia ;
-         filia sandbox run report.filia [--select suspicious|containers|all] [--min SEV] (with PR 9)
+         filia kit / filia setup (prepare an analysis machine: engine, Kata, image)
 ```
 
 ---
@@ -735,7 +735,7 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); exclude patterns, `.filiaignore` (6.2).
 5. **M5 – Manager and releases (done; the manager was replaced in 0.2):** scheduled rescans (now `scan --rescan` from the OS scheduler, 6.3); release pipeline (12).
 6. **M6 – Anomaly inspection add-on (done, branch `anomaly-scan`):** `filia-inspect`, `inspect.enabled`, `filia inspect`, `filia rules`, Findings page (6.4).
-7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5); `scan --serve`, the live progress page (6.6); phase 5 configuration and selection, runner pending (6.7).
+7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5); `scan --serve`, the live progress page (6.6); phase 5, the sandbox after the static scan (6.7).
 8. **M7 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
 
 Out of scope for now: deleting, moving or linking files.
