@@ -211,10 +211,27 @@ pub fn in_scope(path: &Path) -> bool {
     detect::ext_in_scope(&analysis::extension(&name))
 }
 
+/// The inspection settings that change findings, as tags stored next to the
+/// rulesets of a report: a rescan reuses findings of unchanged files only if
+/// these are the same (e.g. a file inspected without `--open-archives` is
+/// checked again when archives are opened).
+pub fn settings_tags() -> Vec<String> {
+    let mut v = Vec::new();
+    if containers::open() {
+        v.push("setting:open-archives".to_string());
+    }
+    v.push(match source::time_limit() {
+        Some(l) => format!("setting:time-limit={}s", l.as_secs()),
+        None => "setting:time-limit=none".to_string(),
+    });
+    v
+}
+
 /// Inspects the files of a report (photos, videos, PDFs and archives by
 /// content, every file by name) and stores the result in
 /// `report.inspection`. On a rescan, findings of unchanged files are taken from
-/// `previous` if it was inspected with the same rulesets.
+/// `previous` if it was inspected with the same rulesets and settings
+/// (see [`settings_tags`]).
 pub fn inspect_report<P: Progress + ?Sized>(
     report: &mut ScanReport,
     rules: &Ruleset,
@@ -235,9 +252,11 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
     par: Parallelism,
 ) -> io::Result<()> {
     let pool = par.pool()?;
+    // what the findings depend on: the rulesets and the settings that change them
+    let tags: Vec<String> = rules.names.iter().cloned().chain(settings_tags()).collect();
     let reuse: HashMap<&Path, Vec<&Finding>> = previous
         .and_then(|p| p.inspection.as_ref().map(|i| (p, i)))
-        .filter(|(_, i)| i.rulesets == rules.names)
+        .filter(|(_, i)| i.rulesets == tags)
         .map(|(p, i)| {
             let mut m: HashMap<&Path, Vec<&Finding>> = HashMap::new();
             for f in &i.findings {
@@ -246,11 +265,8 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
             m
         })
         .unwrap_or_default();
-    let can_reuse = previous.is_some_and(|p| {
-        p.inspection
-            .as_ref()
-            .is_some_and(|i| i.rulesets == rules.names)
-    });
+    let can_reuse =
+        previous.is_some_and(|p| p.inspection.as_ref().is_some_and(|i| i.rulesets == tags));
     let files: Vec<usize> = report
         .files
         .iter()
@@ -330,7 +346,7 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
         .collect();
     used.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.id.cmp(&b.id)));
     report.inspection = Some(Inspection {
-        rulesets: rules.names.clone(),
+        rulesets: tags,
         inspected: files.len() as u64,
         reused: old.len() as u64,
         findings,
