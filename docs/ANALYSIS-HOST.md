@@ -35,60 +35,44 @@ analysis host never needs internet access or a container engine.
 | | Bundle host (online) | Analysis host (offline) |
 |---|---|---|
 | Purpose | builds the guest image from Ubuntu packages, writes one bundle file | installs the bundle, runs the VMs |
-| Needs | Docker or Podman, e2fsprogs ≥ 1.47.1, tar, internet | QEMU, bubblewrap, e2fsprogs ≥ 1.47.1, coreutils, tar, KVM |
-| Scripts | `bundle-image.sh` | `host-check.sh`, `install-image.sh`, `run-one.sh` |
+| Needs | Docker (with buildx) or Podman, e2fsprogs ≥ 1.47.1, tar, internet | KVM, QEMU, bubblewrap, e2fsprogs, python3, util-linux, newuidmap, systemd, coreutils, tar |
+| Scripts | `setup-analysis-host.sh --role bundle`, `bundle-image.sh` | `setup-analysis-host.sh --role analysis`, `host-check.sh`, `install-image.sh`, `run-one.sh` |
 
 Both roles can be the same machine for development (as on the first test host). Then do the
 bundling before the host firewall cuts the network, and stop Docker afterwards (it turns IP
 forwarding on).
 
-### 2.1 Packages on the bundle host
+## 3. Setting up a host: setup-analysis-host.sh
+
+`crates/filia-sandbox/vm/setup-analysis-host.sh` prepares either role on Arch, Debian/Ubuntu or
+Fedora. It is idempotent, shows what it would change unless given `--apply`, and needs root
+only with `--apply`:
 
 ```sh
-sudo pacman -S --needed docker docker-buildx e2fsprogs      # Arch (or podman instead of docker)
-sudo apt install docker.io docker-buildx e2fsprogs           # Debian 13 / Ubuntu 24.04+
-sudo dnf install podman e2fsprogs                            # Fedora
+sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role analysis                    # dry run: what would change
+sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role analysis --apply --firewall eno1
+sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role bundle --apply              # the online bundle host
+sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role both --apply                # one development machine
 ```
 
-### 2.2 Packages on the analysis host
+| Section | What | Why |
+|---|---|---|
+| A. Packages | analysis: QEMU, bubblewrap, e2fsprogs, python3, util-linux (unshare, setpriv), newuidmap (shadow / uidmap), systemd · bundle: docker + buildx or podman, e2fsprogs ≥ 1.47.1 | the run-time tools; the build tools only where images are bundled |
+| B. FILia's user | user `filia` (or `--user`), group `kvm` only, a subordinate uid/gid range of 65536 | every QEMU inherits the user's groups (no docker, no sudo); each VM gets a host uid of its own |
+| C. /dev/kvm | udev rule: group `kvm`, mode 0660 | some distributions ship 0666 (any local user could start VMs) |
+| D. Kernel modules | `kvm_intel`/`kvm_amd nested=0`; `vhost_net` and `vhost_vsock` blacklisted and not loadable | nested KVM code paths had many escapes; FILia uses no vhost |
+| E. Memory | KSM off (tmpfiles.d); swap reported | page merging between VMs is a side channel; guest memory must not reach disk |
+| F. Kernel settings | `/etc/sysctl.d/90-filia.conf`: no forwarding (analysis role only), no unprivileged bpf, bpf JIT hardening, no unprivileged userfaultfd, kptr and dmesg restricted, ptrace admin-only, kexec off, tty line disciplines not autoloaded, protected links and files; user namespaces kept on | less host kernel surface for an escaped process; bubblewrap needs user namespaces |
+| G. CPU | SMT state, `nosmt` on the kernel command line, CPU vulnerability status: reported only | the boot loader is the administrator's |
+| H. Firewall | only with `--firewall IFACE` and role `analysis`: outbound dropped except replies on the management interface, inbound only SSH there, no forwarding | nothing leaves the analysis host, even from an escaped VM |
+| I. Container engine | analysis role: Docker stopped and disabled | Docker turns IP forwarding on and is root |
 
-```sh
-sudo pacman -S --needed qemu-base bubblewrap e2fsprogs       # Arch
-sudo apt install qemu-system-x86 bubblewrap e2fsprogs        # Debian 13 / Ubuntu 24.04+
-sudo dnf install qemu-system-x86-core bubblewrap e2fsprogs   # Fedora
-```
+Not changed by the script: swap (`swapoff -a` and `/etc/fstab` are yours), the kernel command
+line (`nosmt mitigations=auto,nosmt`), and the firewall unless asked for. On a machine with both
+roles, IP forwarding stays as it is (Docker's image build needs it) and `--firewall` is refused.
 
-FILia itself, when built from source: the stable Rust toolchain (`rustup default stable`).
-
-## 3. Host settings (analysis host)
-
-```sh
-# a user of its own for FILia, in group kvm only (not docker, not wheel/sudo):
-# supplementary groups are inherited by every QEMU process
-sudo useradd -m -G kvm filia
-
-# KVM for group kvm only (some distributions, Arch among them, ship /dev/kvm as 0666)
-echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660"' | sudo tee /etc/udev/rules.d/65-kvm.rules
-sudo udevadm control --reload && sudo udevadm trigger /dev/kvm
-
-# no nested virtualization (FILia also hides VT-x/AMD-V from its guests: -cpu host,vmx=off,svm=off)
-echo 'options kvm_intel nested=0' | sudo tee /etc/modprobe.d/filia-kvm.conf   # kvm_amd on AMD
-
-# FILia uses no vhost devices: keep them out of the host kernel
-printf 'blacklist vhost_net\nblacklist vhost_vsock\n' | sudo tee /etc/modprobe.d/filia-vhost.conf
-
-# side channels between VMs: no memory merging, no swap, no SMT (kernel command line: nosmt)
-echo 0 | sudo tee /sys/kernel/mm/ksm/run
-sudo swapoff -a       # and remove swap from /etc/fstab
-
-# no routing on a dedicated host
-echo 'net.ipv4.ip_forward = 0' | sudo tee /etc/sysctl.d/90-filia.conf && sudo sysctl --system
-
-# unprivileged user namespaces must work for bubblewrap; on Ubuntu 24.04+ with AppArmor:
-#   sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0   (or an AppArmor profile for bwrap)
-```
-
-In the host firewall, drop all outbound traffic except administration.
+After `--apply`, log in anew as the FILia user (group changes apply to new sessions only) and
+run the check (section 4).
 
 ## 4. Check
 
@@ -143,15 +127,29 @@ crates/filia-sandbox/vm/run-one.sh /etc/hostname probe     # guest kernel, no /d
 DEBUG=1 KEEP=1 crates/filia-sandbox/vm/run-one.sh x.zip unzip zip   # kernel log on a serial port; keep the work folder
 ```
 
+Options: `UIDSLOT=n` runs QEMU as host uid *subordinate base + n − 1* (the Rust pool gives each
+parallel VM its own slot), `LIMITS=0` drops the systemd scope, `VIEW=usr` shows QEMU all of
+`/usr` instead of its own files only, `MACHINE=q35` for comparison.
+
 One run, outside in:
 
-1. **bubblewrap:** QEMU in new user, mount, pid, ipc, uts, cgroup and network namespaces, no
-   capabilities, `no_new_privs`, a new session, killed with the parent; it sees only `/usr`,
-   `/dev/kvm`, the image (read-only), the sample (read-only) and its own work files.
-2. **QEMU's seccomp filter** (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
-3. **A minimal machine:** `microvm` (no PCI, no firmware beyond qboot), no default devices, no
+1. **systemd user scope:** memory capped at guest RAM + 512 MiB with no swap, 64 tasks, one CPU.
+2. **One host uid per VM** (`UIDSLOT`): a user namespace maps the subordinate uid range
+   (`newuidmap`); in its own mount namespace the image is bind-mounted read-only into the run's
+   work folder; then `setpriv` switches to the VM's uid. No two VMs share a host uid, and the
+   VM's uid has no access to the caller's home.
+3. **bubblewrap:** QEMU in new user, mount, pid, ipc, uts, cgroup and network namespaces, no
+   capabilities, `no_new_privs`, a new session, killed with the parent. It sees only the QEMU
+   binary, its libraries and `/usr/share/qemu`, `/dev/kvm`, the image and the sample
+   (read-only) and its own work files.
+4. **FILia's seccomp filter** (`seccomp-deny.py`, loaded by bubblewrap): x86_64 only; no
+   io_uring (QEMU falls back to epoll); no new namespaces, mounts, bpf, perf, userfaultfd,
+   keyrings, kernel modules, kexec, ptrace or cross-process memory access; sockets `AF_UNIX`
+   only (no netlink, packet, vsock or `AF_ALG`).
+5. **QEMU's own seccomp filter** (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
+6. **A minimal machine:** `microvm` (no PCI, no firmware beyond qboot), no default devices, no
    network card, no USB, no display, VT-x hidden; four virtio disks and three virtio consoles.
-4. **Inside:** FILia's init mounts the read-only root with an overlay whose upper layer is the
+7. **Inside:** FILia's init mounts the read-only root with an overlay whose upper layer is the
    scratch disk, copies the sample in from its raw disk, runs the program as uid 1000 under
    strace, writes the extraction folder as tar onto the results disk and powers off. Every VM is
    used once.
@@ -196,13 +194,16 @@ Findings on the way:
 
 ## 8. Open points of the prototype
 
+Done in the hardening round: io_uring and other host-kernel interfaces denied by a second
+seccomp filter, one host uid per VM, QEMU's view narrowed to its own files, memory/task/CPU caps,
+the setup script.
+
 | Point | Plan |
 |---|---|
-| QEMU uses io_uring (a frequent host-kernel attack surface); QEMU's own filter allows it | a second seccomp filter in bubblewrap (`--seccomp`), generated with `seccompiler` (Apache-2.0) in the Rust version, denying `io_uring_*` so QEMU falls back to epoll |
-| every VM runs as the same host uid | one uid per VM from a subordinate range (`newuidmap`), in the Rust version |
-| QEMU sees all of `/usr` read-only | bind only the QEMU binary, its libraries and firmware |
+| the hardened run with KVM is verified only up to QEMU opening `/dev/kvm` (the test session lacked group `kvm`) | repeat the section 6 runs with `UIDSLOT` in a new login session; record the result here |
 | the scratch disk is not read yet | a user-space ext4 reader (`ext4-view`, read-only, no unsafe) in a confined process: every file written outside the extraction folder becomes FM-101 |
 | the strace log comes from inside and can be forged | an eBPF sensor as root in the guest with sequenced events and a heartbeat on its own channel |
 | no network card: network attempts are seen only in the guest's trace | a network card that leads to a sink VM in a sealed namespace, packets recorded on both ends (research report, step 6) |
 | the sample is copied and padded to whole sectors | stream it in (NBD over a socket, or a pipe) |
+| the guest clock comes from the emulated RTC | set it from the host on the kernel command line, then `rtc=off` |
 | Windows guests | later; q35 + OVMF and libguestfs (research report, step 12) |
