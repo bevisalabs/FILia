@@ -47,6 +47,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
 tar = { version = "0.4.47", default-features = false }
 flate2 = "1.1.11"
+h264-reader = "0.10.0"
 bzip2 = "0.6.1"
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "optimization"] }
 ruzstd = "0.9.1"

@@ -16,6 +16,7 @@ zip.workspace = true
 sevenz-rust2.workspace = true
 tar.workspace = true
 flate2.workspace = true
+h264-reader.workspace = true
 bzip2.workspace = true
 lzma-rust2.workspace = true
 ruzstd.workspace = true

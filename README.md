@@ -57,6 +57,47 @@ checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 
 ## Usage
 
+**Quick start**
+
+```sh
+filia                            # how to start
+filia scan ~/Pictures            # scan a folder now: duplicates (read-only)
+filia scan ~/Pictures --serve    # the same, and follow it live in the browser
+filia config init                # set up a scan once: 4 questions, Enter takes the suggestions
+filia scan                       # then: runs ./filia.toml
+```
+
+`filia config init` in a terminal asks:
+
+```text
+Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
+
+1. Which folders should FILia scan? Duplicates are found across all of them.
+   One folder per line; an empty line when done.
+   Folder [~/Pictures, ~/Videos]:
+2. What should FILia look for?
+   1  duplicates only (fastest)
+   2  duplicates, and hidden content in photos, videos, PDFs and archives (recommended)
+   3  duplicates, and hidden content in every file, archives unpacked (slow; unpacking is the riskier part)
+   Choice [2]:
+3. Where should the result go? A name alone puts it next to the configuration file.
+   File [filia-report.filia]:
+4. Show every scan live in the browser? `filia scan --serve` does it for one scan.
+   (Say no if the operating system's scheduler will run this configuration.)
+   Live page [y/N]
+
+Wrote filia.toml.
+Next: filia scan   (or filia scan --serve to follow it in the browser)
+```
+
+The suggested folders are the current folder, or, when it is the home folder, the picture and
+video folders there. It writes a short `filia.toml` with these answers; every other setting keeps
+its default (`filia config show` lists them all). Without a terminal, or with `--yes`,
+`--preset`, `--full` or folders on the command line, it asks nothing:
+`filia config init ~/Pictures /mnt/backup --preset duplicates -o photos.toml`.
+
+**Building and other commands**
+
 ```sh
 git submodule update --init      # the detection rules (submodule detect/), needed to build
 cargo build --release            # one binary, the web UI is built in; no Node needed
@@ -80,8 +121,9 @@ filia scan ~/Pictures --set inspect.enabled=true -o photos.filia   # with the an
 ### Configuration file
 
 ```sh
-filia config init                       # writes ./filia.toml: every key, commented, with its default
-filia config init --preset inspect -o photos.toml   # presets: duplicates, inspect, thorough
+filia config init                       # asks 4 questions, writes a short ./filia.toml
+filia config init ~/Pictures -o photos.toml          # no questions; --preset duplicates|inspect|thorough
+filia config init --full -o all.toml    # every key, commented, with its default
 filia config check photos.toml          # every check that is possible without scanning
 filia config show photos.toml           # the effective configuration, and where it comes from
 filia scan -c photos.toml               # run it
@@ -89,7 +131,10 @@ filia scan                              # uses ./filia.toml when there is one
 ```
 
 The file is TOML ([docs/filia.example.toml](docs/filia.example.toml) is what `filia config
-init` writes). It starts with `version = 1`; every other key is optional:
+init --full` writes). It starts with `version = 1`; every other key is optional. The presets
+change only `[inspect]`: `duplicates` is FILia without a file, `inspect` (the suggestion) adds the
+checks of photos, videos, PDFs and archives without unpacking archives, `thorough` checks every
+file and unpacks archives.
 
 | Table | Keys (default) |
 |---|---|
@@ -150,7 +195,7 @@ the new file by itself after each rescan).
   package):
 
   ```sh
-  filia config init --preset inspect -o ~/.config/filia/photos.toml   # set scan.paths, output.file
+  filia config init ~/Pictures -o ~/.config/filia/photos.toml   # then set output.file, output.keep
   systemctl --user enable --now filia-scan@photos.timer               # daily; journalctl --user -u filia-scan@photos
   ```
 
@@ -279,6 +324,12 @@ filia models bundle --out filia-models.tar         # online: shows each licence,
 filia models install filia-models.tar              # offline: checks every file again, installs
 ```
 
+Or skip the install: `inspect.models = "filia-models.tar"` in the configuration (or
+`--set inspect.models=filia-models.tar` on `scan`, `inspect` and `features`) checks the bundle
+against the manifest and uses it for that run only, from a temporary folder; nothing is
+installed. A folder there is used as another model folder; `inspect.models_manifest` checks a
+bundle against your own manifest. Both are part of the stored configuration of a result.
+
 `bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
 company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
 `--manifest FILE` uses your own list instead of the one built into FILia (same format as
@@ -384,12 +435,12 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/exclude.rs` | Name and path patterns, `.filiaignore` per root, excluded folders never entered, invalid patterns |
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
-| `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion, `version`, reserved tables, the `[sandbox]` and `[serve]` keys and their checks (engine, runtime, tools, rule patterns, memory, loopback only), the sandbox selection needing the inspection, path resolution, `--set`, precedence, hashes stable across key order and comments (with `[sandbox]`, without `[serve]`), the `config init` presets |
+| `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion or the table they belong in, errors worded for people, `version`, reserved tables, the `[sandbox]` and `[serve]` keys and their checks (engine, runtime, tools, rule patterns, memory, loopback only), the sandbox selection needing the inspection, path resolution, `--set`, precedence, hashes stable across key order and comments (with `[sandbox]`, without `[serve]`), the `config init` presets and the short file of its answers |
 | `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity and rules, most severe first, `max_files`, containers by their first bytes, all files, identical copies once; without a runner nothing is opened and the selection is recorded; a runner's findings join the result |
 | `filia-web/src/live.rs` (unit) | The live state: phases, rates and ETA, findings counted with the most severe kept, the sandbox phase and the end states |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
 | `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, scan parameters and times on the Overview (also for results without them), a replaced result file is reopened, export page; the live page of a running scan (`/api/live`, results answered only once written) |
-| `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, `--set`, overwrite protection, error handling; `config init/check/show`, `./filia.toml` discovery and `--no-config`, precedence, `--update` repeating the stored configuration, `config show --from` round trip, `--rescan` with copies, pruning and the lock; phase 5 recorded in JSON and `.filia` results; `scan --serve` (URL with token, the result served until Ctrl+C, refused for JSON and non-loopback addresses) |
+| `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, `--set`, overwrite protection, error handling; bare `filia`, `scan` without folders, `config init` answered through a pipe (Enter takes the suggestions, asks before replacing) and without questions, `config check/show`, `./filia.toml` discovery and `--no-config`, precedence, `--update` repeating the stored configuration, `config show --from` round trip, `--rescan` with copies, pruning and the lock; phase 5 recorded in JSON and `.filia` results; `scan --serve` (URL with token, the result served until Ctrl+C, refused for JSON and non-loopback addresses) |
 | `ui/e2e/live.spec.ts` | `filia scan --serve` in Chromium: a real scan of two large sparse files, watched while the comparison runs (steps, files found, bytes read growing, throughput, ETA), then the page turns into the result with the phase 5 card; the findings and duplicates of a running scan, updated by polling, and the message when the process ends |
 | `ui/e2e/sets.spec.ts` | Folder sets in Chromium (server and export): set list, tile maps, selecting a tile lights up every copy and lists its locations, truncated tiles, links from folder pairs |
 | `ui/e2e/ui.spec.ts` | Generates a library, scans it, and runs the same checks in Chromium against `filia serve` and the exported HTML: lists match the SQL results, filters, partial-match variants, the folder suggestion, dark mode, the scan parameters (and "not recorded" for an old result), no console errors or CSP violations |

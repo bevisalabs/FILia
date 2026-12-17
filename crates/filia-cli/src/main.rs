@@ -16,6 +16,7 @@ mod phase5;
 mod progress;
 mod rescan;
 mod sandbox;
+mod setup;
 
 #[derive(Parser)]
 #[command(
@@ -28,7 +29,7 @@ from a systemd timer, cron, launchd or the Task Scheduler."
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -130,8 +131,36 @@ struct ExportArgs {
     force: bool,
 }
 
+/// `filia` without a command: how to start.
+fn getting_started() {
+    let found = Path::new(filia_config::DEFAULT_FILE).is_file();
+    println!(
+        "FILia {} finds duplicate files and folders, and files with hidden content.\n\
+         It only reads: nothing is ever changed, moved or deleted.\n",
+        filia_core::VERSION
+    );
+    if found {
+        println!(
+            "There is a ./{} here: `filia scan` runs it.\n",
+            filia_config::DEFAULT_FILE
+        );
+    }
+    println!(
+        "Get started:\n  \
+         filia scan ~/Pictures            scan a folder now (duplicates only)\n  \
+         filia scan ~/Pictures --serve    the same, and follow it live in the browser\n  \
+         filia config init                set up a scan once (4 questions), then: filia scan\n  \
+         filia serve filia-report.filia   look at a result in the browser\n\n\
+         All commands: filia help    One command: filia help scan"
+    );
+}
+
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let Some(command) = Cli::parse().command else {
+        getting_started();
+        return Ok(());
+    };
+    match command {
         Command::Scan(args) => scan(args),
         Command::Serve(args) => serve(args),
         Command::Export(args) => export(args),
@@ -363,6 +392,19 @@ fn scan(a: ScanArgs) -> Result<()> {
     {
         eff.config.scan.prefix_size = prev.prefix_size;
     }
+    if eff.config.scan.paths.is_empty() {
+        bail!(match eff.source.kind.as_str() {
+            "file" => format!(
+                "no folders to scan: {} has none in scan.paths.\n\
+                 Name them (`filia scan FOLDER …`) or add them to scan.paths in that file.",
+                eff.describe()
+            ),
+            _ =>
+                "no folders to scan. Name one, e.g. `filia scan ~/Pictures`, or set up a scan once \
+                  with `filia config init` (then `filia scan` is enough)."
+                    .to_string(),
+        });
+    }
     let c = &eff.config;
     let mut problems = c.validate();
     if c.inspect.enabled {
@@ -384,8 +426,12 @@ fn scan(a: ScanArgs) -> Result<()> {
 
     let output = c.output.file.clone();
     let to_stdout = output.as_os_str() == "-";
-    if !to_stdout && !a.rescan {
-        refuse_overwrite(&output, a.force)?;
+    if !to_stdout && !a.rescan && output.exists() && !a.force {
+        bail!(
+            "{} is there from an earlier scan. To replace it: --force; to keep it: \
+             -o OTHER.filia; to update it with what changed since: --rescan",
+            output.display()
+        );
     }
     let opts = ScanOptions {
         prefix_size: c.scan.prefix_size,

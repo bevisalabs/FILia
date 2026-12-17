@@ -197,6 +197,36 @@ fn bundle_install_and_use_a_yara_rule_set() {
         );
     }
 
+    // the bundle used directly, on a machine where nothing is installed
+    let empty = dir.path().join("nothing-installed");
+    let o = filia(&empty)
+        .arg("inspect")
+        .arg(&photos)
+        .arg("--set")
+        .arg(format!("inspect.models={}", toml_path(&tar)))
+        .arg("--set")
+        .arg(format!("inspect.models_manifest={}", toml_path(&manifest)))
+        .output()
+        .unwrap();
+    let out = ok(&o);
+    assert!(out.contains("(not installed)"), "{out}");
+    if cfg!(feature = "yara") {
+        assert_eq!(out.matches("FM-080").count(), 1, "{out}");
+    }
+    assert!(
+        !empty.exists(),
+        "nothing may be written to the model folder"
+    );
+    // ... and refused against FILia's own manifest, which does not list it
+    let o = filia(&empty)
+        .arg("inspect")
+        .arg(&photos)
+        .arg("--set")
+        .arg(format!("inspect.models={}", toml_path(&tar)))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+
     // a changed file is not used
     std::fs::write(
         offline.join("test-rules/test.yar"),
@@ -218,4 +248,10 @@ fn bundle_install_and_use_a_yara_rule_set() {
             "{err}"
         );
     }
+}
+
+/// A path as a TOML string for `--set` (a literal string: Windows backslashes
+/// stay as they are).
+fn toml_path(p: &std::path::Path) -> String {
+    format!("'{}'", p.display())
 }

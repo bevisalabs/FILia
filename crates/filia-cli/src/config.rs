@@ -160,7 +160,14 @@ pub fn fail_on(problems: &[String], e: &Effective) -> Result<()> {
     if problems.is_empty() {
         return Ok(());
     }
-    let mut msg = format!("invalid configuration ({}):", e.describe());
+    let mut msg = match problems.len() {
+        1 => "a problem".to_string(),
+        n => format!("{n} problems"),
+    };
+    if e.source.kind != "defaults" {
+        msg.push_str(&format!(" in the configuration ({})", e.describe()));
+    }
+    msg.push(':');
     for p in problems {
         msg.push_str("\n  ");
         msg.push_str(p);
@@ -179,6 +186,7 @@ pub fn check_inspect(e: &Effective) -> Result<()> {
         .filter(|p| !p.exists())
         .map(|p| format!("inspect.rules: {} does not exist", p.display()))
         .collect();
+    v.extend(e.config.models_problems());
     v.extend(e.config.reserved());
     v.extend(crate::inspect::yara_problems(&e.config));
     fail_on(&v, e)
@@ -218,7 +226,7 @@ pub struct ConfigCmd {
 
 #[derive(clap::Subcommand)]
 enum Sub {
-    /// Write a commented configuration file with every key and its default.
+    /// Set up a scan: a few questions (Enter accepts the suggestions), then a short ./filia.toml.
     Init(InitArgs),
     /// Check a configuration file without scanning; exit status 1 on a problem.
     Check(CheckArgs),
@@ -230,23 +238,49 @@ enum Sub {
 enum PresetArg {
     /// Duplicates only.
     Duplicates,
-    /// Duplicates and anomaly checks of photos, videos, PDFs and archives.
+    /// Duplicates, and photos, videos, PDFs and archives checked for hidden content (archives not unpacked).
     Inspect,
-    /// Every file checked by content, archives opened.
+    /// Every file checked by content, archives unpacked.
     Thorough,
 }
 
+impl From<PresetArg> for Preset {
+    fn from(p: PresetArg) -> Self {
+        match p {
+            PresetArg::Duplicates => Preset::Duplicates,
+            PresetArg::Inspect => Preset::Inspect,
+            PresetArg::Thorough => Preset::Thorough,
+        }
+    }
+}
+
 #[derive(clap::Args)]
+#[command(
+    after_help = "In a terminal, without PATHS, --preset, --full or --yes, FILia asks \
+which folders to scan, what to look for, where the result goes and whether to show scans in \
+the browser; Enter accepts each suggestion. Otherwise it writes the file without asking."
+)]
 struct InitArgs {
-    /// Starting point.
-    #[arg(long, value_enum, default_value = "duplicates")]
-    preset: PresetArg,
+    /// Folders to scan (`scan.paths`); relative ones are taken from the current folder.
+    paths: Vec<PathBuf>,
+    /// What to look for [default: inspect].
+    #[arg(long, value_enum)]
+    preset: Option<PresetArg>,
     /// File to write (`-`: standard output).
     #[arg(short, long, default_value = filia_config::DEFAULT_FILE)]
     output: PathBuf,
     /// Overwrite an existing file.
     #[arg(long)]
     force: bool,
+    /// Do not ask; use the suggestions (and PATHS, --preset).
+    #[arg(short, long)]
+    yes: bool,
+    /// Write every key with its explanation and default: a reference to edit.
+    #[arg(long, conflicts_with = "paths")]
+    full: bool,
+    /// Ask even when standard input is not a terminal (answers come from it).
+    #[arg(long, hide = true, conflicts_with_all = ["yes", "full", "preset", "paths"])]
+    interactive: bool,
 }
 
 #[derive(clap::Args)]
@@ -284,21 +318,78 @@ pub fn run(c: ConfigCmd) -> Result<()> {
 }
 
 fn init(a: InitArgs) -> Result<()> {
-    let text = filia_config::template(match a.preset {
-        PresetArg::Duplicates => Preset::Duplicates,
-        PresetArg::Inspect => Preset::Inspect,
-        PresetArg::Thorough => Preset::Thorough,
-    });
-    if a.output.as_os_str() == "-" {
+    use std::io::IsTerminal;
+    let to_stdout = a.output.as_os_str() == "-";
+    let ask = a.interactive
+        || (std::io::stdin().is_terminal()
+            && !(a.yes || a.full || to_stdout || a.preset.is_some() || !a.paths.is_empty()));
+    let cwd = cwd()?;
+    let home = filia_config::home_dir();
+    let mut force = a.force;
+    let starter = if ask {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        let mut out = std::io::stderr();
+        if !to_stdout && a.output.exists() && !force {
+            let q = format!("{} already exists. Replace it?", a.output.display());
+            if !crate::setup::yes_no(&mut input, &mut out, &q, false)? {
+                eprintln!(
+                    "Kept {} as it is. Check it: filia config check",
+                    a.output.display()
+                );
+                return Ok(());
+            }
+            force = true;
+        }
+        crate::setup::ask(&mut input, &mut out, &cwd, home.as_deref())?
+    } else {
+        let paths: Vec<PathBuf> = a
+            .paths
+            .iter()
+            .map(|p| filia_config::resolve_path(p, &cwd))
+            .collect();
+        for p in paths.iter().filter(|p| !p.is_dir()) {
+            eprintln!("Note: {} is not a folder (yet).", p.display());
+        }
+        filia_config::Starter {
+            paths: paths
+                .iter()
+                .map(|p| crate::setup::shown(p, home.as_deref()))
+                .collect(),
+            preset: a.preset.map(Preset::from).unwrap_or_default(),
+            output: String::new(),
+            serve: false,
+        }
+    };
+    let text = if a.full {
+        filia_config::template(starter.preset)
+    } else {
+        filia_config::starter(&starter)
+    };
+    if to_stdout {
         print!("{text}");
         return Ok(());
     }
-    crate::write_atomic(&a.output, a.force, |w| Ok(w.write_all(text.as_bytes())?))?;
-    eprintln!(
-        "Wrote {}. Set scan.paths in it (or give PATHS), then: filia scan -c {}",
-        a.output.display(),
-        a.output.display()
-    );
+    crate::write_atomic(&a.output, force, |w| Ok(w.write_all(text.as_bytes())?))?;
+    eprintln!("Wrote {}.", a.output.display());
+    // `filia scan` finds ./filia.toml by itself; any other file is named
+    let here = a.output.parent().is_none_or(|p| p.as_os_str().is_empty())
+        && a.output.file_name() == Some(std::ffi::OsStr::new(filia_config::DEFAULT_FILE));
+    let scan = if here {
+        "filia scan".to_string()
+    } else {
+        format!("filia scan -c {}", a.output.display())
+    };
+    if starter.paths.is_empty() {
+        eprintln!(
+            "Next: {scan} FOLDER   (or put the folders into scan.paths in {}, then: {scan})",
+            a.output.display()
+        );
+    } else if starter.serve {
+        eprintln!("Next: {scan}");
+    } else {
+        eprintln!("Next: {scan}   (or {scan} --serve to follow it in the browser)");
+    }
     Ok(())
 }
 
@@ -328,7 +419,12 @@ fn check(a: CheckArgs) -> Result<()> {
     if c.inspect.enabled || !c.inspect.yara.rulesets.is_empty() {
         problems.extend(crate::inspect::yara_problems(c));
     }
-    fail_on(&problems, &e)?;
+    fail_on(&problems, &e).map_err(|err| {
+        anyhow::anyhow!(
+            "{err}\nFix this in {}, then run `filia config check` again.",
+            file.display()
+        )
+    })?;
     println!("{}: OK", file.display());
     if no_paths {
         println!("note: scan.paths is empty: give the folders to `filia scan` as PATHS");

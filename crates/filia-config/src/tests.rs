@@ -114,8 +114,12 @@ split_rules = true
 
 #[test]
 fn every_key_is_listed() {
-    // KEYS (used for --set and the messages) matches the structure
-    let t = toml::Table::try_from(Config::default()).unwrap();
+    // KEYS (used for --set and the messages) matches the structure (the
+    // optional keys set, so that they are written)
+    let mut c = Config::default();
+    c.inspect.models = Some("m.tar".into());
+    c.inspect.models_manifest = Some("m.toml".into());
+    let t = toml::Table::try_from(c).unwrap();
     fn walk(prefix: &str, t: &toml::Table, out: &mut Vec<String>) {
         for (k, v) in t {
             let full = if prefix.is_empty() {
@@ -384,6 +388,69 @@ fn templates_parse_and_differ_from_the_defaults_only_by_the_preset() {
     want.inspect.open_archives = true;
     assert_eq!(t, want);
     assert!(!template(Preset::Duplicates).contains("{{"));
+    assert_eq!(Preset::default(), Preset::Inspect);
+}
+
+#[test]
+fn the_starter_file_is_short_and_holds_the_answers() {
+    // the suggestions: the defaults and the inspection, nothing else
+    let text = starter(&Starter::default());
+    assert!(text.lines().count() < 30, "{text}");
+    let mut want = Config::default();
+    want.inspect.enabled = true;
+    assert_eq!(ok(&text), want);
+    // every answer, and paths that need quoting
+    let s = Starter {
+        paths: vec![
+            "~/Pictures".into(),
+            r"C:\Users\me\Fotos".into(),
+            "it's \"here\"".into(),
+        ],
+        preset: Preset::Thorough,
+        output: "photos.filia".into(),
+        serve: true,
+    };
+    let text = starter(&s);
+    assert!(text.contains(r"'C:\Users\me\Fotos'"), "{text}");
+    let c = ok(&text);
+    want.scan.paths = vec![
+        "~/Pictures".into(),
+        r"C:\Users\me\Fotos".into(),
+        "it's \"here\"".into(),
+    ];
+    want.inspect.scope = Scope::All;
+    want.inspect.open_archives = true;
+    want.output.file = "photos.filia".into();
+    want.serve.enabled = true;
+    assert_eq!(c, want);
+    let d = ok(&starter(&Starter {
+        preset: Preset::Duplicates,
+        ..Starter::default()
+    }));
+    assert!(!d.inspect.enabled);
+}
+
+#[test]
+fn errors_are_worded_for_people() {
+    let e = err("version = 1\n[scan]\npaths = \"x\"\n");
+    assert!(e.contains("expected a list, e.g. [\"a\", \"b\"]"), "{e}");
+    let e = err("version = 1\n[scan]\nfollow_symlinks = \"yes\"\n");
+    assert!(e.contains("expected true or false"), "{e}");
+    let e = err("version = 1\n[inspect]\nscope = \"everything\"\n");
+    assert!(
+        e.contains(
+            "inspect.scope: \"everything\" is not one of the choices: use \"media\" or \"all\""
+        ),
+        "{e}"
+    );
+    let e = err("version = 1\n[serve]\nport = 99999\n");
+    assert!(e.contains("a whole number from 0 to 65535"), "{e}");
+    // a key above its table
+    let e = err("version = 1\npaths = [\"a\"]\n[scan]\n");
+    assert!(
+        e.contains("unknown key `paths`: `paths` belongs in [scan]"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -546,4 +613,29 @@ fn sizes_and_durations() {
     assert_eq!(parse_duration("0"), Ok(0));
     assert_eq!(parse_duration("5m"), Ok(300));
     assert!(parse_duration("5 minutes").is_err());
+}
+
+#[test]
+fn models_keys_parse_resolve_and_change_the_hash() {
+    let c = ok("version = 1\n[inspect]\nmodels = \"b.tar\"\nmodels_manifest = \"m.toml\"");
+    assert_eq!(c.inspect.models.as_deref(), Some(Path::new("b.tar")));
+    let mut r = c.clone();
+    r.resolve_paths(Path::new("/base"));
+    assert_eq!(
+        r.inspect.models.as_deref(),
+        Some(Path::new("/base").join("b.tar").as_path())
+    );
+    assert_ne!(c.sha256(), Config::default().sha256());
+    assert_ne!(c.inspect_sha256(&[]), Config::default().inspect_sha256(&[]));
+    // unset: not written, so the hash of a configuration without them is unchanged
+    assert!(!Config::default().to_toml().contains("models"));
+    // a manifest without models is a problem
+    let c = ok("version = 1\n[inspect]\nmodels_manifest = \"m.toml\"");
+    assert!(
+        c.models_problems()
+            .iter()
+            .any(|p| p.contains("only used with inspect.models")),
+        "{:?}",
+        c.models_problems()
+    );
 }
