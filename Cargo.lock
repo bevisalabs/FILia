@@ -389,6 +389,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
+ "console",
  "filia-core",
  "filia-inspect",
  "filia-manager",

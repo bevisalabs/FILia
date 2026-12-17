@@ -152,10 +152,10 @@ where
         total: 0,
         total_bytes: 0,
     });
-    let walked = walk::walk(&rules, &walk_opts, &|| {
+    let walked = walk::walk(&rules, &walk_opts, &|size| {
         progress.event(Event::Advanced {
             phase: Phase::Walk,
-            bytes: 0,
+            bytes: size,
         })
     });
     progress.event(Event::PhaseFinished { phase: Phase::Walk });

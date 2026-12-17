@@ -22,6 +22,7 @@ pub enum Event {
         total_bytes: u64,
     },
     /// One item finished; `bytes` were read for it. Sent from worker threads.
+    /// While walking nothing is read: `bytes` is then the size of the file found.
     Advanced {
         phase: Phase,
         bytes: u64,

@@ -275,7 +275,7 @@ fn run(home: &Home, names: Vec<String>, all: bool, quiet: bool) -> Result<()> {
         if !quiet {
             eprintln!("Scanning {name} …");
         }
-        let bars = progress::Bars::new(quiet);
+        let bars = progress::Bars::new(quiet, w.inspect);
         let r = filia_manager::run_watch(home, &w, &bars)?;
         bars.finish();
         if r.ok {
