@@ -48,6 +48,7 @@ fn label(p: Phase) -> &'static str {
 }
 
 const LABEL_WIDTH: usize = 22;
+/// Bars are this wide, or narrower on a narrow terminal.
 const BAR_WIDTH: usize = 30;
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -229,6 +230,7 @@ fn per_second(amount: u64, d: Duration) -> Option<f64> {
 /// The status block, one string per line.
 fn render(st: &State, now: Instant, width: usize, paint: Paint) -> Vec<String> {
     let width = width.clamp(40, 120);
+    let bar_width = width.saturating_sub(42).clamp(8, BAR_WIDTH);
     let shown: Vec<Phase> = st.shown().collect();
     let n = shown.len();
     // the step under way: the last one started (a step that never starts is skipped)
@@ -256,7 +258,7 @@ fn render(st: &State, now: Instant, width: usize, paint: Paint) -> Vec<String> {
     let head = format!(
         " {} {} {:>4.0}%",
         paint.bold(&title),
-        bar(overall, BAR_WIDTH, paint),
+        bar(overall, bar_width, paint),
         overall * 100.0
     );
     lines.push(right_align(
@@ -326,7 +328,7 @@ fn render(st: &State, now: Instant, width: usize, paint: Paint) -> Vec<String> {
                 let left = format!(
                     " {spin} {}  {} {:>4.0}%",
                     paint.bold(&name),
-                    bar(f, BAR_WIDTH, paint),
+                    bar(f, bar_width, paint),
                     f * 100.0
                 );
                 lines.push(right_align(&left, &format!("{} ", clock(elapsed)), width));
@@ -574,6 +576,9 @@ mod tests {
             assert!(console::measure_text_width(l) <= 60, "{l:?}");
         }
         assert!(lines[0].contains("step 2 of 5"), "{lines:#?}");
+        // the bars shrink so the times still fit
+        assert!(lines[0].ends_with("0:04 "), "{lines:#?}");
+        assert!(lines[2].ends_with("0:04 "), "{lines:#?}");
     }
 
     #[test]
