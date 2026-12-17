@@ -1,5 +1,5 @@
 import type {
-  ChangeQuery, ChangeRow, Copies, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
+  BlockDiff, BlockQuery, ChangeQuery, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
@@ -20,6 +20,9 @@ export interface DataSource {
   folderSet(root: number, q: SetQuery): Promise<FolderSet | null>;
   copies(file: number): Promise<Copies | null>;
   groupSet(group: number, q: SetQuery): Promise<GroupSet | null>;
+  /** Byte comparison; reads the files, so only with a server (null in an export). */
+  blockdiff(q: BlockQuery): Promise<BlockDiff | null>;
+  hexdiff(q: HexQuery): Promise<HexDiff | null>;
 }
 
 export class ApiError extends Error {
@@ -72,6 +75,8 @@ export class ApiSource implements DataSource {
   folderSet(root: number, q: SetQuery) { return this.orNull(this.get<FolderSet>(`sets/${root}`, { ...q })); }
   copies(file: number) { return this.orNull(this.get<Copies>(`files/${file}/copies`)); }
   groupSet(group: number, q: SetQuery) { return this.orNull(this.get<GroupSet>(`groups/${group}/set`, { ...q })); }
+  blockdiff(q: BlockQuery) { return this.orNull(this.get<BlockDiff>("blockdiff", { ...q })); }
+  hexdiff(q: HexQuery) { return this.orNull(this.get<HexDiff>("hexdiff", { ...q })); }
 
   private async orNull<T>(p: Promise<T>): Promise<T | null> {
     try { return await p; }
@@ -237,6 +242,10 @@ export class LocalSource implements DataSource {
     }
     return { root: rootRef, partners: all.length, offset, folders };
   }
+
+  // the export holds no file contents
+  async blockdiff(_q: BlockQuery): Promise<BlockDiff | null> { return null; }
+  async hexdiff(_q: HexQuery): Promise<HexDiff | null> { return null; }
 
   async groupSet(group: number, q: SetQuery) {
     const detail = this.groupById.get(group);

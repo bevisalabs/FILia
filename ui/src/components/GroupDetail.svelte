@@ -7,6 +7,7 @@
   import KindBadge from "./KindBadge.svelte";
   import Loading from "./Loading.svelte";
   import TileStack from "./TileStack.svelte";
+  import VersionDiff from "./VersionDiff.svelte";
 
   /** A duplicate group as tile maps of the folders that hold its files. */
   let { id }: { id: number } = $props();
@@ -53,7 +54,10 @@
 </script>
 
 {#snippet header(f: SetFolder)}
-  <div class="text-xs text-[var(--n-muted)]">{num(f.shared)} {f.shared === 1 ? "file" : "files"} of this group here</div>
+  <div class="flex flex-wrap gap-x-3 text-xs text-[var(--n-muted)]">
+    <span>{num(f.shared)} {f.shared === 1 ? "file" : "files"} of this group here</span>
+    <a class="text-[var(--n-accent)] hover:underline" href={href(`/sets/${f.folder.id}`)}>folders sharing files with it</a>
+  </div>
 {/snippet}
 
 <section class="space-y-4">
@@ -105,6 +109,8 @@
         {/each}
       </div>
     {/if}
+
+    {#if g.kind === "partial"}<VersionDiff detail={data.detail} />{/if}
 
     <TileStack {folders} {busy} {error} {header} {initial} {mark} more={folders.length < data.folders_total} onmore={() => load(false)} label="Folders with files of this group, scrollable" />
   {/if}

@@ -7,7 +7,7 @@
 
 pkgname=filia-bin
 _name=filia
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Find duplicate files and folders (read-only) and browse the results in a local web page'
 arch=('x86_64' 'aarch64')

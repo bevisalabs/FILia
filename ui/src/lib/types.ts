@@ -273,3 +273,14 @@ export interface SetQuery { offset?: number; limit?: number; files?: number }
 export type CopyKind = "this" | "identical" | "truncated" | "complete" | "other";
 export interface CopyRow { file_id: number; path: string; size: number; kind: CopyKind }
 export interface Copies { file: CopyRow; copies: number; total: number; items: CopyRow[] }
+
+// Byte comparison (filia serve / manager only), mirrors filia-web/src/hexdiff.rs
+export interface HexSide { id: number; path: string; size: number; changed: boolean }
+export interface HexDiff {
+  a: HexSide; b: HexSide;
+  diff: number | null; searched_to: number; identical_to_end: boolean; at_end_of_shorter: boolean;
+  start: number; len: number; a_hex: string; b_hex: string;
+}
+export interface HexQuery { a: number; b: number; from?: number; at?: number; len?: number }
+export interface BlockDiff { a: HexSide; b: HexSide; block: number; diff_blocks: number[]; more: boolean; compared_to: number }
+export interface BlockQuery { a: number; b: number; block?: number }

@@ -89,6 +89,72 @@ pub fn first_difference(a: &Path, b: &Path, from: u64, cap: u64) -> io::Result<(
     Ok((None, pos))
 }
 
+/// The most bytes compared for a block map.
+pub const BLOCK_CAP: u64 = 16 << 30;
+/// The most differing blocks listed.
+pub const MAX_BLOCKS: usize = 20_000;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BlockQuery {
+    pub a: u64,
+    pub b: u64,
+    /// Block size in bytes: a power of two from 4 KiB to 1 GiB (default 64 KiB).
+    pub block: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockDiff {
+    pub a: HexSide,
+    pub b: HexSide,
+    pub block: u64,
+    /// Blocks (index = offset / block) with at least one differing byte, within
+    /// the bytes both files have.
+    pub diff_blocks: Vec<u64>,
+    /// More differing blocks than listed.
+    pub more: bool,
+    /// Compared up to this offset (the shorter file's end, or the cap).
+    pub compared_to: u64,
+}
+
+/// Indices of the blocks in which `a` and `b` differ, over the bytes both have,
+/// comparing at most `cap` bytes and listing at most `max` blocks.
+pub fn block_differences(
+    a: &Path,
+    b: &Path,
+    block: u64,
+    cap: u64,
+    max: usize,
+) -> io::Result<(Vec<u64>, bool, u64)> {
+    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
+    let common = fa.metadata()?.len().min(fb.metadata()?.len()).min(cap);
+    let (mut ba, mut bb) = (vec![0u8; CHUNK], vec![0u8; CHUNK]);
+    let mut out: Vec<u64> = Vec::new();
+    let mut pos = 0u64;
+    while pos < common {
+        let n = (common - pos).min(CHUNK as u64) as usize;
+        fa.read_exact(&mut ba[..n])?;
+        fb.read_exact(&mut bb[..n])?;
+        let mut i = 0usize;
+        while i < n {
+            // the rest of the current block within this chunk
+            let off = pos + i as u64;
+            let end = (((off / block) + 1) * block - pos).min(n as u64) as usize;
+            if ba[i..end] != bb[i..end] {
+                let idx = off / block;
+                if out.last() != Some(&idx) {
+                    if out.len() == max {
+                        return Ok((out, true, off));
+                    }
+                    out.push(idx);
+                }
+            }
+            i = end;
+        }
+        pos += n as u64;
+    }
+    Ok((out, false, pos))
+}
+
 /// Up to `len` bytes of a file from `start`, as lowercase hex.
 pub fn read_hex(p: &Path, start: u64, len: u64) -> io::Result<String> {
     let mut f = File::open(p)?;
@@ -158,6 +224,26 @@ mod tests {
         assert_eq!(
             first_difference(&a, &b, 0, SEARCH_CAP).unwrap(),
             (None, 3_000_000)
+        );
+    }
+
+    #[test]
+    fn block_maps() {
+        let base: Vec<u8> = (0..1_000_000u32).map(|i| (i % 253) as u8).collect();
+        let mut edited = base.clone();
+        for at in [10, 70_000, 70_001, 999_999] {
+            edited[at] ^= 1;
+        }
+        let (_d, a, b) = files(&base, &edited);
+        let (blocks, more, to) = block_differences(&a, &b, 65_536, BLOCK_CAP, MAX_BLOCKS).unwrap();
+        assert_eq!((blocks, more, to), (vec![0, 1, 15], false, 1_000_000));
+        let (blocks, more, _) = block_differences(&a, &b, 4096, BLOCK_CAP, 2).unwrap();
+        assert_eq!((blocks, more), (vec![0, 17], true));
+        // a truncated copy: no differences in the part it has
+        let (_d, a, b) = files(&base, &base[..300_000]);
+        assert_eq!(
+            block_differences(&a, &b, 65_536, BLOCK_CAP, MAX_BLOCKS).unwrap(),
+            (vec![], false, 300_000)
         );
     }
 

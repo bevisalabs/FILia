@@ -444,6 +444,19 @@ async fn hexdiff_compares_two_files_of_the_report() {
         StatusCode::UNAUTHORIZED
     );
 
+    // which blocks differ: none within the part the copy has
+    let (s, _, body) = get(format!("/api/blockdiff?a={movie}&b={part}&block=65536")).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let bd: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(bd["diff_blocks"], serde_json::json!([]));
+    assert_eq!(bd["compared_to"], part_size);
+    assert_eq!(
+        get(format!("/api/blockdiff?a={movie}&b={part}&block=1000"))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
     // the group as tile maps: its members are always among the tiles
     let (s, _, body) = get(format!("/api/groups/{group}/set")).await;
     assert_eq!(s, StatusCode::OK);

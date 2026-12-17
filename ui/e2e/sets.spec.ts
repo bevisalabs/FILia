@@ -66,3 +66,21 @@ test("a partial match shows its versions and lights up all of them", async ({ pa
   await page.getByRole("button", { name: /holiday\.mp4\.part: .*truncated copy/ }).click();
   await expect(page.locator("[data-testid=location][data-kind=complete]")).toHaveCount(1);
 });
+
+test("the versions of a partial match are compared block by block and byte by byte", async ({ page, open, mode }) => {
+  await open("/groups?q=holiday.mp4");
+  await page.locator("tbody tr").first().click();
+  const diff = page.getByTestId("version-diff");
+  if (mode === "export") {
+    await expect(diff.getByTestId("no-bytes")).toContainText("filia serve");
+    return;
+  }
+  const rows = diff.getByTestId("version-row");
+  await expect(rows).toHaveCount(2);
+  // the interrupted download: identical, then it ends, the rest is missing
+  const part = rows.nth(1);
+  await expect(part.getByTestId("missing")).toContainText("blocks missing");
+  await part.locator("button[data-kind=end]").click();
+  await expect(diff.getByTestId("hex-summary")).toContainText(/Identical up to 0x[0-9a-f]+, where version \d ends/);
+  await expect(diff.getByTestId("hex-row").first()).toBeVisible();
+});

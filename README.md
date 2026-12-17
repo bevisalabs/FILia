@@ -101,7 +101,9 @@ Details: [section 6.2](docs/ARCHITECTURE.md#62-excluding-files-and-folders--m4).
 The web page (dark or light, "neon" look) shows the overview, the duplicate groups and
 **Sets**: a folder and every folder that shares files with it as scrollable tile maps,
 with the suggestion which folder to keep. Selecting a file lights up all of its copies
-(also when a file exists 50 times); a duplicate group opens in the same tile view.
+(also when a file exists 50 times); a duplicate group opens in the same tile view. For
+files that are only partly identical, block tiles show where the versions differ and a
+folded hex dump shows the bytes (with `filia serve` / `filia manager`).
 
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.

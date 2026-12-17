@@ -429,10 +429,16 @@ Views (all state is in the URL hash, so every view can be bookmarked):
    the same from its embedded data. (Design: concepts on a Claude design canvas; the tile
    maps were chosen.) The former **Folders** page (pairs side by side) was removed in 0.1.1:
    the sets show the same information; old `#/folders` links open the sets.
-4. **Byte comparison** of two versions of a partial match (planned UI, design chosen from
-   concepts on the canvas): `/api/hexdiff?a=<file>&b=<file>[&from=|&at=][&len=]` finds the
-   next differing byte (or where the shorter file ends) and returns a window of both files'
-   bytes. Server only: the export holds no file contents.
+4. **Byte comparison** of the versions of a partial match, on its page (design chosen from
+   concepts on the canvas: block tiles + folded hex). Each version is a row of tiles, one per
+   block (about 400 blocks for the longest version, at least 64 KiB), compared with the
+   complete version (or the longest): identical / bytes differ / file ends here / missing;
+   runs of identical blocks and the missing rest fold into one tile. Selecting a tile shows
+   the hex dump of both versions there: the identical bytes before the first difference are
+   one band, identical rows are folded, differing bytes highlighted; "Next difference" and
+   "Back" step through. API: `/api/blockdiff?a&b&block` (compares up to 16 GiB, lists up to
+   20,000 blocks) and `/api/hexdiff?a&b[&from|&at][&len]`. Server only: an export holds no
+   file contents and says so.
 5. **Changes** (rescans only): new, modified, moved (with the old path) and removed files,
    filter and search; the overview shows the counts and the excluded patterns.
 6. **Issues:** unreadable files and files that changed during the scan.
@@ -469,9 +475,10 @@ colors are always paired with a text label.
   `frame-ancestors 'none'`. Plus `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
   `Cache-Control: no-store` and COOP/CORP `same-origin`.
 * **Read-only API:** GET only. It opens the report read-only and never writes to the scanned files.
-* **File contents** are read only by the byte comparison (`/api/hexdiff`): files are named by
-  their id in the report (no paths from the request), opened read-only, at most 4 KiB are
-  returned per request, and finding the next difference reads at most 1 GiB. Like the rest
+* **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`):
+  files are named by their id in the report (no paths from the request) and opened
+  read-only; at most 4 KiB of bytes are returned per request, the block map returns only
+  block numbers, and one request reads at most 16 GiB (block map) or 1 GiB (next difference). Like the rest
   of the API it needs the session cookie.
 * The **HTML export** carries its own `<meta>` CSP with `connect-src 'none'`: the page can't
   send data anywhere. The embedded JSON escapes `<`, so file names can't close the script tag.

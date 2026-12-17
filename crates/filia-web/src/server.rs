@@ -11,7 +11,7 @@
 //!   the manager's status is read-only too (watches are managed on the command line),
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
-use crate::hexdiff::{self, HexDiff, HexQuery, HexSide};
+use crate::hexdiff::{self, BlockDiff, BlockQuery, HexDiff, HexQuery, HexSide};
 use crate::page::{INDEX_HTML, server_csp};
 use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -206,6 +206,7 @@ pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>)
         .route("/files/{id}/copies", get(copies))
         .route("/groups/{id}/set", get(group_set))
         .route("/hexdiff", get(hexdiff))
+        .route("/blockdiff", get(blockdiff))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -397,6 +398,102 @@ async fn group_set(
     Query(q): Query<SetQuery>,
 ) -> Response {
     query(st, w, move |s| s.group_set(id, &q)).await
+}
+
+type Fail = (StatusCode, String);
+
+/// The two files of the report named by id (never a path from the request).
+fn two_files(
+    store: &SharedStore,
+    a: u64,
+    b: u64,
+) -> Result<
+    Option<(
+        filia_store::view::FileLocation,
+        filia_store::view::FileLocation,
+    )>,
+    Fail,
+> {
+    let s = store.lock().unwrap_or_else(|p| p.into_inner());
+    let get = |id| {
+        s.file_location(id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    };
+    Ok(get(a)?.zip(get(b)?))
+}
+
+fn unreadable(e: std::io::Error, l: &filia_store::view::FileLocation) -> Fail {
+    (
+        StatusCode::CONFLICT,
+        format!("cannot read {}: {e}", l.display),
+    )
+}
+
+/// The file as it is on disk now, and whether it changed since the scan.
+fn side(l: &filia_store::view::FileLocation) -> Result<HexSide, Fail> {
+    let md = std::fs::metadata(&l.path).map_err(|e| unreadable(e, l))?;
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64);
+    Ok(HexSide {
+        id: l.id,
+        path: l.display.clone(),
+        size: md.len(),
+        changed: md.len() != l.size || (l.mtime.is_some() && mtime != l.mtime),
+    })
+}
+
+fn respond<T: serde::Serialize>(
+    res: Result<Result<Option<T>, Fail>, tokio::task::JoinError>,
+) -> Response {
+    match res {
+        Ok(Ok(Some(v))) => Json(v).into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "file not in this report").into_response(),
+        Ok(Err((code, msg))) => (code, msg).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "comparison failed").into_response(),
+    }
+}
+
+/// Which blocks of two files of the report differ (reads both files).
+async fn blockdiff(State(st): St, Query(w): W, Query(q): Query<BlockQuery>) -> Response {
+    let Some(store) = st.reports.store(w.w.as_deref()) else {
+        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+    };
+    let block = q.block.unwrap_or(65_536);
+    if !block.is_power_of_two() || !(4096..=1 << 30).contains(&block) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "block must be a power of two from 4 KiB to 1 GiB",
+        )
+            .into_response();
+    }
+    respond(
+        tokio::task::spawn_blocking(move || -> Result<Option<BlockDiff>, Fail> {
+            let Some((la, lb)) = two_files(&store, q.a, q.b)? else {
+                return Ok(None);
+            };
+            let (a, b) = (side(&la)?, side(&lb)?);
+            let (diff_blocks, more, compared_to) = hexdiff::block_differences(
+                &la.path,
+                &lb.path,
+                block,
+                hexdiff::BLOCK_CAP,
+                hexdiff::MAX_BLOCKS,
+            )
+            .map_err(|e| unreadable(e, &la))?;
+            Ok(Some(BlockDiff {
+                a,
+                b,
+                block,
+                diff_blocks,
+                more,
+                compared_to,
+            }))
+        })
+        .await,
+    )
 }
 
 /// Reads bytes of two files listed in the report (never any other path).
