@@ -23,7 +23,93 @@ pub use rules::{Hit, RuleError, Ruleset};
 use filia_core::{Change, Event, Finding, Inspection, Phase, Progress, RuleInfo, ScanReport};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// How an inspection uses threads. Every setting gives the same findings in the
+/// same order; only the speed differs (`filia inspect --benchmark` measures it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Parallelism {
+    /// Files inspected at the same time; `None` = number of CPUs.
+    pub threads: Option<usize>,
+    /// Also spread the rules of one file over the threads: helps when a few
+    /// files with much text (metadata, scripts) take most of the time.
+    pub split_rules: bool,
+}
+
+impl Parallelism {
+    /// A thread pool with [`threads`](Self::threads) workers.
+    pub fn pool(&self) -> io::Result<rayon::ThreadPool> {
+        let mut b = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("filia-inspect-{i}"));
+        if let Some(n) = self.threads {
+            b = b.num_threads(n.max(1));
+        }
+        b.build().map_err(io::Error::other)
+    }
+
+    fn evaluate(&self, rules: &Ruleset, a: &Analysis) -> Vec<Hit> {
+        if self.split_rules {
+            rules.evaluate_parallel(a)
+        } else {
+            rules.evaluate(a)
+        }
+    }
+}
+
+/// Which files are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Photos and videos by name and content, every other file by name only.
+    Media,
+    /// Every file by name and content.
+    All,
+}
+
+/// Files handed to the workers at a time by [`inspect_files`]: results come
+/// back in path order after each batch, so output can start before the end.
+pub const BATCH: usize = 256;
+
+fn inspect_one(
+    path: &Path,
+    rules: &Ruleset,
+    scope: Scope,
+    par: &Parallelism,
+) -> io::Result<Vec<Hit>> {
+    let (name, lossless) = name_of(path);
+    let a = if scope == Scope::All || in_scope(path) {
+        let mut src = source::FileBytes::open(path)?;
+        analysis::analyze_named(&mut src, &name, lossless)?
+    } else {
+        analyze_name(&name, lossless)
+    };
+    Ok(par.evaluate(rules, &a))
+}
+
+/// Inspects `paths` on a pool of `par.threads` workers and calls `each` for
+/// every file, in the order of `paths`, from one thread at a time.
+pub fn inspect_files<F>(
+    paths: &[PathBuf],
+    rules: &Ruleset,
+    scope: Scope,
+    par: Parallelism,
+    mut each: F,
+) -> io::Result<()>
+where
+    F: FnMut(&Path, io::Result<Vec<Hit>>) + Send,
+{
+    par.pool()?.install(|| {
+        for batch in paths.chunks(BATCH) {
+            let done: Vec<io::Result<Vec<Hit>>> = batch
+                .par_iter()
+                .map(|p| inspect_one(p, rules, scope, &par))
+                .collect();
+            for (p, r) in batch.iter().zip(done) {
+                each(p, r);
+            }
+        }
+    });
+    Ok(())
+}
 
 /// The file name of `path` as text, and whether that text is lossless.
 fn name_of(path: &Path) -> (String, bool) {
@@ -97,6 +183,20 @@ pub fn inspect_report<P: Progress + ?Sized>(
     previous: Option<&ScanReport>,
     progress: &P,
 ) {
+    // a pool with the default settings can always be built
+    let _ = inspect_report_with(report, rules, previous, progress, Parallelism::default());
+}
+
+/// [`inspect_report`] with its own thread settings. Fails only if the thread
+/// pool cannot be created; the report is then left as it was.
+pub fn inspect_report_with<P: Progress + ?Sized>(
+    report: &mut ScanReport,
+    rules: &Ruleset,
+    previous: Option<&ScanReport>,
+    progress: &P,
+    par: Parallelism,
+) -> io::Result<()> {
+    let pool = par.pool()?;
     let reuse: HashMap<&Path, Vec<&Finding>> = previous
         .and_then(|p| p.inspection.as_ref().map(|i| (p, i)))
         .filter(|(_, i)| i.rulesets == rules.names)
@@ -140,30 +240,33 @@ pub fn inspect_report<P: Progress + ?Sized>(
         total: new.len() as u64,
         total_bytes: 0,
     });
-    let fresh: Vec<Finding> = new
-        .par_iter()
-        .flat_map_iter(|&id| {
-            let f = &report.files[id];
-            // empty files have no content to check, only a name
-            let res = if f.size > 0 {
-                inspect_file(&f.path, rules)
-            } else {
-                Ok(inspect_name(&f.path, rules))
-            };
-            progress.event(Event::Advanced {
-                phase: Phase::Inspect,
-                bytes: 0,
-            });
-            let hits = res.map(|(_, h)| h).unwrap_or_default();
-            hits.into_iter().map(move |h| Finding {
-                file: id,
-                rule: rules.rules[h.rule].info.id.clone(),
-                severity: rules.rules[h.rule].info.severity,
-                detail: h.detail,
-                offset: h.offset,
+    let files_ref = &report.files;
+    let fresh: Vec<Finding> = pool.install(|| {
+        new.par_iter()
+            .flat_map_iter(|&id| {
+                let f = &files_ref[id];
+                // empty files have no content to check, only a name
+                let res = if f.size > 0 {
+                    inspect_one(&f.path, rules, Scope::Media, &par)
+                } else {
+                    let (name, lossless) = name_of(&f.path);
+                    Ok(par.evaluate(rules, &analyze_name(&name, lossless)))
+                };
+                progress.event(Event::Advanced {
+                    phase: Phase::Inspect,
+                    bytes: 0,
+                });
+                let hits = res.unwrap_or_default();
+                hits.into_iter().map(move |h| Finding {
+                    file: id,
+                    rule: rules.rules[h.rule].info.id.clone(),
+                    severity: rules.rules[h.rule].info.severity,
+                    detail: h.detail,
+                    offset: h.offset,
+                })
             })
-        })
-        .collect();
+            .collect()
+    });
     progress.event(Event::PhaseFinished {
         phase: Phase::Inspect,
     });
@@ -194,4 +297,5 @@ pub fn inspect_report<P: Progress + ?Sized>(
         findings,
         rules: used,
     });
+    Ok(())
 }

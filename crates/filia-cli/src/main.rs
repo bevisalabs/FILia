@@ -7,6 +7,7 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+mod bench;
 mod inspect;
 mod progress;
 mod watch;
@@ -60,6 +61,10 @@ struct ScanArgs {
     /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH", requires = "inspect")]
     rules: Vec<PathBuf>,
+    /// With --inspect: also spread the rules of one file over the threads
+    /// (see `filia inspect --benchmark` for whether it helps here).
+    #[arg(long, requires = "inspect")]
+    split_rules: bool,
     /// Skip files and folders matching PATTERN (repeatable). Without `/` it matches a
     /// name at any depth (`node_modules`, `*.tmp`); with `/` a path relative to the
     /// scan root (`Photos/cache`, `backup/**/*.bak`).
@@ -87,7 +92,7 @@ struct ScanArgs {
     /// Ignore files smaller than this many bytes (suffixes allowed).
     #[arg(long, default_value = "0", value_parser = size_bytes)]
     min_size: u64,
-    /// Number of worker threads (default: number of CPUs).
+    /// Number of worker threads for hashing and for --inspect (default: number of CPUs).
     #[arg(long)]
     threads: Option<usize>,
     /// Pretty-print JSON output.
@@ -254,7 +259,12 @@ fn scan(a: ScanArgs) -> Result<()> {
     }
     .context("scan failed")?;
     if let Some(rules) = &rules {
-        filia_inspect::inspect_report(&mut report, rules, previous.as_ref(), &bars);
+        let par = filia_inspect::Parallelism {
+            threads: a.threads,
+            split_rules: a.split_rules,
+        };
+        filia_inspect::inspect_report_with(&mut report, rules, previous.as_ref(), &bars, par)
+            .context("cannot start the inspection threads")?;
     }
     drop(previous);
     bars.finish();
