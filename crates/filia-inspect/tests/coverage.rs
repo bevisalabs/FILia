@@ -1,4 +1,5 @@
-//! Scope by content and coverage: a photo, PDF or archive is checked
+//! Scope by content (`inspect.scope = "content"`, the default of the
+//! configuration file) and coverage: a photo, PDF or archive is checked
 //! completely whatever it is called, and every file says how far it was
 //! looked at, so that "no findings" means something.
 //!
@@ -6,7 +7,7 @@
 //! in one test, one step after the other.
 
 use filia_core::{CoverageLevel, NoProgress, ScanOptions};
-use filia_inspect::{Ruleset, Scope, containers, inspect_covered, inspect_report};
+use filia_inspect::{Parallelism, Ruleset, Scope, containers, inspect_covered};
 use filia_testkit::Tree;
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -53,7 +54,24 @@ fn ids(rules: &Ruleset, out: &filia_inspect::Outcome) -> BTreeSet<String> {
 }
 
 fn inspect(p: &Path, rules: &Ruleset) -> filia_inspect::Outcome {
-    inspect_covered(p, rules, Scope::Media)
+    inspect_covered(p, rules, Scope::Content)
+}
+
+/// Inspects a scan report in the scope by content.
+fn inspect_report(
+    report: &mut filia_core::ScanReport,
+    rules: &Ruleset,
+    previous: Option<&filia_core::ScanReport>,
+) {
+    filia_inspect::inspect_report_scoped(
+        report,
+        rules,
+        previous,
+        &NoProgress,
+        Parallelism::default(),
+        Scope::Content,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -88,6 +106,23 @@ fn misnamed_photos_and_archives_are_inspected_by_content() {
     );
     assert_eq!(o.coverage.level, CoverageLevel::Partial);
     assert_eq!(o.coverage.content.as_deref(), Some("zip"));
+    // inspect.scope = "media" goes by the extension only: name only, and
+    // the coverage says how to get the content checked
+    for p in [&poly, &arch] {
+        let o = inspect_covered(p, &rules, Scope::Media);
+        assert_eq!(
+            o.coverage.level,
+            CoverageLevel::NameOnly,
+            "{:?}",
+            o.coverage
+        );
+        assert_eq!(o.coverage.content, None);
+        assert!(
+            o.coverage.reasons[0].contains("inspect.scope = \"content\""),
+            "{:?}",
+            o.coverage.reasons
+        );
+    }
 
     // archives opened: the payload inside is found, and the files count as
     // fully inspected because the archives were opened (`unpack:opened`)
@@ -140,7 +175,7 @@ fn misnamed_photos_and_archives_are_inspected_by_content() {
     t.age_all(std::time::Duration::from_secs(3600));
     let o = ScanOptions::default();
     let mut first = filia_core::scan(&[t.root().to_path_buf()], &o).unwrap();
-    inspect_report(&mut first, &rules, None, &NoProgress);
+    inspect_report(&mut first, &rules, None);
     let i = first.inspection.as_ref().unwrap();
     let level = |r: &filia_core::ScanReport, name: &str| {
         let i = r.inspection.as_ref().unwrap();
@@ -207,16 +242,31 @@ fn misnamed_photos_and_archives_are_inspected_by_content() {
 
     // a rescan reuses the coverage of unchanged files with their findings
     let mut second = filia_core::rescan(&[t.root().to_path_buf()], &o, &first).unwrap();
-    inspect_report(&mut second, &rules, Some(&first), &NoProgress);
+    inspect_report(&mut second, &rules, Some(&first));
     let k = second.inspection.as_ref().unwrap();
     assert_eq!(k.reused, 5);
     assert_eq!(k.covered, i.covered);
     assert_eq!(level(&second, "notes.dat"), CoverageLevel::Partial);
 
-    // ... but not after archives are opened: the settings differ
+    // ... nor by another scope: it reads other files
+    let mut other = filia_core::rescan(&[t.root().to_path_buf()], &o, &first).unwrap();
+    filia_inspect::inspect_report_scoped(
+        &mut other,
+        &rules,
+        Some(&first),
+        &NoProgress,
+        Parallelism::default(),
+        Scope::Media,
+    )
+    .unwrap();
+    let k = other.inspection.as_ref().unwrap();
+    assert_eq!(k.reused, 0);
+    assert_eq!(level(&other, "notes.dat"), CoverageLevel::NameOnly);
+
+    // ... and not after archives are opened: the settings differ
     containers::set_open(true);
     let mut third = filia_core::rescan(&[t.root().to_path_buf()], &o, &first).unwrap();
-    inspect_report(&mut third, &rules, Some(&first), &NoProgress);
+    inspect_report(&mut third, &rules, Some(&first));
     containers::set_open(false);
     let k = third.inspection.as_ref().unwrap();
     assert_eq!(k.reused, 0);

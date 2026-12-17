@@ -123,7 +123,7 @@ Rust engine; rules run in its own limits (timeouts per file).
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
 | File names (0.1.3) | the name of every file, with bash parsing and Unicode checks; ruleset `filia-names` with 61 rules in 8 categories in FILia-detect ([RULES.md](RULES.md#file-names-filia-names)) |
 | Parallel runs (0.1.4) | files on `performance.threads` workers (also in a scan), `performance.split_rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia bench` times every setting, checks they agree and recommends one |
-| Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`, or `"all"`: every file by content, also in a scan), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`; the sandbox is `[sandbox]`, phase 5 of a scan (selection recorded, runner pending: ARCHITECTURE 6.7); findings are reused on a rescan only with the same rulesets and settings |
+| Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`; `"content"`: also every file whose first bytes are a known format, whatever its extension; or `"all"`: every file by content), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`; the sandbox is `[sandbox]`, phase 5 of a scan (ARCHITECTURE 6.7, SANDBOX.md); findings are reused on a rescan only with the same rulesets and settings |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
 
 **Own rule format instead of YARA-X.** YARA-X would add wasmtime and a large build to FILia, and
@@ -197,17 +197,23 @@ acropalypse bug carry the uncropped image there). MP4/MOV/3GP: the H.264 decoder
 (`hvcC`) is checked down to every NAL unit header. Values no encoder writes are FM-090. A 24 MP
 JPEG takes about 0.1 s, a 33 MB PNG about 0.3 s.
 
-**Scope by name and content.** By default the content of photos, videos, PDFs, archives and
-compressed files is checked, every other file by its name only. Whether a file is one of them is
-decided by its extension **or** by its first 4 KiB (stage 1's own type table, with the
-`file-format` crate as fallback): a JPEG with a ZIP appended called `notes.dat`, or a ZIP called
-`holiday.bin`, is checked completely, like `photo.jpg` and `backup.zip`. Archive and compressed
-formats that only `file-format` knows (CAB, ISO, LZH, …) are taken in too, so that their files
-are reported as not checked instead of passing silently. Deciding takes one bounded read of the
-first 4 KiB, however large the file; the walks after it stream as before. This is what the
-default `inspect.scope = "media"` means; `inspect.scope = "all"` checks the content of every file
-anyway, whatever it is. Results of older versions, which judged by the extension only, are
-not reused on a rescan (setting tag `setting:scope=name+content`; `setting:scope=all` for `"all"`).
+**Scope by name and content.** `inspect.scope` says which files are read:
+
+- `"media"` (the built-in default without a configuration file): photos, videos, PDFs, archives
+  and compressed files **by extension**, every other file by its name only.
+- `"content"` (the default of `filia config init` and of `docs/filia.example.toml`): those, and
+  every file whose first 4 KiB are a format FILia knows, whatever its name
+  (`detect::known_by_content`: stage 1's own type table, which includes programs, scripts and
+  markup, plus archive and compressed formats that only the `file-format` crate knows, such as
+  CAB, ISO, LZH, so that their files are reported as not checked instead of passing silently).
+  A JPEG with a ZIP appended called `notes.dat`, or a ZIP called `holiday.bin`, is checked
+  completely, like `photo.jpg` and `backup.zip`. Deciding takes one bounded read of the first
+  4 KiB, however large the file; the walks after it stream as before.
+- `"all"`: every file by content, whatever it is.
+
+Each scope has its own setting tag (`setting:scope=media`, `…=content`, `…=all`), so a rescan
+never reuses findings of another scope; results without coverage (older versions) are not reused
+either.
 
 **Coverage.** Findings say what was found; coverage says where nothing could have been found.
 Every inspected file gets one level:
@@ -216,7 +222,7 @@ Every inspected file gets one level:
 |---|---|
 | `full` | name and whole content checked, with every file inside it; an archive counts only when it was opened (signal `unpack:opened`) and all its files were checked |
 | `partial` | content checked, but a part was not: an archive or PDF attachment that was not opened (opening off, RAR, a format FILia cannot open, more than 16 levels deep), encrypted or damaged members, an encrypted or unparsable PDF, a guard (time, temporary space, memory) that stopped the check. The reasons say which, and where (`data after the end of the JPEG image: …`) |
-| `name_only` | by design: the content is not a photo, video, PDF or archive (default scope) |
+| `name_only` | by design: the extension is not one of a photo, video, PDF or archive (`"media"`), or the content is no format FILia knows (`"content"`) |
 | `none` | the content could not be read; the name is still checked |
 
 The levels come from the same signals as the findings FM-024, FM-061, FM-064…066 and FM-078
@@ -230,7 +236,7 @@ counts:
   {"file": 4, "level": "partial", "stages": ["name", "identify", "walk", "rules"], "content": "jpeg",
    "inside": 1, "reasons": ["data after the end of the JPEG image: the files inside the ZIP archive were not checked: …"]},
   {"file": 5, "level": "name_only", "stages": ["name", "identify", "rules"], "content": "html",
-   "reasons": ["the content (html) is not a photo, video, PDF or archive: only the name was checked (inspect.scope = \"all\" checks every file by content)"]}
+   "reasons": ["the content (text) is not a format FILia checks: only the name was checked (inspect.scope = \"all\" checks every file by content)"]}
 ]
 ```
 

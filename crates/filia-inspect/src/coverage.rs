@@ -148,23 +148,35 @@ pub(crate) fn stages(s: &[&str]) -> Vec<String> {
     s.iter().map(|s| s.to_string()).collect()
 }
 
-/// A file checked by name only because of what its first bytes `head` are.
-pub fn name_only(head: &[u8]) -> Coverage {
-    let content = crate::detect::detect(head)
-        .map(str::to_string)
-        .or_else(|| crate::detect::identify(head).map(|(n, _)| n));
-    let what = match &content {
-        Some(c) => format!("the content ({c})"),
-        None => "the content (text or data of no known type)".to_string(),
+/// A file of `scope` checked by name only: because of its extension
+/// ([`Scope::Media`](crate::Scope::Media), `head` is `None`: its content was
+/// not read) or because of what its first bytes `head` are.
+pub fn name_only(scope: crate::Scope, head: Option<&[u8]>) -> Coverage {
+    let content = head.and_then(|head| {
+        crate::detect::detect(head)
+            .map(str::to_string)
+            .or_else(|| crate::detect::identify(head).map(|(n, _)| n))
+    });
+    let reason = match (head, &content) {
+        (None, _) => format!(
+            "the extension is not one of a photo, video, PDF or archive: only the name was checked ({})",
+            match scope {
+                crate::Scope::Media =>
+                    "inspect.scope = \"content\" also checks files by what they are, \"all\" every file",
+                _ => "inspect.scope = \"all\" checks every file by content",
+            }
+        ),
+        (Some(_), c) => format!(
+            "the content ({}) is not a format FILia checks: only the name was checked (inspect.scope = \"all\" checks every file by content)",
+            c.as_deref().unwrap_or("text or data of no known type")
+        ),
     };
     Coverage {
         level: CoverageLevel::NameOnly,
         stages: stages(STAGES_NAME_ONLY),
         content,
         inside: 0,
-        reasons: vec![format!(
-            "{what} is not a photo, video, PDF or archive: only the name was checked (inspect.scope = \"all\" checks every file by content)"
-        )],
+        reasons: vec![reason],
     }
 }
 

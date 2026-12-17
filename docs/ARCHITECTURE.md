@@ -1,16 +1,69 @@
-# FILia – Architectural Proposal
+# FILia – Architecture
 
-FILia is an offline tool that finds duplicate files and duplicate folders.
+FILia is an offline tool that finds duplicate files and duplicate folders, and, as an optional
+add-on, inspects photos, videos, PDFs and archives for anomalies that can attack the programs
+that open them (static checks, rules from FILia-detect, and a sandbox that opens files with the
+real programs in a VM per run).
 A Rust CLI does the scanning. It writes a self-contained result file that you can
 browse in a modern web UI, served by the same binary.
 
 **Scope: identification only.** FILia reads and reports. It never deletes, moves or
 modifies files. File actions are out of scope for now.
 
-**Targets:** Linux (required), macOS and Windows. Sizing target: about 300,000 files
+**Targets:** Linux (required, the only platform for the sandbox); macOS and Windows for duplicates and the static scan, best effort. Sizing target: about 300,000 files
 and 1 TB per scan, reading at full speed (no I/O throttling).
 
-Status: **M1–M6 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, scan configuration files and recurring scans through the OS scheduler, an optional anomaly inspection add-on, release builds, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
+Status (17 Dec 2026): **M1–M6 and 0.2 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, scan configuration files and recurring scans through the OS scheduler, an optional anomaly inspection add-on with five stages, the sandbox add-on, release builds, test suites; tests that need KVM, an HDD or real samples are listed in [TESTING.md](../TESTING.md) and have not run yet). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
+
+## 0. Binding rules and key decisions
+
+FILia is the main project of three repositories: it holds the architecture, the test plan
+([TESTING.md](../TESTING.md)) and the open points and roadmap ([ROADMAP.md](ROADMAP.md)) for
+itself, FILia-detect and filia-detect-train (section 16). This section is the short version of
+everything below. It holds the owner's standing rules and
+the decisions taken so far (dates are 2026). Where a later section seems to disagree, this
+section wins and the other one is out of date. The test plan for all of it is
+[TESTING.md](../TESTING.md); rules for AI agents are in [AGENTS.md](../AGENTS.md).
+
+### 0.1 Rules that always apply
+
+| Rule | What it means in the code |
+|---|---|
+| **Offline at runtime (MUST)** | No network connection while scanning, inspecting, serving, exporting or installing models. Everything a scan needs is in the binary (UI, rules), the result file, the user's folders, or a bundle the user installed. Only `filia models bundle` (cargo feature `download`, can be left out of the build) and `filia sandbox build` use the network, run on purpose by the user. The analysis machine should also block outbound traffic in its firewall, so the rule does not depend on FILia alone |
+| **Models are optional** | Duplicates, the static checks and the rules are the complete product with no model installed. A model may add a low finding; it never lowers or removes a rule finding and never changes the exit code. A model is adopted only after the evaluation in filia-detect-train shows a benefit over the rules alone |
+| **Reuse open source** | Use existing offline projects (archive crates, lopdf, yara-x, Kata Containers, later CAPEv2) and write the glue, the rules and the explanations |
+| **No size limits** | No file is skipped or cut because of its size. Checks stream through the whole file; guards are time per file, memory per structure and temporary disk per file, and a guard that stops a check is a finding |
+| **Never skip compressed formats** | Every archive and compressed file gets its own container warning. A check that could not look inside is a finding of at least medium, never silence. The sandbox (phase 5) opens what FILia's own code cannot |
+| **Identification only** | FILia never modifies, moves or deletes scanned files; it writes only its own result file |
+
+### 0.2 Decisions
+
+| Area | Decision |
+|---|---|
+| Scope | Duplicate files and folders; anomaly inspection of **media plus PDF** (photos, videos, PDFs with active content), and archives as containers of those. **Office** documents are out of scope. **Audio** is deferred |
+| Platforms | **Linux is required.** Duplicate finding and the static scan (inspection stages 1–3, rules, serve, export) also run on **macOS and Windows**, best effort. The **sandbox** (phase 5, `filia sandbox`) and the future Windows-VM analysis it will drive are **Linux-only** (owner, 17 Dec 2026), which keeps what must be programmed, reviewed and tested for macOS and Windows small; there the sandbox commands say that they need Linux |
+| Where it runs | Inspection with the sandbox runs on a **dedicated analysis machine** (at least 2 modern multi-core CPUs, 32 GB RAM, KVM), never on the machine whose files are checked; files are copied in, results leave as text |
+| Configuration | Every setting lives in one **TOML configuration** (`version = 1`; unknown keys are errors; `filia config init`, `-c`, `./filia.toml`, `--set`); the CLI keeps only per-run options. Precedence: defaults < file < `--set` < `PATHS` and `-o`. Each result stores its resolved configuration and hashes, and `serve` shows them (section 6.5). **`scan` without a configuration finds duplicates only; `config init` defaults to the analysis profile** (inspection on) |
+| Manager | The built-in manager (`filia watch`, `filia manager`, `filia-manager`) is **removed**. Recurring scans use the OS scheduler with `filia scan --rescan` (section 6.3) |
+| Live view | `filia scan --serve` serves a **live progress page** on loopback during the scan and the result afterwards (section 6.6) |
+| Inspection stages | 1 content type, 2 structure walk (opening containers), 3 rules from FILia-detect, 4 optional model (planned), 5 sandbox (optional, after the static scan) |
+| Containers | Archives and compressed files always get their **own warning** for separate investigation; the media inside is still checked when they are opened. Opening archives with FILia's own pure-Rust unpackers (`inspect.open_archives`) is **off by default for now and goes on by default once the sandbox approach is settled** (the Kata tests in TESTING.md part C). An unopened archive is a medium finding |
+| RAR | No pure-Rust RAR reader. FILia reports RAR as not opened (medium). The sandbox opens RAR with **`unrar` from Ubuntu's 7.00 package**, installed when the user builds the image; FILia never ships unrar (non-free licence) |
+| Third-party models and rule sets | Never shipped or downloaded by FILia. They come only through the user-run **`filia models bundle`** (online: licence accepted by the user, original source, SHA-256 pinned in the manifest) as an **uncompressed tar**, installed with `filia models install` or used directly with `inspect.models = "bundle.tar"` / `--set inspect.models=…` (`--models`). The manifest (`crates/filia-models/models.toml`) is maintained after a licence review in filia-detect-train; it is empty until an entry passes |
+| YARA | Installed rule sets run through the built-in yara-x engine (cargo feature `yara`); a match is FM-080. No rule set ships with FILia |
+| Steganography | Optional: a steganalysis model may be part of a user's bundle, and is **off by default** on scans (explicit opt-in, at most a low finding) |
+| Sandbox | `filia sandbox` (crate `filia-sandbox`): opens files with the real programs (archive tools, PDF and media decoders) offline, in a **Kata Containers VM per run** on KVM, with Docker as the engine (Kata does not support Podman). Without Kata it refuses unless `sandbox.allow_shared_kernel = true`. Runs after the static scan as phase 5 (`[sandbox] enabled`) or later with **`filia sandbox run RESULT`**, on a selection (`sandbox.select = suspicious\|containers\|in-scope\|all`) within a time budget (`sandbox.max_time`); all its settings live in `[sandbox]`. Linux only. Each run is a fresh VM used once; Kata's VM cache keeps VMs booted ahead (no shared memory, unlike VM templating). The image is built by the user (`filia sandbox build`, the only step with network) and never bundled. Nothing extracted is written to the host. A quiet sandbox result **never lowers or clears a static finding**. Sandbox rule ids FM-100…119 are reserved in FILia-detect |
+| Later | Windows guests (QEMU/KVM with libvirt, snapshot plus overlay per run, outside diff with libguestfs) and **CAPEv2** for in-guest monitoring come later; the Windows image and licence come from the user. A Firecracker snapshot pool only if the Kata VM cache is too slow |
+| Rules | Detection rules live in **FILia-detect** (submodule `detect/`, embedded at build time). It owns rule ids, severities and the vocabulary of signals; FILia produces the signals |
+| Licence | **AGPL-3.0-or-later** in all three repositories, so the owner can dual-license later and offer a hosted media-analysis service; contributions only under the contributor agreement [CLA.md](../CLA.md) (section 15) |
+| Training | Models are trained and evaluated in **filia-detect-train** on features from `filia features` (the same Rust code FILia runs), against the rules-alone baseline |
+
+### 0.3 Not yet measured (open points: [ROADMAP.md](ROADMAP.md))
+
+The benefit of the sandbox, the bitstream checks, YARA and every model over the static rules has
+not been measured on real samples. The evaluation corpus (TESTING.md part G, filia-detect-train)
+decides what stays. Kata Containers, its VM cache and HDD-scale scans have not run yet
+(TESTING.md parts C, D and E).
 
 ---
 
@@ -85,7 +138,8 @@ filia/
 │   ├── filia-config/          # scan configuration files: TOML, validation, hashes (6.5) [0.2]
 │   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
 │   ├── filia-models/          # optional third-party models: manifest, bundle, install
-│   └── filia-cli/             # clap commands: scan, config, serve, export, inspect, rules, bench, models
+│   ├── filia-sandbox/         # optional sandbox: real programs in a VM per run (6.7, SANDBOX.md)
+│   └── filia-cli/             # clap commands: scan, config, serve, export, inspect, rules, bench, models, sandbox
 ├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
@@ -388,10 +442,10 @@ and a TOML rule engine that turns them into findings. The rules live in the repo
 the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
 in parallel, with no size limit but a time limit per file (`inspect.time_limit`, default 300 s); on a rescan, unchanged files keep their findings
-if the same rulesets and settings are loaded. Photos, videos, PDFs and archives are in scope by extension or by
-their first 4 KiB (`detect::content_in_scope`, the same type table as stage 1), other files by
-name only (`inspect.scope = "media"`, the default; `"all"` reads every file by content, so content
-scope only matters for the default). Every inspected file gets a **coverage** (`full`, `partial` with reasons, `name_only`,
+if the same rulesets and settings are loaded. `inspect.scope = "media"` reads photos, videos, PDFs and
+archives by extension, `"content"` also every file whose first 4 KiB are a known format
+(`detect::known_by_content`, stage 1's type table plus archives only `file-format` knows), `"all"`
+every file; other files are checked by name only. Every inspected file gets a **coverage** (`full`, `partial` with reasons, `name_only`,
 `none`; module `coverage`, from the signals of the file and everything inside it, `unpack:opened`
 included), stored in the table `coverage` (schema 5) and summed up in one line per run.
 Results go into `findings` and `inspection_rules` (schema 3),
@@ -413,21 +467,32 @@ rule format: [RULES.md](RULES.md).
 
 Every setting of a scan and of the inspection lives in one TOML file (`version = 1`), written by
 `filia config init`: in a terminal it asks four questions (folders, what to look for, the result
-file, the live page; Enter takes the suggestions, the `inspect` preset among them) and writes a
-short file with the answers; `--yes`, `--preset duplicates|inspect|thorough` or PATHS write it
+file, the live page; Enter takes the suggestions, the `analysis` profile among them) and writes a
+short file with the answers; `--yes`, `--preset analysis|duplicates|inspect|thorough` or PATHS write it
 without questions, and `--full` writes every key with its explanation (the same text as
 [filia.example.toml](filia.example.toml)). The command line keeps only what changes from one
 run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-q`, and
 `--set KEY=VALUE` for one-off changes of any key (value in TOML syntax; a bare word is a string).
 
+**Profiles.** `analysis` is the default of `config init` (asked and unasked), because FILia runs
+on a dedicated analysis machine: `inspect.scope = "content"` (stage 1 identifies every file by
+its first bytes; a known format is read whatever its extension), archives unpacked, YARA on,
+`[sandbox]` on with `select = "in-scope"`, `max_time = "8h"`, `engine = "docker"`,
+`runtime = "kata"` (Kata Containers or no run; `allow_shared_kernel = false`), `parallel = 0`.
+`duplicates` (the desktop duplicate finder), `inspect` and `thorough` stay. The built-in defaults
+of `filia scan` without a file stay conservative (duplicates only): results and hashes of
+existing scans stay comparable, and a desktop user who never ran `config init` gets no engine
+checks and no exit status 1 for a missing sandbox. `filia kit` / `filia setup` to prepare an
+analysis machine are planned.
+
 | Table | Keys |
 |---|---|
 | `[scan]` | `paths`, `exclude`, `exclude_from`, `ignore_files`, `follow_symlinks`, `min_size`, `prefix_size` |
 | `[output]` | `file`, `keep`, `json_pretty` |
-| `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives`, `temp_limit` (temporary disk space per file while unpacking; `"64GiB"`, 0 = no limit) |
+| `[inspect]` | `enabled`, `scope` (`media`/`content`/`all`), `rules`, `time_limit`, `open_archives`, `temp_limit` (temporary disk space per file while unpacking; `"64GiB"`, 0 = no limit) |
 | `[inspect.yara]` | `enabled` (default `true`), `rulesets` (`[]` = every set installed with `filia models`; named sets must be installed and unchanged, and need a build with the cargo feature `yara`) |
 | `[inspect.magika]`, `[inspect.model]` | reserved for the Magika model (`filia models`, later) and stage 4: they parse, and anything but the defaults is refused for now |
-| `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`all`), `min_severity`, `also_rules`, `max_files`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |
+| `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`in-scope`/`all`), `min_severity`, `also_rules`, `also_signals`, `max_time`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |
 | `[serve]` | the live page of `scan --serve` (6.6): `enabled`, `bind` (loopback only), `port`, `open`; never change results |
 | `[performance]` | `threads`, `split_rules` (never change results) |
 
@@ -489,43 +554,40 @@ login URL (also with `-q`). The scan's `Progress` goes to both (a tee in `filia-
 Code: `filia-web/src/live.rs`, `server.rs` (`Server::bind_live`, `/api/live`),
 `filia-cli/src/main.rs` (`LiveServer`, `Tee`), `ui/src/components/LiveScan.svelte`.
 
-### 6.7 Phase 5: the sandbox after the static scan  [0.2, runner pending]
+### 6.7 Phase 5: the sandbox after the static scan  [0.2]
 
-The static checks (stages 1–3 of the inspection) never run the files. The sandbox add-on (open
-PR 9: `filia-sandbox`, `filia sandbox open`; [SANDBOX.md there](https://github.com/mrwiora/FILia/pull/9))
-opens archives and PDFs with the real programs in throw-away VMs or containers without network.
-In a scan it becomes **phase 5**, after the duplicate scan and the inspection, on a selection:
+The static checks (stages 1–3 of the inspection) never run the files. The sandbox
+(`crates/filia-sandbox`, `filia sandbox …`, [SANDBOX.md](SANDBOX.md); **Linux only**) opens
+archives, PDFs and media with the real programs, offline, in a Kata Containers VM per run. In a
+scan it is **phase 5**, after the duplicate scan and the inspection, on a selection:
 
 | `sandbox.select` | Files |
 |---|---|
-| `suspicious` (default) | a static finding of at least `min_severity` (default `medium`), or of a rule in `also_rules` at any severity (default: the archive findings `FM-005`, `FM-012`, `FM-031`, `FM-06*`, `FM-073`; a trailing `*` is a prefix). Needs `inspect.enabled` (checked) |
-| `containers` | archives, compressed files and PDFs, by their first bytes (the same signatures as the add-on's `sniff`) |
+| `suspicious` (default) | a static finding of at least `min_severity` (default `medium`), or one raised by a signal of `also_signals` (default: archives in any form, unpacking, archives and PDFs not fully checked), or of a rule in `also_rules` (empty by default), at any severity. Needs `inspect.enabled` (checked) |
+| `containers` | archives, compressed files and PDFs, by their first bytes |
+| `in-scope` | every archive, PDF and media file the inspection reads by content (`inspect.scope`): files with an incomplete static check first (signals `unpack:closed`, `pdf:uninspected`, `limit`, …), then flagged files by severity, then the rest |
 | `all` | every file |
 
-Identical copies (one member per full group) and hardlinks are opened once; empty files never.
-`suspicious` puts the most severe first, and `max_files` keeps that many. The remaining keys
-(`engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel`) are
-the options of `filia sandbox open` and validated as such (engine `auto|podman|docker`, a runtime
-name, the known programs, a memory limit); `select`, the thresholds and the runner settings
-count in `config.sha256`.
+Signals come from the loaded rules (`Rule::signals`), so the selection follows the rules when
+ids change. Identical copies (one member per full group) and hardlinks are opened once; empty
+files never; sandbox findings of an earlier run never select a file.
 
-**This build has no runner.** `filia-cli/src/phase5.rs` computes the selection and records it as
-`ScanReport::sandbox` (`select`, the selection in words, `status = "not-available"`, a message,
-how many matched, the files with their reason), stored as the `meta` key `sandbox` of the
-`.filia` file, in the JSON report, on the Overview (**Sandbox (phase 5)**) and on the live page;
-the CLI prints it after the findings. Nothing is opened.
+Code: `filia-cli/src/phase5.rs` selects (`select`), runs a `Runner` with the time budget
+`max_time` (a deadline after which `filia_sandbox::pool::run_until` starts no file) and records
+`ScanReport::sandbox`: `status` `done`, `partial` (budget reached), `not-run` (no engine, image or
+VM runtime; the reason in `message`) or `failed`, and every selected file with its reason and
+outcome (`opened`, `not-reached`, `error`). `filia-cli/src/sandbox.rs` implements `Runner` with
+`filia-sandbox` (options from `[sandbox]`: engine, runtime, `allow_shared_kernel`, tools,
+limits, `parallel`); the scan builds it before the static scan, so a missing engine is reported
+at the start, and exits 1 after writing the static result if phase 5 did not run. Sandbox
+findings (FM-100 … FM-110, `RuleInfo::ruleset = filia-sandbox@VERSION`) join
+the inspection's; `Inspection::rulesets` is unchanged, and a rescan reuses only findings of the
+loaded rules, so phase 5 renews its own. The live page shows phase 5 with files done / selected
+and each sandbox finding as it comes.
 
-**Wiring PR 9 in** is a small change in `phase5.rs`: implement the `Runner` trait for the add-on
-(build `filia_sandbox::Options` from `[sandbox]`, call `filia_sandbox::open` for each selected
-file, `parallel` at a time, and map its findings to `Finding`s of that file), and return it from
-`runner()`. `run()` already merges a runner's findings into the inspection's (sorted by
-severity) and records `done`/`failed`. A progress step for phase 5 (an `Event` phase) can follow.
-
-**Afterwards on an existing result** (proposed, PR 9's namespace, not part of this build):
-`filia sandbox run RESULT.filia [--select suspicious|containers|all] [--min SEV]` reads the
-result and its stored `[sandbox]` settings, runs the same `phase5::select` and runner, and writes
-the result back (new findings, `sandbox` meta). It shares `select`/`run` with the scan, so a
-scan with `sandbox.enabled` and a later `sandbox run` choose the same files.
+`filia sandbox run RESULT.filia` runs the same `select` and runner on an existing result with
+the configuration stored in it (or a file / `--set`), replacing earlier sandbox findings of the
+files it opens.
 
 ## 7. Web UI  [M3]
 
@@ -637,7 +699,7 @@ colors are always paired with a text label.
 | `Store` queries / exporters | Output formats | `.filia` (SQLite), JSON, HTML; CSV planned |
 | `meta.schema_version` + migrations | Forward-compatible result files | |
 | `Progress` trait | Progress events and findings as they are found, independent of the front-end | CLI bars [M1], the live page of `scan --serve` (6.6), a future TUI |
-| `phase5::Runner` | The sandbox of phase 5 (6.7) | the container/VM add-on of PR 9, a Windows VM backend |
+| `phase5::Runner` | The sandbox of phase 5 (6.7) | `sandbox::SandboxRunner` (filia-sandbox: podman/docker, Kata, gVisor); later a Windows VM backend |
 
 ---
 
@@ -646,7 +708,7 @@ colors are always paired with a text label.
 ```
 filia scan    [PATH...] [-c FILE | --no-config] [--set KEY=VALUE]... [-o report.filia|report.json|-]
               [--update previous.filia | --rescan] [--rehash] [--serve] [--force] [-q]
-filia config  init [--preset duplicates|inspect|thorough] [-o filia.toml|-] [--force]
+filia config  init [--preset analysis|duplicates|inspect|thorough] [-o filia.toml|-] [--force]
 filia config  check [FILE] [--set KEY=VALUE]...
 filia config  show [FILE | --from report.filia | --no-config] [--set KEY=VALUE]...
 filia serve   report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
@@ -657,10 +719,13 @@ filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
 filia models  list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
                      [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
+filia sandbox check | build | clean  [-c FILE | --no-config] [--set KEY=VALUE]...   # build: the only step with network
+filia sandbox open FILE... [-c FILE] [--set ...] [--json] [--fail-on SEV] [-- COMMAND]
+filia sandbox run report.filia [-c FILE] [--set ...] [-o FILE] [--dry-run] [--fail-on SEV]
 
 planned: filia models verify ; scan --verify ;
          export --csv ; filia verify report.filia ;
-         filia sandbox run report.filia [--select suspicious|containers|all] [--min SEV] (with PR 9)
+         filia kit / filia setup (prepare an analysis machine: engine, Kata, image)
 ```
 
 ---
@@ -741,7 +806,7 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); exclude patterns, `.filiaignore` (6.2).
 5. **M5 – Manager and releases (done; the manager was replaced in 0.2):** scheduled rescans (now `scan --rescan` from the OS scheduler, 6.3); release pipeline (12).
 6. **M6 – Anomaly inspection add-on (done, branch `anomaly-scan`):** `filia-inspect`, `inspect.enabled`, `filia inspect`, `filia rules`, Findings page (6.4).
-7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5); `scan --serve`, the live progress page (6.6); phase 5 configuration and selection, runner pending (6.7).
+7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5); `scan --serve`, the live progress page (6.6); phase 5, the sandbox after the static scan (6.7, SANDBOX.md); relicensed to AGPL-3.0-or-later (15).
 8. **M7 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
 
 Out of scope for now: deleting, moving or linking files.
@@ -752,8 +817,116 @@ Out of scope for now: deleting, moving or linking files.
 
 1. **No size pre-filter.** Every file's prefix is hashed. Truncated copies are identified by full comparison (stage 2).
 2. **No file actions.** FILia is identification only.
-3. **Platforms:** Linux is required. macOS and Windows are supported (CI on all three).
+3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on all three); the sandbox is Linux-only.
 4. **Scale:** about 300k files and 1 TB, reading at full speed with no throttling.
 5. **Rescan after changes** must be possible in the most efficient way (section 6.1). Unchanged
    files are reused without reading. Moved files are recognized by inode, or by size + mtime +
    the 50 KiB prefix MD5. Removed files are reported.
+6. **Everything else** decided on 17 Dec 2026 (offline, models, scope, containers, sandbox,
+   bundles, configuration, licence) is in section 0 and section 15.
+
+---
+
+## 15. Licence, dual licensing and the hosted service
+
+**Decision (owner, 17 Dec 2026):** FILia, FILia-detect and filia-detect-train are licensed under
+the **GNU Affero General Public License, version 3 or later** (AGPL-3.0-or-later; until then MIT
+OR Apache-2.0). Reasons: the owner plans a **hosted media-analysis service** and wants to be able
+to **dual-license** the code later (for example a commercial licence), while nobody else may run
+a modified FILia as a closed service: AGPL section 13 requires anyone who offers a modified
+version over a network to offer its source to the users. The owner, as the only copyright holder,
+is free to run and license the code under other terms.
+
+* **Contributor agreement.** Dual licensing works only while the owner holds the rights to all
+  the code. Every repository has [CLA.md](../CLA.md), an individual contributor licence
+  agreement adapted from the Apache ICLA 2.2 that lets the owner license contributions under any
+  terms. It is a draft that needs legal review; until then outside contributions are not merged
+  ([CONTRIBUTING.md](../CONTRIBUTING.md)).
+* **Network use.** `filia serve` and `scan --serve` are network interactions in AGPL terms. A
+  hosted or modified deployment must link its users to the corresponding source (planned: a
+  "Source" link in the web page footer that points to the build's commit).
+* **Dependencies** (checked 17 Dec 2026 on the merged workspace, all targets and features):
+  every Rust crate is under a permissive licence compatible with AGPL-3.0: MIT, Apache-2.0
+  (including the `LLVM-exception` of the wasmtime crates used by yara-x), BSD-2/3-Clause, ISC,
+  Zlib, Unicode-3.0, BSL-1.0, CC0, Unlicense, 0BSD, `bzip2-1.0.6` (libbz2-rs-sys) and
+  CDLA-Permissive-2.0 (webpki-roots, only in the optional `download` feature). `r-efi` is
+  offered under MIT or Apache-2.0 as well as LGPL. No dependency is copyleft, so a commercial
+  licence stays possible. The UI's npm packages are build tools (MIT, MPL-2.0, Apache-2.0, ISC,
+  BSD, 0BSD, BlueOak); only Svelte's runtime (MIT) ends up in the embedded page. Their notices
+  must still ship with release archives (planned: a generated `THIRD-PARTY-NOTICES` file).
+* **Not distributed, so not affected:** the sandbox image is built by the user from Ubuntu
+  packages (`unrar` is non-free, Ghostscript is AGPL; neither is shipped by FILia), and
+  third-party models and YARA rule sets come only through the user's own bundle. Models trained
+  on non-commercial data are never published by the project (filia-detect-train, PLAN.md).
+
+---
+
+## 16. The sister repositories: FILia-detect and filia-detect-train
+
+FILia is the main project. Architecture, decisions, the test plan ([TESTING.md](../TESTING.md)
+parts J and K) and the open points ([ROADMAP.md](ROADMAP.md)) of all three repositories live
+here; the other two keep only a README, an `AGENTS.md`, their licence and the CLA, plus their
+reference material (rule format, training runbooks).
+
+### 16.1 FILia-detect: the rules
+
+[FILia-detect](https://github.com/mrwiora/FILia-detect) holds the detection rules (TOML), their
+test cases and the vocabulary. It contains no code that runs at scan time: FILia embeds every
+ruleset folder at build time (submodule `detect/`) and evaluates the rules with its own engine.
+
+```
+FILia (Rust)                                     FILia-detect
+stage 1  content type      ─┐
+stage 2  structure walk     ├─ signals, regions, types ──► schema/vocabulary.toml (the contract)
+sandbox  phase 5 (Linux)   ─┘                                        │
+stage 3  rule engine  ◄──────────── embedded at build time ── rulesets/<set>/*.toml, tests/
+         findings (id, severity, title, why, evidence)
+```
+
+* **FILia gathers facts, the rules decide.** A signal is a fact with a detail and an offset, a
+  region is a piece of text; a rule fires on any of its signals and/or on a regular expression in
+  given regions, optionally limited to detected types.
+* **The vocabulary is the contract.** Every signal, region and type a rule uses is listed with
+  the FILia version that produces it (`since`); a ruleset's `min_filia` is at least the newest
+  one, so an older FILia refuses it instead of silently missing findings. FILia's tests compare
+  both directions.
+* **Ids are permanent** and owned by FILia-detect. FILia never emits a finding whose id is not
+  defined there.
+
+| Ruleset | Prefix | Categories (ranges) |
+|---|---|---|
+| `filia-media` | FM | disguised 001–009, appended 010–019, structure 020–029, embedded 030–039, code 040–049, filenames 050–059, containers 060–069, pdf 070–079, yara 080–089, bitstream 090–099, sandbox 100–119 |
+| `filia-names` | FN | shell 001–019, options 020–029, unicode 030–049, extensions 050–069, platform 070–089, tools 090–109, injection 110–129, secrets 130–139 |
+
+Severities: `info`, `low`, `medium`, `high`; high only for what a normal file never has and is a
+known attack path; every "not inspected" state at least medium. No third-party rule text lives
+there (YARA sets come through the user's bundle; FM-080 reports their matches).
+
+### 16.2 filia-detect-train: models and evaluation
+
+[filia-detect-train](https://github.com/mrwiora/filia-detect-train) prepares data, trains and
+**evaluates** the optional models, and owns the licence review of every entry of
+`crates/filia-models/models.toml`. Nothing there runs inside FILia.
+
+```
+data manifests (URL, SHA-256, licence) + generators
+        │ fetched from the original sources only, never committed
+        ▼
+filia features (FILia's own Rust code, JSON lines) ──► training (CPU trees; GPU only for M6)
+        ──► evaluation against the rules-alone baseline (left-out families, time split,
+            false alarms on real clean data, CPU cost) ──► passes the gates?
+                own model → FILia, SHA-256 pinned       third-party → manifest entry after review
+```
+
+* **No train/serve skew:** Python never reimplements a feature; `filia features` computes them.
+* **Release gates** (PLAN.md there): ≤ 10 false alarms per 100,000 real clean files, recall on
+  left-out families ≥ 60 % (names) / ≥ 70 % (structure), CPU cost ≤ 5 % of scan time, the same
+  score on every platform. A model that does not beat the rules does not ship.
+* **Model line-up:** M1 names, M2 folder anomaly, M3 structure trees (core), M4 metadata text,
+  M7 compressed segments, M8 sandbox verdicts; M5 LSB and M6 JPEG steganography are optional and
+  off by default. GPU training (M6 only) runs on AWS Spot in eu-north-1 under a fixed budget.
+* **Data and malware:** never in git; samples in password-protected archives, opened only by
+  FILia's parsers or in its sandbox. Weights trained on NC/ND data are never published.
+* Python dependencies (numpy, scikit-learn, scipy, torch, pillow, lightgbm, onnx, onnxruntime,
+  timm, boto3, pyarrow: permissive; conseal and jpeglib: MPL-2.0) are compatible with the
+  AGPL (section 15).

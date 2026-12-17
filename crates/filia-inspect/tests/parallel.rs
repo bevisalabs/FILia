@@ -74,7 +74,7 @@ fn run(files: &[PathBuf], rules: &Ruleset, scope: Scope, par: Parallelism) -> Fo
 fn every_thread_setting_finds_the_same_in_the_same_order() {
     let (_t, files) = corpus();
     let rules = Ruleset::bundled();
-    for scope in [Scope::Media, Scope::All] {
+    for scope in [Scope::Media, Scope::Content, Scope::All] {
         // the reference: one file after the other, the rules one after the other
         let reference: Found = files
             .iter()
@@ -82,6 +82,10 @@ fn every_thread_setting_finds_the_same_in_the_same_order() {
                 let (_, hits) = match scope {
                     Scope::All => filia_inspect::inspect_path(p, &rules).unwrap(),
                     Scope::Media => filia_inspect::inspect_file(p, &rules).unwrap(),
+                    Scope::Content if scope.reads(p) => {
+                        filia_inspect::inspect_path(p, &rules).unwrap()
+                    }
+                    Scope::Content => filia_inspect::inspect_name(p, &rules),
                 };
                 (
                     p.clone(),

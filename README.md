@@ -14,7 +14,11 @@ modifies, moves or deletes anything.
 
 Runs on Linux, macOS and Windows. It is built for scans of about 300k files / 1 TB at full read speed.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the key decisions,
+[TESTING.md](TESTING.md) for every test, [docs/ROADMAP.md](docs/ROADMAP.md) for the open points,
+and [AGENTS.md](AGENTS.md) for AI agents. These cover the two sister repositories as well:
+[FILia-detect](https://github.com/mrwiora/FILia-detect) (the detection rules) and
+[filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models and evaluation).
 
 ## Status
 
@@ -76,10 +80,11 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    One folder per line; an empty line when done.
    Folder [~/Pictures, ~/Videos]:
 2. What should FILia look for?
-   1  duplicates only (fastest)
-   2  duplicates, and hidden content in photos, videos, PDFs and archives (recommended)
-   3  duplicates, and hidden content in every file, archives unpacked (slow; unpacking is the riskier part)
-   Choice [2]:
+   1  duplicates only (fastest; the desktop duplicate finder)
+   2  duplicates, and hidden content in photos, videos, PDFs and archives (archives not unpacked)
+   3  duplicates, and hidden content in every file, archives unpacked
+   4  analysis machine: every file identified by content, archives unpacked, then archives, PDFs and media opened in a sandbox VM (Docker with Kata Containers) (recommended)
+   Choice [4]:
 3. Where should the result go? A name alone puts it next to the configuration file.
    File [filia-report.filia]:
 4. Show every scan live in the browser? `filia scan --serve` does it for one scan.
@@ -87,8 +92,40 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    Live page [y/N]
 
 Wrote filia.toml.
+The sandbox (phase 5) is on: once on this machine, `filia sandbox check` shows whether it can run (Docker with Kata Containers) and `filia sandbox build` makes its image. …
 Next: filia scan   (or filia scan --serve to follow it in the browser)
 ```
+
+The suggestion is the **`analysis` profile**: FILia is meant to run on a dedicated analysis
+machine, which can afford to read every file, unpack archives and open what is in scope with the
+real programs in a VM. It writes:
+
+```toml
+[inspect]
+enabled = true
+scope = "content"          # every file identified by content, whatever its extension
+open_archives = true
+time_limit = "5m"
+temp_limit = "64GiB"
+[inspect.yara]
+enabled = true
+[sandbox]
+enabled = true
+select = "in-scope"        # every archive, PDF and media file in scope; incomplete checks first
+max_time = "8h"            # what was not reached is listed in the result
+engine = "docker"
+runtime = "kata"           # Kata Containers, a VM per run; without it the sandbox does not run
+allow_shared_kernel = false
+parallel = 0               # min(CPUs / 2, memory / 3 GiB)
+[serve]
+enabled = false
+```
+
+On a desktop, choose `1` (`--preset duplicates`: the duplicate finder, as without a file), `2`
+or `3`. Without a configuration file `filia scan` keeps the conservative built-in defaults
+(duplicates only). Preparing an analysis machine in one step (`filia kit` / `filia setup`:
+engine, Kata Containers, the image) is planned; today it is `filia sandbox check` and
+`filia sandbox build`.
 
 The suggested folders are the current folder, or, when it is the home folder, the picture and
 video folders there. It writes a short `filia.toml` with these answers; every other setting keeps
@@ -122,7 +159,7 @@ filia scan ~/Pictures --set inspect.enabled=true -o photos.filia   # with the an
 
 ```sh
 filia config init                       # asks 4 questions, writes a short ./filia.toml
-filia config init ~/Pictures -o photos.toml          # no questions; --preset duplicates|inspect|thorough
+filia config init ~/Pictures -o photos.toml          # no questions; --preset analysis|duplicates|inspect|thorough
 filia config init --full -o all.toml    # every key, commented, with its default
 filia config check photos.toml          # every check that is possible without scanning
 filia config show photos.toml           # the effective configuration, and where it comes from
@@ -132,17 +169,18 @@ filia scan                              # uses ./filia.toml when there is one
 
 The file is TOML ([docs/filia.example.toml](docs/filia.example.toml) is what `filia config
 init --full` writes). It starts with `version = 1`; every other key is optional. The presets
-change only `[inspect]`: `duplicates` is FILia without a file, `inspect` (the suggestion) adds the
-checks of photos, videos, PDFs and archives without unpacking archives, `thorough` checks every
-file and unpacks archives.
+change `[inspect]` and `[sandbox]`: `analysis` (the suggestion, see above) reads every file
+identified by content, unpacks archives and runs the sandbox on what is in scope; `duplicates`
+is FILia without a file; `inspect` adds the checks of photos, videos, PDFs and archives without
+unpacking archives; `thorough` checks every file and unpacks archives.
 
 | Table | Keys (default) |
 |---|---|
 | `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
 | `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
-| `[inspect]` | `enabled` (`false`), `scope` (`"media"` or `"all"`), `rules` (`[]`), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
+| `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
 | `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
-| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (the archive findings), `max_files` (`0` = all), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
+| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
 | `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
 
@@ -270,9 +308,10 @@ opened gets a medium finding, so `--fail-on medium` does not pass it silently. T
 `inspect.time_limit` (default 5 minutes) bounds the time per file and `inspect.temp_limit`
 (default `"64GiB"`) the temporary disk space for what is unpacked from it; a file that hits either
 gets a finding. It only reports; it never changes files and never runs other programs on them.
-Photos, videos, PDFs and archives are recognised by extension **or content** (a ZIP named
-`notes.dat` is checked as an archive); with the default `inspect.scope = "media"` other files are
-checked by name only (`"all"`: every file by content too). Every inspected file also gets a coverage
+With `inspect.scope = "media"` (the built-in default) photos, videos, PDFs and archives are
+recognised by extension and other files are checked by name only; `"content"` (the default of
+`config init`) also reads every file whose first bytes are a known format (a ZIP named
+`notes.dat` is checked as an archive); `"all"` reads every file. Every inspected file also gets a coverage
 level (fully, partly with the reasons, by name only, not readable), in the JSON report and the
 `.filia` file, and each run prints one line such as
 `Coverage: 120 files fully inspected, 3 partly, 800 by name only, 0 not inspected`. Details:
@@ -294,23 +333,6 @@ filia rules test detect/                          # run the FILia-detect test ca
 (from `-c`, `./filia.toml` or `--set`), so `filia inspect` and a scan with
 `inspect.enabled = true` check the same way. `inspect.scope = "all"` checks every file by
 content, not only photos, videos, PDFs and archives.
-
-### Sandbox: open archives and media with the real programs (optional add-on, off by default)
-
-`filia sandbox` opens an archive, PDF, photo, video or audio file with unzip, 7-Zip, bsdtar,
-unrar, poppler, ffmpeg, ImageMagick, ExifTool or djpeg inside a throw-away container (docker or
-podman, no network, no capabilities, an unprivileged user), then opens the files it extracted
-the same way, and reports what opening them tried to do: change files outside the target folder
-or the canary files in a fake home folder, make links out of it, start programs, open network
-connections, crash. A scan runs it as phase 5 (below). Linux only: on macOS and Windows FILia
-finds duplicates and runs the static checks, and the sandbox says it needs Linux. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
-
-```sh
-filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network
-filia sandbox open suspicious.zip invoice.rar --fail-on high   # a VM per run (Kata Containers);
-                                              # --allow-shared-kernel without it
-filia sandbox run scan.filia --select suspicious # after `scan --inspect`: adds the findings to the result
-```
 
 The rules come from the separate repository
 [FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
@@ -360,37 +382,43 @@ agree, and prints the recommended `[performance]` keys.
 
 ### Sandbox (phase 5, optional, after the static scan)
 
-The static checks never run the files. The sandbox add-on (`filia sandbox`,
-[docs/SANDBOX.md](docs/SANDBOX.md)) opens files with the real programs (archive tools, poppler,
-media decoders) in throw-away VMs or containers without network, and reports
-what opening them tried to change, start or connect to. In a scan it is phase 5, after the static
-scan, on a selection of the files:
+The static checks never run the files. The sandbox (`filia-sandbox`, [docs/SANDBOX.md](docs/SANDBOX.md))
+opens files with the real programs (unzip, 7-Zip, bsdtar, unrar, poppler; ffmpeg, ImageMagick,
+ExifTool, djpeg for photos, videos and audio) in throw-away VMs or containers without network
+(docker or podman; Kata Containers for a VM per run), then the files it extracted the same way,
+and reports what opening them tried to change, start or connect to: files changed outside the
+target folder or in a fake home folder, links out of it, programs started, network attempts,
+crashes (findings FM-100 … FM-110, rule set `filia-sandbox`). In a scan it is phase 5, after the
+static scan, on a selection of the files. Linux only: on macOS and Windows FILia finds
+duplicates and runs the static checks, and the sandbox says it needs Linux.
 
 ```toml
 [sandbox]
 enabled = true
-select = "suspicious"        # a static finding of at least min_severity, or of also_rules
-min_severity = "medium"
-also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]   # the archive findings, any severity
-max_files = 0                # 0 = no limit; otherwise the most severe first
+select = "suspicious"        # or "containers", "in-scope", "all"
+min_severity = "medium"      # suspicious: a static finding at least this severe, or one raised by
+also_signals = ["*:archive", "container:*", "unpack:*", "pdf:embedded-file", "pdf:uninspected"]
+max_time = "8h"              # time budget; files not reached are listed; 0 = no limit
 ```
 
-With the defaults, `"suspicious"` also takes every file whose static check was incomplete: an
-archive that was not opened and a PDF that was not fully checked (FM-066), a check stopped at a
-guard (FM-024) and an encrypted PDF (FM-078) are medium findings. `select = "containers"` takes every archive, compressed file and PDF (by their first bytes),
-`"all"` every file (slow: about a second per file and program). `"suspicious"` needs
-`inspect.enabled = true`. Identical copies and hardlinks are opened once. `engine`, `runtime`
-(`"auto"`: Kata Containers, a VM per run), `allow_shared_kernel`, `tools`, `timeout`, `memory`,
-`disk` and `parallel` are the settings of `filia sandbox open`.
+`"in-scope"` takes every archive, PDF and media file the inspection reads by content, those whose
+static check was incomplete (archive not opened, PDF not fully read) first, then the flagged ones.
+`"containers"` takes archives, compressed files and PDFs (by their first bytes), `"all"` every
+file. Identical copies and hardlinks are opened once. `engine`, `runtime` (`"auto"`: Kata
+Containers if there, else gVisor), `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`
+and `parallel` set up the runs.
 
-With `enabled = true` the scan opens the selection after the static scan and adds the findings
-(FM-100 … FM-110, rule set `filia-sandbox`) to the result; the result also records which files
-were opened and why (`sandbox` in the JSON report, the **Sandbox (phase 5)** card on the Overview
-page). When the sandbox cannot run (no engine, no image: `filia sandbox build`, no VM per run
-without `allow_shared_kernel`), the scan still records the selection with the status "not
-available" and the reason, and opens nothing. On an existing result, `filia sandbox run
-RESULT.filia [--select suspicious|containers|all] [--min SEV]` runs the same phase; a rerun
-replaces the sandbox findings of the files it opened.
+Once per analysis machine: `filia sandbox check` (engine, runtimes, image, and whether phase 5
+can run with your settings) and `filia sandbox build` (the image; the only step that needs the
+network). If the sandbox cannot run during a scan (no engine, no image, no VM runtime), the
+static result is still written, it says that the dynamic check did not run and why (the
+**Sandbox (phase 5)** card, `sandbox` in the JSON report), and the exit status is 1.
+
+```sh
+filia sandbox open suspicious.zip invoice.rar --fail-on high   # one-off, same [sandbox] settings
+filia sandbox run scan.filia --dry-run      # phase 5 on an earlier result: what it would open
+filia sandbox run scan.filia                # ... and run it, adding the findings to the result
+```
 
 ## Changing the UI
 
@@ -443,7 +471,7 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
 | `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion or the table they belong in, errors worded for people, `version`, reserved tables, the `[sandbox]` and `[serve]` keys and their checks (engine, runtime, tools, rule patterns, memory, loopback only), the sandbox selection needing the inspection, path resolution, `--set`, precedence, hashes stable across key order and comments (with `[sandbox]`, without `[serve]`), the `config init` presets and the short file of its answers |
-| `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity and rules, most severe first, `max_files`, containers by their first bytes, all files, identical copies once; without a runner nothing is opened and the selection is recorded; a runner's findings join the result |
+| `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity, signals and rules, containers by their first bytes, in-scope (incomplete checks first, by content with `scope = "content"`), all files, identical copies once, earlier sandbox findings ignored; without an engine nothing is opened and the selection is recorded as `not-run`; a runner's findings and rules join the result; files beyond `max_time` are `not-reached`; the sandbox ids are not used by the bundled rules |
 | `filia-web/src/live.rs` (unit) | The live state: phases, rates and ETA, findings counted with the most severe kept, the sandbox phase and the end states |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
 | `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, scan parameters and times on the Overview (also for results without them), a replaced result file is reopened, export page; the live page of a running scan (`/api/live`, results answered only once written) |
@@ -454,4 +482,9 @@ The tests generate realistic file trees in temporary directories
 
 ## License
 
-MIT or Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
+AGPL-3.0-or-later ([LICENSE](LICENSE)): the GNU Affero General Public License, version 3 or (at
+your option) any later version. Until 17 Dec 2026 FILia was MIT OR Apache-2.0. The project owner
+plans to offer FILia under other terms as well (dual licensing, for example for a hosted
+media-analysis service); contributions are therefore accepted only under the
+[contributor licence agreement](CLA.md) (a draft that still needs legal review), see
+[CONTRIBUTING.md](CONTRIBUTING.md).

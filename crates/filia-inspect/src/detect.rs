@@ -266,15 +266,13 @@ pub fn type_in_scope(t: &str) -> bool {
     matches!(class_of(t), Class::Image | Class::Video) || t == "pdf" || is_container(t)
 }
 
-/// Whether a file whose first bytes are `head` is checked by content in the
-/// default scope, whatever its name: a type of [`type_in_scope`], or an
-/// archive or compressed format that only [`identify`] knows (FILia cannot
+/// Whether a file whose first bytes are `head` is checked by content in
+/// `inspect.scope = "content"`, whatever its name: a type stage 1 knows
+/// ([`detect`]: photos, videos, PDFs, archives, programs, scripts, markup), or
+/// an archive or compressed format that only [`identify`] knows (FILia cannot
 /// open those, and says so, instead of looking at their name only).
-pub fn content_in_scope(head: &[u8]) -> bool {
-    match detect(head) {
-        Some(t) => type_in_scope(t),
-        None => identify(head).is_some_and(|(_, kind)| kind == "archive"),
-    }
+pub fn known_by_content(head: &[u8]) -> bool {
+    detect(head).is_some() || identify(head).is_some_and(|(_, kind)| kind == "archive")
 }
 
 /// The class an extension promises (lower case, without the dot).
@@ -341,17 +339,18 @@ mod tests {
     #[test]
     fn scope_by_content() {
         // photos, videos, PDFs and archives whatever their name
-        assert!(content_in_scope(&[0xFF, 0xD8, 0xFF, 0xE0]));
-        assert!(content_in_scope(b"\0\0\0\x18ftypisom"));
-        assert!(content_in_scope(b"%PDF-1.7\n"));
-        assert!(content_in_scope(b"PK\x03\x04\x14\0"));
-        assert!(content_in_scope(&[0x1F, 0x8B, 8, 0]));
-        // an archive format FILia cannot open: still in scope, to be reported
-        assert!(content_in_scope(b"MSCF\0\0\0\0"));
-        // text, scripts, programs: by name only
-        assert!(!content_in_scope(b"hello world\n"));
-        assert!(!content_in_scope(b"#!/bin/sh\necho hi\n"));
-        assert!(!content_in_scope(b"\x7fELF\x02\x01\x01\0"));
-        assert!(!content_in_scope(b""));
+        assert!(known_by_content(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(known_by_content(b"\0\0\0\x18ftypisom"));
+        assert!(known_by_content(b"%PDF-1.7\n"));
+        assert!(known_by_content(b"PK\x03\x04\x14\0"));
+        assert!(known_by_content(&[0x1F, 0x8B, 8, 0]));
+        // an archive format FILia cannot open: still read, to be reported
+        assert!(known_by_content(b"MSCF\0\0\0\0"));
+        // programs and scripts are known formats too
+        assert!(known_by_content(b"#!/bin/sh\necho hi\n"));
+        assert!(known_by_content(b"\x7fELF\x02\x01\x01\0"));
+        // text and data of no known type: by name only
+        assert!(!known_by_content(b"hello world\n"));
+        assert!(!known_by_content(b""));
     }
 }

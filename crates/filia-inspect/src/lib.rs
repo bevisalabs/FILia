@@ -88,11 +88,35 @@ impl Parallelism {
 pub enum Scope {
     /// Photos, videos, PDFs and archives by name and content, every other file
     /// by name only. Whether a file is one of them is decided by its
-    /// extension *or* its content ([`detect::content_in_scope`]): a ZIP
-    /// called `notes.dat` is checked as an archive.
+    /// extension only ([`in_scope`]).
     Media,
+    /// Every file whose content is a known format (stage 1 identifies it by
+    /// its first bytes: photos, videos, PDFs, archives, programs), whatever
+    /// its extension, and the files of [`Scope::Media`]; every file by name
+    /// ([`detect::known_by_content`]): a ZIP called `notes.dat` is checked as
+    /// an archive.
+    Content,
     /// Every file by name and content.
     All,
+}
+
+impl Scope {
+    /// Whether the content of `path` is read in this scope.
+    pub fn reads(self, path: &Path) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Media => in_scope(path),
+            Scope::Content => in_scope(path) || identified_by_content(path),
+        }
+    }
+}
+
+/// Whether FILia knows the format of `path` by its first [`HEAD`] bytes
+/// ([`detect::known_by_content`]); `false` if it cannot be read.
+pub fn identified_by_content(path: &Path) -> bool {
+    source::FileBytes::open(path)
+        .and_then(|mut src| src.read(0, HEAD))
+        .is_ok_and(|head| detect::known_by_content(&head))
 }
 
 /// Files handed to the workers at a time by [`inspect_files`]: results come
@@ -124,18 +148,30 @@ fn inspect_one(path: &Path, rules: &Ruleset, scope: Scope, par: &Parallelism) ->
         Err(e) => return by_name(coverage::unreadable(&e)),
     };
     let empty = src.is_empty();
-    if scope == Scope::Media && !in_scope(path) {
-        if empty {
-            return by_name(coverage::empty());
+    let reads = match scope {
+        Scope::All => true,
+        Scope::Media => in_scope(path),
+        Scope::Content => {
+            in_scope(path)
+                || !empty && {
+                    // not a photo, video, PDF or archive by name: maybe by content
+                    let head = match src.read(0, HEAD) {
+                        Ok(h) => h,
+                        Err(e) => return by_name(coverage::unreadable(&e)),
+                    };
+                    if !detect::known_by_content(&head) {
+                        return by_name(coverage::name_only(scope, Some(&head)));
+                    }
+                    true
+                }
         }
-        // not a photo, video, PDF or archive by name: maybe by content
-        let head = match src.read(0, HEAD) {
-            Ok(h) => h,
-            Err(e) => return by_name(coverage::unreadable(&e)),
-        };
-        if !detect::content_in_scope(&head) {
-            return by_name(coverage::name_only(&head));
-        }
+    };
+    if !reads {
+        return by_name(if empty {
+            coverage::empty()
+        } else {
+            coverage::name_only(scope, None)
+        });
     }
     let mut inner = Vec::new();
     let mut track = coverage::Tracker::default();
@@ -233,10 +269,10 @@ pub fn inspect_name(path: &Path, rules: &Ruleset) -> (Analysis, Vec<Hit>) {
     (a, hits)
 }
 
-/// Inspects a file: photos, videos, PDFs and archives (by name or content)
-/// completely, every other file by its name only.
+/// Inspects a file: photos, videos, PDFs and archives completely, every other
+/// file by its name only.
 pub fn inspect_file(path: &Path, rules: &Ruleset) -> std::io::Result<(Analysis, Vec<Hit>)> {
-    if in_scope(path) || content_in_scope(path)? {
+    if in_scope(path) {
         inspect_path(path, rules)
     } else {
         Ok(inspect_name(path, rules))
@@ -266,23 +302,13 @@ pub fn visible(s: &str) -> String {
 }
 
 /// Whether a file's content is in the add-on's default scope by its name:
-/// photos, videos, PDFs and archives, by extension. Files that are not are
-/// still checked by content if their first bytes are one of those
-/// ([`content_in_scope`]).
+/// photos, videos, PDFs and archives, by extension ([`Scope::Media`]).
 pub fn in_scope(path: &Path) -> bool {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
     detect::ext_in_scope(&analysis::extension(&name))
-}
-
-/// Whether a file's content is in the add-on's default scope by what it is,
-/// whatever its name: reads its first [`HEAD`] bytes (see
-/// [`detect::content_in_scope`]).
-pub fn content_in_scope(path: &Path) -> io::Result<bool> {
-    let mut src = source::FileBytes::open(path)?;
-    Ok(detect::content_in_scope(&src.read(0, HEAD)?))
 }
 
 /// The inspection settings that change findings, as tags stored next to the
@@ -293,13 +319,13 @@ pub fn settings_tags() -> Vec<String> {
     settings_tags_for(Scope::Media)
 }
 
-/// [`settings_tags`] for an inspection of `scope`. The default scope takes
-/// files in by name *and* content (results of older versions looked at
-/// mis-named photos, PDFs and archives by name only, so they are not reused);
-/// `inspect.scope = "all"` reads every file, so its findings differ again.
+/// [`settings_tags`] for an inspection of `scope`: each scope reads other
+/// files, so findings of one are not reused by another (results of versions
+/// before the coverage field have none and are not reused either).
 pub fn settings_tags_for(scope: Scope) -> Vec<String> {
     let mut v = vec![match scope {
-        Scope::Media => "setting:scope=name+content".to_string(),
+        Scope::Media => "setting:scope=media".to_string(),
+        Scope::Content => "setting:scope=content".to_string(),
         Scope::All => "setting:scope=all".to_string(),
     }];
     if containers::open() {
@@ -396,6 +422,10 @@ pub fn inspect_report_scoped<P: Progress + ?Sized>(
     });
     let mut findings: Vec<Finding> = Vec::new();
     let mut coverage: Vec<FileCoverage> = Vec::with_capacity(files.len());
+    // only findings of these rules: not those added later by others (the
+    // sandbox of phase 5 adds its own, which it renews itself)
+    let known: std::collections::HashSet<&str> =
+        rules.rules.iter().map(|r| r.info.id.as_str()).collect();
     for &id in &old {
         coverage.push(FileCoverage {
             file: id,
@@ -405,6 +435,7 @@ pub fn inspect_report_scoped<P: Progress + ?Sized>(
             .get(report.files[id].path.as_path())
             .into_iter()
             .flatten()
+            .filter(|f| known.contains(f.rule.as_str()))
         {
             let f = Finding {
                 file: id,

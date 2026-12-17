@@ -24,8 +24,8 @@ function sparse(path: string, size: number) {
 
 /** Starts `filia scan --serve` and waits for the URL it prints. */
 async function startScan(args: string[], cwd: string): Promise<{ child: ChildProcess; loginUrl: string; log: () => string }> {
-  // no container engine: the sandbox phase records its selection and opens nothing
-  const env = { ...process.env, FILIA_SANDBOX_ENGINE: "filia-no-such-engine" };
+  // no container engine: phase 5 records its selection and says that it did not run
+  const env = { ...process.env, FILIA_SANDBOX_ENGINE: "filia-test-no-engine" };
   const child = spawn(filiaBin(), args, { cwd, env, stdio: ["ignore", "ignore", "pipe"] });
   let buf = "";
   const loginUrl = await new Promise<string>((ok, fail) => {
@@ -96,8 +96,9 @@ test.describe("filia scan --serve", () => {
       await expect(page.getByRole("heading", { name: "Scan overview" })).toBeVisible({ timeout: 180_000 });
       await expect(page.getByTestId("mode")).toContainText("Local server");
       await expect(page.getByText("Identical groups", { exact: true })).toBeVisible();
-      await expect(page.getByTestId("sandbox-phase")).toHaveAttribute("data-status", "not-available");
-      await expect(page.getByTestId("sandbox-status")).toContainText("not available");
+      await expect(page.getByTestId("sandbox-phase")).toHaveAttribute("data-status", "not-run");
+      await expect(page.getByTestId("sandbox-status")).toContainText("did not run");
+      await expect(page.getByTestId("sandbox-phase")).toContainText("no container engine found");
       await expect(page.getByTestId("sandbox-file")).toHaveCount(2);
       await expect(page.getByTestId("sandbox-phase")).toContainText("avatar.gif");
       await expect(page.getByTestId("sandbox-phase")).toContainText("bundle.zip");

@@ -418,10 +418,11 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
     .context("cannot start the inspection threads")?;
     eprintln!(
         "Checked {checked} files ({}) with {} rules ({}): {shown} finding(s).",
-        if scope == Scope::All {
-            "all by name and content"
-        } else {
-            "photos, videos, PDFs and archives (by name or content) completely, others by name"
+        match scope {
+            Scope::All => "all by name and content",
+            Scope::Content =>
+                "every file of a known format by name and content, whatever its extension; others by name",
+            Scope::Media => "photos, videos, PDFs and archives by name and content, others by name",
         },
         rules.rules.len(),
         rules.names.join(", ")

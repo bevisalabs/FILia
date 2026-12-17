@@ -40,7 +40,8 @@ pub struct Overview {
 pub struct SandboxView {
     pub select: String,
     pub selection: String,
-    /// `not-available`, `done` or `failed`.
+    /// `done`, `partial` (time budget), `not-run`, `failed`, or
+    /// `not-available` (results of builds without the sandbox).
     pub status: String,
     pub message: String,
     pub matched: u64,
@@ -58,6 +59,9 @@ pub struct SandboxFileRow {
     pub file_id: u64,
     pub path: String,
     pub reason: String,
+    /// `opened`, `not-reached`, `error`, or empty (the phase did not run).
+    #[serde(default)]
+    pub outcome: String,
 }
 
 /// The configuration a result was made with.

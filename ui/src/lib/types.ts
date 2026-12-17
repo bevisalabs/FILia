@@ -132,12 +132,13 @@ export interface Overview {
 export interface SandboxView {
   select: string;
   selection: string;
-  /** "not-available" (the sandbox cannot run here), "done" or "failed". */
+  /** "done", "partial" (time budget reached), "not-run" (no engine, image or VM runtime), "failed", or "not-available" (older builds). */
   status: string;
   message: string;
   matched: number;
   total: number;
-  files: { file_id: number; path: string; reason: string }[];
+  /** outcome: "opened", "not-reached", "error", or "" when the phase did not run. */
+  files: { file_id: number; path: string; reason: string; outcome?: string }[];
 }
 
 /** A scan running under `filia scan --serve` (`/api/live`). */
@@ -196,7 +197,7 @@ export interface ConfigView {
     scan?: { paths?: string[]; exclude?: string[]; exclude_from?: string[]; ignore_files?: boolean; follow_symlinks?: boolean; min_size?: number; prefix_size?: number };
     output?: { file?: string; keep?: number; json_pretty?: boolean };
     inspect?: { enabled?: boolean; scope?: string; rules?: string[]; time_limit?: number; open_archives?: boolean; temp_limit?: number; yara?: { enabled?: boolean; rulesets?: string[] } };
-    sandbox?: { enabled?: boolean; select?: string; min_severity?: string; also_rules?: string[]; max_files?: number; runtime?: string };
+    sandbox?: { enabled?: boolean; select?: string; min_severity?: string; also_rules?: string[]; also_signals?: string[]; max_time?: number; runtime?: string };
     performance?: { threads?: number; split_rules?: boolean };
   } | null;
   sha256: string;
