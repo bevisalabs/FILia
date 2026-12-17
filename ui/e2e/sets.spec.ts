@@ -83,4 +83,8 @@ test("the versions of a partial match are compared block by block and byte by by
   await part.locator("button[data-kind=end]").click();
   await expect(diff.getByTestId("hex-summary")).toContainText(/Identical up to 0x[0-9a-f]+, where version \d ends/);
   await expect(diff.getByTestId("hex-row").first()).toBeVisible();
+  // each side also shows its bytes as text, 16 characters a row, dots for non-printable bytes
+  const text = diff.getByTestId("hex-row").first().getByTestId("hex-ascii");
+  await expect(text).toHaveCount(2);
+  expect((await text.first().textContent())!.length).toBe(16);
 });
