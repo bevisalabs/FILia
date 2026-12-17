@@ -53,8 +53,9 @@ jobs:
           ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build -p filia-cli
-      - run: target/debug/filia sandbox build
-      - run: target/debug/filia sandbox check
+      - run: target/debug/filia sandbox build --no-config
+      # no Kata Containers on the runner: the container on the host kernel
+      - run: target/debug/filia sandbox check --no-config --set sandbox.allow_shared_kernel=true
       - run: cargo test -p filia-sandbox --test engine
 
   ui:

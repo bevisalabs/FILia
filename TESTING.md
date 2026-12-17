@@ -108,24 +108,24 @@ traffic except what you need to administer it) before C3.
 |---|---|---|
 | C1 | `$F sandbox check` | `Engine: docker`; the Kata runtime found (registered `kata*` or the shim `io.containerd.kata.v2`); image missing before C2 |
 | C2 | `$F sandbox build` | `Built filia-sandbox:<version>.`; unrar in the image is Ubuntu's 7.00 package (`docker run --rm filia-sandbox:<version> unrar \| head -2`) |
-| C3 | `tar cf /tmp/a.tar /etc/hostname && $F sandbox open /tmp/a.tar` | runs **without** `--allow-shared-kernel`; the header names the Kata runtime; "nothing remarkable"; one run per program (bsdtar, contents, 7z) |
+| C3 | `tar cf /tmp/a.tar /etc/hostname && $F sandbox open /tmp/a.tar` | runs **without** `sandbox.allow_shared_kernel`; the header names the Kata runtime; "nothing remarkable"; one run per program (bsdtar, contents, 7z) |
 | C4 | `FILIA_SANDBOX_RUNTIME=io.containerd.kata.v2 FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` | all 6 pass inside Kata VMs; the time-limit and disk-limit tests stop their runs. If the diff, `cp` or the disk watchdog do not work with Kata's storage, this is where it shows: record the failing assertion |
-| C5 | `$F sandbox open --engine podman --runtime kata /tmp/a.tar` | refused: Kata Containers does not support Podman |
-| C6 | Without Kata (`sudo mv /usr/local/bin/containerd-shim-kata-v2 /tmp/`): `$F sandbox open /tmp/a.tar` | refused unless `--allow-shared-kernel`; with the flag it runs and warns (root engine, host kernel). Move the shim back |
+| C5 | `$F sandbox open --set sandbox.engine=podman --set sandbox.runtime=kata /tmp/a.tar` | refused: Kata Containers does not support Podman |
+| C6 | Without Kata (`sudo mv /usr/local/bin/containerd-shim-kata-v2 /tmp/`): `$F sandbox open /tmp/a.tar` | refused unless `--set sandbox.allow_shared_kernel=true`; with it, it runs and warns (root engine, host kernel). Move the shim back |
 | C7 | Hostile archives (build them as in `crates/filia-sandbox/tests/engine.rs`: a chain of symlinks, a symlink out of the folder, a symlink in a tar inside a zip): `$F sandbox open chain.tar symlink.zip outer2.zip --fail-on high` | exit 1; FM-103 `sandbox:link-out` for each, the last one found by `contents` |
 | C8 | Isolation from the host: `$F sandbox open /tmp/a.tar -- sh -c 'cat /proc/version; ls /dev/kvm; ip link 2>&1 # {in}'` | the guest kernel (not the host's), no `/dev/kvm`, only `lo` |
-| C9 | Cost, cold VMs: 20 small zips scanned into `r.filia`, then `time $F sandbox run r.filia --select containers --parallel 1` and `--parallel 8` | per file ≈ (VM boot + 0.3 s) × programs. Record both numbers in docs/SANDBOX.md next to the runc figures (0.43 s / 0.21 s) |
+| C9 | Cost, cold VMs: 20 small zips scanned into `r.filia`, then `time $F sandbox run r.filia --set sandbox.select=containers --set sandbox.parallel=1`, then `sandbox.parallel=8` | per file ≈ (VM boot + 0.3 s) × programs. Record both numbers in docs/SANDBOX.md next to the runc figures (0.43 s / 0.21 s) |
 | C10 | Warm pool: Kata VM cache (`[factory] vm_cache_number = 8` in Kata's `configuration-qemu.toml`, `sudo kata-runtime factory init` running), then C9 again | lower per-file time than C9; every run still a fresh VM (`/proc/version` boot time differs per run); no memory shared between runs (VM cache, not VM templating). If the cache does not work with the shim v2 under Docker, record it: the fallback (Firecracker snapshots) is a design decision |
 | C11 | Phase 5 in a scan: `$F scan /srv/filia-samples/set1 -o r.filia --set inspect.enabled=true --set sandbox.enabled=true` | Overview card "Sandbox (phase 5)" with status done; sandbox findings FM-100…110 from rule set `filia-sandbox@<version>`; a second `$F sandbox run r.filia` replaces them, never doubles them |
-| C12 | `--select` and `--dry-run`: `$F sandbox run r.filia --select suspicious --dry-run`, then `containers`, then `all` | the lists grow in that order; identical copies and hardlinks appear once; empty files never |
-| C13 | Interrupt: start C9 with `--parallel 8`, press Ctrl-C | "interrupted: removed N sandbox container(s)"; `docker ps -a --filter label=filia-sandbox=1` is empty. Then `kill -9` a run: `$F sandbox clean` removes what is left |
-| C14 | Limits: a 10 GiB zip bomb and an endless decompressor input | stopped by `--disk` (default 20 GiB) and `--timeout`; FM findings for disk limit and time limit, medium; the host's free space never drops below the limit |
+| C12 | Selection: `$F sandbox run r.filia --dry-run --set sandbox.select=suspicious`, then `containers`, `in-scope`, `all` | the lists grow in that order; `in-scope` lists files with an incomplete static check first; identical copies and hardlinks appear once; empty files never |
+| C13 | Interrupt: start C9 with `sandbox.parallel=8`, press Ctrl-C | "interrupted: removed N sandbox container(s)"; `docker ps -a --filter label=filia-sandbox=1` is empty. Then `kill -9` a run: `$F sandbox clean` removes what is left |
+| C14 | Limits: a 10 GiB zip bomb and an endless decompressor input | stopped by `sandbox.disk` (default 20 GiB) and `sandbox.timeout`; FM findings for disk limit and time limit, medium; the host's free space never drops below the limit |
 | C15 | Media: a JPEG, PNG, MP4 and MP3 made with `ffmpeg -f lavfi -i testsrc …`, and the same four inside a RAR | each opened by its decoders (djpeg, ImageMagick, ExifTool, ffmpeg/ffprobe), the RAR's members by `contents`; nothing remarkable |
 | C16 | Known-bad archives: the public CVE samples for 7-Zip symlinks (CVE-2025-11001/11002), UnRAR traversal (CVE-2022-30333) and libarchive RAR (CVE-2025-5914) | each gives a high or medium sandbox finding, or a medium "not checked"; never "nothing remarkable" without a finding. Record which sample gave which id |
 | C17 | Verdict wording: open a harmless and a hostile file with `--json` | a quiet result says it is no proof of safety and names tool versions and image id; a sandbox result never lowers or removes a static finding of the same file in `r.filia` |
 | C19 | Phase 5 on a rescan: `$F scan -c lib.toml --rescan` twice with `sandbox.enabled = true` and no file changed | the second run reuses the sandbox results of unchanged files (no new VMs started; `docker ps -a` stays quiet) |
-| C20 | Phase 5 time budget: `--set sandbox.max_time=60` (key name as in `docs/filia.example.toml`) on a selection that needs longer | phase 5 status `partial`, the files not opened listed; the static result written |
-| C21 | `--set sandbox.runtime=kata` with the Kata shim removed (as in C6) | phase 5 status `not-run`, exit status 1, the static result still written and complete |
+| C20 | Phase 5 time budget: C11 with `--set sandbox.select=all --set sandbox.max_time=30s` on a few hundred files | status `partial`; the message names the files not reached, their outcome `not-reached` on the card; the static result written |
+| C21 | `$F scan … --set sandbox.enabled=true --set sandbox.runtime=kata` with the Kata shim moved off PATH (as in C6) | "the sandbox (phase 5) will not run" at the start; status `not-run`; exit status 1; the static result still written and complete |
 | C22 | Live page during phase 5: `$F scan … --set sandbox.enabled=true --serve` | the page shows the sandbox step with files done, rate and ETA, then the result with the Sandbox card |
 | C18 | Escaping: an archive whose member names contain `\e[31m`, a bidi override and a newline | the terminal shows `\u{…}` escapes, never raw control characters; the web page shows them as text |
 
@@ -372,7 +372,7 @@ Kata: <version, hypervisor>   Docker: <version>
 |---|---|---|
 | A1–A15 | pass / fail | test counts |
 | B1–B7 | | |
-| C1–C22 | | C9/C10: s per file at --parallel 1 and 8, cold and warm |
+| C1–C22 | | C9/C10: s per file at sandbox.parallel 1 and 8, cold and warm |
 | D1–D10 | | files, bytes, wall time, peak RSS, bytes read, MB/s |
 | E1–E9 | | false alarms of FM-090…092, times and peak memory |
 | F1–F7 | | |

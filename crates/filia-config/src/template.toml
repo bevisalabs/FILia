@@ -1,4 +1,4 @@
-# FILia scan configuration. Run it with: filia scan -c filia.toml
+# FILia scan configuration (profile {{preset}}). Run it with: filia scan -c filia.toml
 # A file named filia.toml in the current folder is used automatically
 # (`--no-config` ignores it; `-c FILE` names another one).
 #
@@ -34,15 +34,18 @@ json_pretty = false             # pretty-print a .json result
 
 [inspect]                       # the anomaly add-on
 enabled = {{enabled}}                  # without a file: false (duplicates only)
-# "media": photos, videos, PDFs and archives by content, every other file by
-# name; "all": every file by name and content.
+# "media": photos, videos, PDFs and archives (by extension) by content, every
+# other file by name; "content": also every file whose first bytes are a known
+# format (photo, video, PDF, archive, program), whatever its extension;
+# "all": every file by name and content.
 scope = "{{scope}}"
 rules = []                      # more rules: a FILia-detect checkout, a ruleset folder, a .toml file
 time_limit = "5m"               # per file, with everything inside it; 0 = no limit; a number = seconds
-# Unpack archives, compressed files and PDF attachments and check the files
-# inside. Off by default: unpackers are a favourite target of exploits, and
-# opening does not run in a sandbox yet. Archives are never skipped silently:
-# each one gets its own finding either way.
+# Unpack archives, compressed files and PDF attachments (with FILia's own
+# pure-Rust unpackers) and check the files inside. Off without a file:
+# unpackers are a favourite target of exploits. Archives are never skipped
+# silently: each one gets its own finding either way, and the sandbox
+# (phase 5) can open them with the real programs.
 open_archives = {{open_archives}}
 
 # With open_archives: most temporary disk space what is unpacked from one file
@@ -73,33 +76,42 @@ enabled = false
 [inspect.model]                 # stage 4: tree model on the features (planned)
 enabled = false
 
-[sandbox]                       # phase 5, after the static scan (the `filia sandbox` add-on)
+[sandbox]                       # phase 5, after the static scan (see docs/SANDBOX.md)
 # Open the selected files with the real programs (unzip, 7z, bsdtar, unrar,
 # poppler; ffmpeg, ImageMagick, ExifTool, djpeg for photos, videos, audio) in
 # throw-away VMs or containers, offline, and report what opening them tried
 # to change, start or connect to. Files extracted from archives are opened
-# too, archives inside them again (3 levels). Needs `filia sandbox build` once.
-enabled = false
+# too, archives inside them again (3 levels). Needs a container engine and the
+# image (`filia sandbox check`, `filia sandbox build`). When it cannot run,
+# the static result is still written, it says that the dynamic check did not
+# run, and the exit status is 1.
+enabled = {{sandbox}}                  # without a file: false
 # "suspicious": files with a static finding of at least min_severity, or of
-#               one of also_rules (needs inspect.enabled = true);
+#               also_rules / also_signals (needs inspect.enabled = true);
 # "containers": archives, compressed files and PDFs, by their first bytes;
+# "in-scope":   every archive, PDF and media file the inspection reads by
+#               content (inspect.scope); not fully inspected and flagged first;
 # "all":        every file (slow: about a second per file and program).
-select = "suspicious"
+select = "{{select}}"
 min_severity = "medium"         # "info", "low", "medium" or "high"
-# Also files with a finding of these rules, at any severity; a trailing *
-# matches the rest of the id. Default: the archive findings (an archive
-# disguised as a photo, appended to one or inside its metadata, archives and
-# compressed files, files attached to PDFs).
-also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]
-max_files = 0                   # at most this many files, most severe first; 0 = no limit
-engine = "auto"                 # "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
-runtime = "auto"                # "auto" (Kata Containers: a VM per run), "kata", "runsc", "runc", …
+also_rules = []                 # rule ids at any severity, e.g. ["FM-063", "FM-06*"]
+# Findings raised by these signals select a file at any severity (signals are
+# the facts behind the rules, see `signals` in the rule files; * matches any
+# part). Default: archives in any form (disguised, appended, in metadata, in a
+# PDF), everything about unpacking them, archives and PDFs not fully checked.
+also_signals = ["*:archive", "container:*", "unpack:*", "pdf:embedded-file", "pdf:uninspected"]
+max_time = {{max_time}}# time budget: no file starts after it, the rest is listed; 0 = no limit
+engine = "{{engine}}# "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
+# "auto": Kata Containers (a VM per run) if installed, else gVisor, else the
+# engine's default; "kata": Kata Containers or no run; or a runtime name such
+# as "runsc" (gVisor) or "runc".
+runtime = "{{runtime}}"
 allow_shared_kernel = false     # also run without a VM per run (gVisor or the host kernel)
 tools = []                      # programs to use; [] = the usual ones per file type
 timeout = "5m"                  # per program run
 memory = "2g"                   # per run; "none" = the engine's default
 disk = "20GiB"                  # writes per run before it is stopped; 0 = no limit
-parallel = 0                    # runs at the same time; 0 = number of CPUs
+parallel = 0                    # runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB)
 
 [serve]                         # the live page of `filia scan --serve`
 enabled = false                 # true: every scan serves it, as --serve does

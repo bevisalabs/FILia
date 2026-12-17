@@ -20,6 +20,7 @@
 //! Nothing here is used unless asked for (`filia sandbox open`), and only
 //! Linux containers are supported. With `--runtime runsc` the programs run on
 //! gVisor's user-space kernel instead of the host kernel.
+#![cfg(target_os = "linux")]
 
 pub mod diff;
 pub mod links;
@@ -1579,6 +1580,11 @@ pub const RULES: &[(&str, &str, &str)] = &[
         "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs.",
     ),
 ];
+
+/// Whether `id` is a sandbox rule.
+pub fn is_rule(id: &str) -> bool {
+    RULES.iter().any(|(r, _, _)| *r == id)
+}
 
 /// The sandbox findings of `report` as FILia findings of file `file`.
 pub fn to_core(report: &Report, file: filia_core::FileId) -> Vec<filia_core::Finding> {

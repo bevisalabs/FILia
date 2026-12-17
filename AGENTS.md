@@ -131,7 +131,7 @@ or AGPL crates or npm runtime packages. Outside contributions need the [CLA](CLA
 - Do not add a size cut-off, a "skip files over N bytes", or a silent skip of a format.
 - Do not lower the severity of a "not inspected" finding below `medium`, and never let a quiet
   sandbox run lower or clear a static finding.
-- Do not run hostile samples outside the sandbox, and never with `--allow-shared-kernel` on a
+- Do not run hostile samples outside the sandbox, and never with `sandbox.allow_shared_kernel = true` on a
   machine that matters. Keep samples outside the repository, in password-protected archives.
 - Do not disable, skip or mark tests `#[ignore]` to get a green run. Opt-in tests that need a
   KVM host, a container engine or an HDD are already gated by environment variables; see

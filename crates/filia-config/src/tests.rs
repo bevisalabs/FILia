@@ -59,7 +59,8 @@ enabled = true
 select = "containers"
 min_severity = "high"
 also_rules = ["FM-063", "FM-00*"]
-max_files = 50
+also_signals = ["unpack:*"]
+max_time = "8h"
 engine = "podman"
 runtime = "runsc"
 allow_shared_kernel = true
@@ -86,6 +87,7 @@ split_rules = true
     assert!(c.sandbox.enabled);
     assert_eq!(c.sandbox.select, SandboxSelect::Containers);
     assert_eq!(c.sandbox.min_severity, MinSeverity::High);
+    assert_eq!(c.sandbox.max_time, 8 * 3600);
     assert_eq!(c.sandbox.timeout, 120);
     assert_eq!(c.sandbox.disk, 1 << 30);
     assert_eq!(c.sandbox.tools, ["7z", "pdfdetach"]);
@@ -375,30 +377,82 @@ fn canonical_form_round_trips() {
     assert_eq!(again, c);
 }
 
+/// The configuration of a preset, as the built-in defaults with its keys.
+fn preset_config(p: Preset) -> Config {
+    let mut c = Config::default();
+    match p {
+        Preset::Duplicates => {}
+        Preset::Inspect => c.inspect.enabled = true,
+        Preset::Thorough => {
+            c.inspect.enabled = true;
+            c.inspect.scope = Scope::All;
+            c.inspect.open_archives = true;
+        }
+        Preset::Analysis => {
+            c.inspect.enabled = true;
+            c.inspect.scope = Scope::Content;
+            c.inspect.open_archives = true;
+            c.sandbox.enabled = true;
+            c.sandbox.select = SandboxSelect::InScope;
+            c.sandbox.max_time = 8 * 3600;
+            c.sandbox.engine = "docker".into();
+            c.sandbox.runtime = "kata".into();
+        }
+    }
+    c
+}
+
 #[test]
 fn templates_parse_and_differ_from_the_defaults_only_by_the_preset() {
-    let d = ok(&template(Preset::Duplicates));
-    assert_eq!(d, Config::default());
-    let i = ok(&template(Preset::Inspect));
-    let mut want = Config::default();
-    want.inspect.enabled = true;
-    assert_eq!(i, want);
-    let t = ok(&template(Preset::Thorough));
-    want.inspect.scope = Scope::All;
-    want.inspect.open_archives = true;
-    assert_eq!(t, want);
-    assert!(!template(Preset::Duplicates).contains("{{"));
-    assert_eq!(Preset::default(), Preset::Inspect);
+    for p in Preset::ALL {
+        let t = template(p);
+        assert_eq!(ok(&t), preset_config(p), "{p:?}");
+        assert!(!t.contains("{{"), "{p:?}");
+        assert!(t.contains(&format!("(profile {})", p.as_str())));
+        // the comments stay aligned
+        for l in t
+            .lines()
+            .filter(|l| l.starts_with("max_time") || l.starts_with("engine"))
+        {
+            assert_eq!(l.find('#'), Some(32), "{l}");
+        }
+    }
+    assert_eq!(Preset::default(), Preset::Analysis);
+}
+
+#[test]
+fn the_analysis_profile_is_the_one_of_the_review() {
+    let c = preset_config(Preset::Analysis);
+    let (i, s) = (&c.inspect, &c.sandbox);
+    assert!(i.enabled && i.open_archives && i.yara.enabled);
+    assert_eq!(i.scope, Scope::Content);
+    assert_eq!((i.time_limit, i.temp_limit), (300, 64 << 30));
+    assert!(s.enabled && !s.allow_shared_kernel);
+    assert_eq!(s.select, SandboxSelect::InScope);
+    assert_eq!(s.max_time, 8 * 3600);
+    assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("docker", "kata"));
+    assert_eq!(s.parallel, 0);
+    assert!(!c.serve.enabled);
+    // and the starter file of `config init` says the same
+    let text = starter(&Starter::default());
+    assert_eq!(ok(&text), c, "{text}");
 }
 
 #[test]
 fn the_starter_file_is_short_and_holds_the_answers() {
-    // the suggestions: the defaults and the inspection, nothing else
+    // the suggestions: the analysis profile, short
     let text = starter(&Starter::default());
-    assert!(text.lines().count() < 30, "{text}");
+    assert!(text.lines().count() < 45, "{text}");
+    assert_eq!(ok(&text), preset_config(Preset::Analysis));
+    for p in Preset::ALL {
+        let s = Starter {
+            preset: p,
+            ..Starter::default()
+        };
+        assert_eq!(ok(&starter(&s)), preset_config(p), "{p:?}");
+    }
     let mut want = Config::default();
     want.inspect.enabled = true;
-    assert_eq!(ok(&text), want);
     // every answer, and paths that need quoting
     let s = Starter {
         paths: vec![
@@ -439,7 +493,7 @@ fn errors_are_worded_for_people() {
     let e = err("version = 1\n[inspect]\nscope = \"everything\"\n");
     assert!(
         e.contains(
-            "inspect.scope: \"everything\" is not one of the choices: use \"media\" or \"all\""
+            "inspect.scope: \"everything\" is not one of the choices: use one of \"media\", \"content\", \"all\""
         ),
         "{e}"
     );
@@ -479,7 +533,9 @@ fn sandbox_and_serve_defaults() {
     assert!(!s.enabled);
     assert_eq!(s.select, SandboxSelect::Suspicious);
     assert_eq!(s.min_severity, MinSeverity::Medium);
-    assert_eq!(s.also_rules, DEFAULT_SANDBOX_RULES);
+    assert!(s.also_rules.is_empty());
+    assert_eq!(s.also_signals, DEFAULT_SANDBOX_SIGNALS);
+    assert_eq!(s.max_time, 0);
     assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("auto", "auto"));
     assert!(!s.allow_shared_kernel);
     assert_eq!(
@@ -517,7 +573,17 @@ fn sandbox_and_serve_values_are_checked() {
         ("[sandbox]\nmemory = \"lots\"", "sandbox.memory"),
         ("[sandbox]\nmemory = \"0g\"", "sandbox.memory"),
         ("[sandbox]\ndisk = \"big\"", "is not a size"),
-        ("[sandbox]\nmax_files = -1", "sandbox.max_files"),
+        ("[sandbox]\nmax_time = \"a while\"", "is not a duration"),
+        ("[sandbox]\nselect = \"inscope\"", "sandbox.select"),
+        (
+            "[sandbox]\nalso_signals = [\"a*b*\"]",
+            "sandbox.also_signals",
+        ),
+        ("[sandbox]\nalso_signals = [\"\"]", "sandbox.also_signals"),
+        (
+            "[sandbox]\nmax_files = 3",
+            "unknown key `sandbox.max_files`",
+        ),
         (
             "[serve]\nbind = \"0.0.0.0\"",
             "serve.bind: 0.0.0.0 is not a loopback address",
@@ -536,6 +602,11 @@ fn sandbox_and_serve_values_are_checked() {
         c.apply_set("serve.bind=\"10.0.0.1\"", Path::new("/"))
             .is_err()
     );
+    c.apply_set("sandbox.select=in-scope", Path::new("/"))
+        .unwrap();
+    assert_eq!(c.sandbox.select, SandboxSelect::InScope);
+    c.apply_set("sandbox.max_time=8h", Path::new("/")).unwrap();
+    assert_eq!(c.sandbox.max_time, 8 * 3600);
     c.apply_set("sandbox.select=all", Path::new("/")).unwrap();
     assert_eq!(c.sandbox.select, SandboxSelect::All);
     c.apply_set("sandbox.disk=\"2GiB\"", Path::new("/"))
@@ -561,31 +632,42 @@ fn sandbox_selection_needs_the_static_findings_when_suspicious() {
 }
 
 #[test]
-fn sandbox_rules_match_exactly_or_by_prefix() {
+fn sandbox_selection_by_rules_and_signals() {
     let s = Sandbox::default();
-    for (rule, want) in [
-        ("FM-001", false),
-        ("FM-005", true),
-        ("FM-007", false),
-        ("FM-012", true),
-        ("FM-013", false),
-        ("FM-063", true),
-        ("FM-073", true),
-        ("FM-070", false),
-        ("FM-0", false),
-        ("XX-001", false),
+    // no rule ids by default: the archive signals select
+    assert!(!s.matches_rule("FM-060"));
+    let sig = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    for (signals, want) in [
+        (sig(&["container:zip"]), true),
+        (sig(&["unpack:closed"]), true),
+        (sig(&["disguised:archive"]), true),
+        (sig(&["trailing:archive"]), true),
+        (sig(&["pdf:embedded-file"]), true),
+        (sig(&["pdf:uninspected"]), true),
+        (sig(&["disguised:executable"]), false),
+        (sig(&["pdf:javascript"]), false),
+        (Vec::new(), false),
     ] {
-        assert_eq!(s.matches_rule(rule), want, "{rule}");
+        assert_eq!(s.matches_signals(&signals), want, "{signals:?}");
     }
-    assert!(
-        s.describe_selection()
-            .starts_with("suspicious: a static finding of at least medium")
-    );
-    let none = Sandbox {
-        also_rules: Vec::new(),
+    let by_id = Sandbox {
+        also_rules: vec!["FM-06*".into(), "FM-005".into()],
         ..Sandbox::default()
     };
-    assert!(!none.matches_rule("FM-060"));
+    for (rule, want) in [
+        ("FM-005", true),
+        ("FM-063", true),
+        ("FM-0", false),
+        ("FM-070", false),
+        ("XX-001", false),
+    ] {
+        assert_eq!(by_id.matches_rule(rule), want, "{rule}");
+    }
+    assert!(wildcard("*:archive", "embedded:archive"));
+    assert!(!wildcard("*:archive", "archive"));
+    assert!(s.describe_selection().starts_with(
+        "suspicious: a static finding of at least medium severity, or of the signals *:archive"
+    ));
 }
 
 #[test]

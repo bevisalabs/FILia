@@ -115,6 +115,8 @@ struct State {
     /// high, medium, low, info
     by_severity: [u64; 4],
     sandbox: Option<LiveSandbox>,
+    /// Phase 5 under way: files done, files selected.
+    sandbox_progress: (u64, u64),
 }
 
 struct Inner {
@@ -198,7 +200,7 @@ pub struct SeverityCounts {
 /// Phase 5 on the page.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LiveSandbox {
-    /// `not-available`, `done` or `failed`.
+    /// `done`, `partial`, `not-run` or `failed` (as in the result).
     pub status: String,
     pub message: String,
     pub selected: u64,
@@ -268,6 +270,7 @@ impl Live {
                 findings_total: 0,
                 by_severity: [0; 4],
                 sandbox: None,
+                sandbox_progress: (0, 0),
             }),
             result: OnceLock::new(),
         }))
@@ -315,6 +318,11 @@ impl Live {
     /// Phase 5 starts.
     pub fn sandbox_started(&self) {
         self.state().stage = Stage::Sandbox;
+    }
+
+    /// Phase 5: `done` of `total` selected files are through the sandbox.
+    pub fn sandbox_progress(&self, done: u64, total: u64) {
+        self.state().sandbox_progress = (done, total);
     }
 
     /// Phase 5 is over.
@@ -434,12 +442,25 @@ impl Live {
                 key: "sandbox",
                 label: "Sandbox",
                 state,
-                done: st.sandbox.as_ref().map_or(0, |s| s.selected),
-                total: 0,
+                done: st
+                    .sandbox
+                    .as_ref()
+                    .map_or(st.sandbox_progress.0, |s| s.selected),
+                total: if st.sandbox.is_none() {
+                    st.sandbox_progress.1
+                } else {
+                    0
+                },
                 bytes: 0,
                 total_bytes: 0,
                 elapsed_ms: 0,
-                fraction: (state == "done").then_some(1.0),
+                fraction: match state {
+                    "done" => Some(1.0),
+                    "running" if st.sandbox_progress.1 > 0 => {
+                        Some(st.sandbox_progress.0 as f64 / st.sandbox_progress.1 as f64)
+                    }
+                    _ => None,
+                },
                 rate: None,
                 rate_unit: "files/s",
                 eta_secs: None,

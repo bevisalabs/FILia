@@ -147,6 +147,10 @@ pub enum Scope {
     /// Photos, videos, PDFs and archives by content, every file by name.
     #[default]
     Media,
+    /// Every file identified by content (its first bytes are a known
+    /// format: photo, video, PDF, archive, program), whatever its extension,
+    /// besides those of `media`; every file by name.
+    Content,
     /// Every file by name and content.
     All,
 }
@@ -233,14 +237,17 @@ pub struct Toggle {
 
 /// Which files phase 5 (the sandbox) opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum SandboxSelect {
     /// Files with a static finding of at least `min_severity`, or of one of
-    /// `also_rules` (needs `inspect.enabled`).
+    /// `also_rules` / `also_signals` (needs `inspect.enabled`).
     #[default]
     Suspicious,
     /// Archives, compressed files and PDFs, by their first bytes.
     Containers,
+    /// Every archive, PDF and media file the inspection reads by content
+    /// (`inspect.scope`); files not fully inspected and flagged ones first.
+    InScope,
     /// Every file.
     All,
 }
@@ -250,6 +257,7 @@ impl SandboxSelect {
         match self {
             Self::Suspicious => "suspicious",
             Self::Containers => "containers",
+            Self::InScope => "in-scope",
             Self::All => "all",
         }
     }
@@ -290,14 +298,31 @@ impl MinSeverity {
 /// The programs the sandbox can open files with (`filia sandbox open --tool`).
 pub const SANDBOX_TOOLS: &[&str] = &["unzip", "7z", "bsdtar", "unrar", "pdfdetach", "pdftotext"];
 
-/// Rules whose findings send a file to the sandbox at any severity, by
-/// default the archive findings: an archive disguised as a photo, appended
-/// to one or inside its metadata, archives and compressed files (FM-060…),
-/// files attached to PDFs. (Disguised programs and documents are high
-/// findings anyway; incomplete checks — an archive not opened or a PDF not
-/// fully checked (FM-066), a guard stop (FM-024), an encrypted PDF (FM-078) —
-/// are medium, so `min_severity = "medium"` selects them.)
-pub const DEFAULT_SANDBOX_RULES: &[&str] = &["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"];
+/// Signals whose findings send a file to the sandbox at any severity, by
+/// default those of archives: an archive disguised as a photo, appended to
+/// one or inside its metadata (`*:archive`), archives and compressed files
+/// and everything about unpacking them, also archives not opened
+/// (`container:*`, `unpack:*`), files attached to PDFs and PDFs not fully
+/// checked. Signals are the facts behind the rules (`signals = […]` in the
+/// rule files), so the selection follows the rules when their ids change.
+pub const DEFAULT_SANDBOX_SIGNALS: &[&str] = &[
+    "*:archive",
+    "container:*",
+    "unpack:*",
+    "pdf:embedded-file",
+    "pdf:uninspected",
+];
+
+/// Whether `text` matches `pattern`, where one `*` matches any run of
+/// characters.
+pub fn wildcard(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((pre, post)) => {
+            text.len() >= pre.len() + post.len() && text.starts_with(pre) && text.ends_with(post)
+        }
+    }
+}
 
 /// `[sandbox]`: phase 5, after the static scan: open the selected files with
 /// the real programs in throw-away VMs or containers (the `filia sandbox`
@@ -310,16 +335,21 @@ pub struct Sandbox {
     /// `select = "suspicious"`: files with a finding at least this severe.
     pub min_severity: MinSeverity,
     /// `select = "suspicious"`: also files with a finding of one of these
-    /// rules, at any severity. A trailing `*` matches any rest of the id.
+    /// rules, at any severity. A `*` matches any rest of the id.
     pub also_rules: Vec<String>,
-    /// At most this many files go to the sandbox (the most severe first);
-    /// 0 = no limit.
-    pub max_files: u64,
+    /// `select = "suspicious"`: also files with a finding raised by one of
+    /// these signals, at any severity (`*` matches any part).
+    pub also_signals: Vec<String>,
+    /// Time budget of the phase: no file is started after it (those in
+    /// progress finish); the files not reached are listed. 0 = no limit.
+    #[serde(deserialize_with = "de_max_time")]
+    pub max_time: u64,
     /// `"auto"` (docker when Kata Containers is installed, since Kata does not
     /// support Podman; else podman if it answers, else docker), `"podman"`, `"docker"`.
     pub engine: String,
-    /// OCI runtime: `"auto"` (Kata Containers, a VM per run), or a name such
-    /// as `"kata"`, `"runsc"` (gVisor), `"runc"`.
+    /// OCI runtime: `"auto"` (Kata Containers if the engine has it, else
+    /// gVisor, else the engine's default), or a name such as `"kata"`,
+    /// `"runsc"` (gVisor), `"runc"`.
     pub runtime: String,
     /// Also run without a VM per run (gVisor or the host kernel).
     pub allow_shared_kernel: bool,
@@ -333,7 +363,7 @@ pub struct Sandbox {
     /// Stop a run that writes more than this many bytes; 0 = no limit.
     #[serde(deserialize_with = "de_disk")]
     pub disk: u64,
-    /// Runs at the same time; 0 = number of CPUs.
+    /// Runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB), at least 1.
     pub parallel: usize,
 }
 
@@ -343,11 +373,12 @@ impl Default for Sandbox {
             enabled: false,
             select: SandboxSelect::Suspicious,
             min_severity: MinSeverity::Medium,
-            also_rules: DEFAULT_SANDBOX_RULES
+            also_rules: Vec::new(),
+            also_signals: DEFAULT_SANDBOX_SIGNALS
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-            max_files: 0,
+            max_time: 0,
             engine: "auto".into(),
             runtime: "auto".into(),
             allow_shared_kernel: false,
@@ -363,27 +394,43 @@ impl Default for Sandbox {
 impl Sandbox {
     /// Whether a finding of `rule` matches `also_rules`.
     pub fn matches_rule(&self, rule: &str) -> bool {
-        self.also_rules.iter().any(|p| match p.strip_suffix('*') {
-            Some(prefix) => rule.starts_with(prefix),
-            None => rule == p,
-        })
+        self.also_rules.iter().any(|p| wildcard(p, rule))
     }
 
-    /// The selection in words, e.g. "suspicious: a finding of at least
-    /// medium severity, or of FM-00*, FM-06*".
+    /// Whether one of `signals` matches `also_signals`.
+    pub fn matches_signals(&self, signals: &[String]) -> bool {
+        self.also_signals
+            .iter()
+            .any(|p| signals.iter().any(|s| wildcard(p, s)))
+    }
+
+    /// The selection in words, e.g. "suspicious: a static finding of at
+    /// least medium severity, or of the signals *:archive, unpack:*".
     pub fn describe_selection(&self) -> String {
         match self.select {
-            SandboxSelect::Suspicious if self.also_rules.is_empty() => format!(
-                "suspicious: a static finding of at least {} severity",
-                self.min_severity.as_str()
-            ),
-            SandboxSelect::Suspicious => format!(
-                "suspicious: a static finding of at least {} severity, or of {}",
-                self.min_severity.as_str(),
-                self.also_rules.join(", ")
-            ),
+            SandboxSelect::Suspicious => {
+                let mut also = Vec::new();
+                if !self.also_rules.is_empty() {
+                    also.push(format!("of the rules {}", self.also_rules.join(", ")));
+                }
+                if !self.also_signals.is_empty() {
+                    also.push(format!("of the signals {}", self.also_signals.join(", ")));
+                }
+                let mut t = format!(
+                    "suspicious: a static finding of at least {} severity",
+                    self.min_severity.as_str()
+                );
+                if !also.is_empty() {
+                    t.push_str(", or ");
+                    t.push_str(&also.join(" or "));
+                }
+                t
+            }
             SandboxSelect::Containers => {
                 "containers: archives, compressed files and PDFs".to_string()
+            }
+            SandboxSelect::InScope => {
+                "in-scope: every archive, PDF and media file inspected by content, not fully inspected and flagged ones first".to_string()
             }
             SandboxSelect::All => "all files".to_string(),
         }
@@ -461,7 +508,8 @@ pub const KEYS: &[&str] = &[
     "sandbox.select",
     "sandbox.min_severity",
     "sandbox.also_rules",
-    "sandbox.max_files",
+    "sandbox.also_signals",
+    "sandbox.max_time",
     "sandbox.engine",
     "sandbox.runtime",
     "sandbox.allow_shared_kernel",
@@ -562,6 +610,13 @@ fn de_sandbox_timeout<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> 
     d.deserialize_any(NumberOrText(
         parse_duration,
         "a duration: seconds or \"5m\"",
+    ))
+}
+
+fn de_max_time<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_duration,
+        "a duration: seconds or \"8h\"; 0 = no limit",
     ))
 }
 
@@ -898,10 +953,22 @@ impl Config {
             }
         }
         for r in &sb.also_rules {
-            let id = r.strip_suffix('*').unwrap_or(r);
+            let id = r.replacen('*', "", 1);
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return Err(format!(
                     "sandbox.also_rules: {r:?} is not a rule id (e.g. \"FM-063\", or \"FM-06*\" for every id that starts so)"
+                ));
+            }
+        }
+        for r in &sb.also_signals {
+            let sig = r.replacen('*', "", 1);
+            if sig.is_empty()
+                || !sig
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))
+            {
+                return Err(format!(
+                    "sandbox.also_signals: {r:?} is not a signal (e.g. \"unpack:closed\", or \"unpack:*\"; one * at most)"
                 ));
             }
         }
@@ -1082,7 +1149,7 @@ impl Config {
             && !self.inspect.enabled
         {
             v.push(
-                "sandbox.select = \"suspicious\" needs the static findings: set inspect.enabled = true, or select \"containers\" or \"all\""
+                "sandbox.select = \"suspicious\" needs the static findings: set inspect.enabled = true, or select \"containers\", \"in-scope\" or \"all\""
                     .to_string(),
             );
         }
@@ -1143,24 +1210,103 @@ impl Config {
 /// The starting points of `filia config init`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preset {
-    /// Duplicates only (the built-in defaults, as without a file).
+    /// For a dedicated analysis machine (the default of `filia config
+    /// init`): every file identified by content, archives unpacked, YARA,
+    /// then phase 5: every archive, PDF and media file in scope opened in
+    /// the sandbox (Docker with Kata Containers, a VM per run), within 8
+    /// hours.
+    #[default]
+    Analysis,
+    /// Duplicates only (the built-in defaults, as without a file): the
+    /// desktop duplicate finder.
     Duplicates,
     /// Duplicates and the anomaly checks of photos, videos, PDFs and archives
-    /// (archives not unpacked). The suggestion of `filia config init`.
-    #[default]
+    /// (archives not unpacked).
     Inspect,
     /// Every file checked by content, archives unpacked.
     Thorough,
 }
 
-impl Preset {
+/// The keys a preset sets; every other key keeps its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresetSettings {
     /// `inspect.enabled`, `inspect.scope`, `inspect.open_archives`.
-    fn settings(self) -> (bool, &'static str, bool) {
+    pub inspect: bool,
+    pub scope: &'static str,
+    pub open_archives: bool,
+    /// `sandbox.enabled`, `select`, `max_time` (seconds), `engine`, `runtime`.
+    pub sandbox: bool,
+    pub select: &'static str,
+    pub max_time: u64,
+    pub engine: &'static str,
+    pub runtime: &'static str,
+}
+
+impl Preset {
+    /// Every preset, the default first.
+    pub const ALL: [Preset; 4] = [
+        Preset::Analysis,
+        Preset::Duplicates,
+        Preset::Inspect,
+        Preset::Thorough,
+    ];
+
+    pub fn as_str(self) -> &'static str {
         match self {
-            Preset::Duplicates => (false, "media", false),
-            Preset::Inspect => (true, "media", false),
-            Preset::Thorough => (true, "all", true),
+            Preset::Analysis => "analysis",
+            Preset::Duplicates => "duplicates",
+            Preset::Inspect => "inspect",
+            Preset::Thorough => "thorough",
         }
+    }
+
+    pub fn settings(self) -> PresetSettings {
+        let off = PresetSettings {
+            inspect: false,
+            scope: "media",
+            open_archives: false,
+            sandbox: false,
+            select: "suspicious",
+            max_time: 0,
+            engine: "auto",
+            runtime: "auto",
+        };
+        match self {
+            Preset::Duplicates => off,
+            Preset::Inspect => PresetSettings {
+                inspect: true,
+                ..off
+            },
+            Preset::Thorough => PresetSettings {
+                inspect: true,
+                scope: "all",
+                open_archives: true,
+                ..off
+            },
+            Preset::Analysis => PresetSettings {
+                inspect: true,
+                scope: "content",
+                open_archives: true,
+                sandbox: true,
+                select: "in-scope",
+                max_time: 8 * 3600,
+                engine: "docker",
+                runtime: "kata",
+            },
+        }
+    }
+}
+
+/// A duration as written in a file: `"8h"`, `"90m"`, `"45s"`, or `0`.
+fn duration_value(s: u64) -> String {
+    if s == 0 {
+        "0".into()
+    } else if s.is_multiple_of(3600) {
+        format!("\"{}h\"", s / 3600)
+    } else if s.is_multiple_of(60) {
+        format!("\"{}m\"", s / 60)
+    } else {
+        format!("\"{s}s\"")
     }
 }
 
@@ -1190,15 +1336,16 @@ fn toml_str(s: &str) -> String {
 /// line of explanation each. Every other key keeps its default
 /// (`filia config show` lists them, `filia config init --full` explains them).
 pub fn starter(s: &Starter) -> String {
-    let (enabled, scope, open) = s.preset.settings();
-    let mut t = String::from(
-        "# FILia scan configuration, written by `filia config init`.\n\
+    let p = s.preset.settings();
+    let mut t = format!(
+        "# FILia scan configuration, written by `filia config init` (profile {}).\n\
          # `filia scan` in this folder uses it automatically; elsewhere: filia scan -c FILE.\n\
          # Check it after a change:  filia config check\n\
          # Every setting in effect:  filia config show\n\
          # Every setting explained:  filia config init --full -o -\n\
          version = 1\n\n[scan]\n\
          # The folders to scan; duplicates are found across all of them.\n",
+        s.preset.as_str()
     );
     if s.paths.is_empty() {
         t.push_str("# e.g. paths = [\"~/Pictures\", \"/mnt/backup/Pictures\"]\n");
@@ -1225,19 +1372,79 @@ pub fn starter(s: &Starter) -> String {
     t.push_str("\n[inspect]                       # check files for hidden content\n");
     t.push_str(&kv(
         "enabled",
-        &enabled.to_string(),
+        &p.inspect.to_string(),
         "false: duplicates only",
     ));
     t.push_str(&kv(
         "scope",
-        &format!("\"{scope}\""),
-        "\"media\": photos, videos, PDFs, archives; \"all\": every file",
+        &format!("\"{}\"", p.scope),
+        "\"media\": photos, videos, PDFs, archives; \"content\": every file identified by content, whatever its extension; \"all\": every file",
     ));
     t.push_str(&kv(
         "open_archives",
-        &open.to_string(),
-        "unpack archives too (riskier: no sandbox yet)",
+        &p.open_archives.to_string(),
+        "unpack archives and PDF attachments and check what is inside",
     ));
+    if s.preset == Preset::Analysis {
+        t.push_str(&kv(
+            "time_limit",
+            "\"5m\"",
+            "per file, with everything inside it",
+        ));
+        t.push_str(&kv(
+            "temp_limit",
+            "\"64GiB\"",
+            "temporary disk space per file while unpacking",
+        ));
+        t.push_str(
+            "\n[inspect.yara]                  # YARA rule sets installed with `filia models`\n",
+        );
+        t.push_str(&kv(
+            "enabled",
+            "true",
+            "without installed rule sets nothing changes",
+        ));
+    }
+    t.push_str(
+        "\n[sandbox]                       # phase 5: open files with the real programs in throw-away VMs\n",
+    );
+    t.push_str(&kv(
+        "enabled",
+        &p.sandbox.to_string(),
+        "needs a container engine and the image: filia sandbox check / build",
+    ));
+    if p.sandbox {
+        t.push_str(&kv(
+            "select",
+            &format!("\"{}\"", p.select),
+            "every archive, PDF and media file in scope; not fully inspected and flagged first",
+        ));
+        t.push_str(&kv(
+            "max_time",
+            &duration_value(p.max_time),
+            "time budget; files not reached are listed in the result",
+        ));
+        t.push_str(&kv(
+            "engine",
+            &format!("\"{}\"", p.engine),
+            "\"docker\" or \"podman\"",
+        ));
+        t.push_str(&kv(
+            "runtime",
+            &format!("\"{}\"", p.runtime),
+            "Kata Containers: a VM per run",
+        ));
+        t.push_str(&kv(
+            "allow_shared_kernel",
+            "false",
+            "true: also run without a VM per run (gVisor or the host kernel)",
+        ));
+        t.push_str(&kv(
+            "parallel",
+            "0",
+            "runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB)",
+        ));
+    }
     t.push_str("\n[serve]\n");
     t.push_str(&kv(
         "enabled",
@@ -1252,11 +1459,20 @@ const TEMPLATE: &str = include_str!("template.toml");
 /// The full commented configuration file of `filia config init --full`:
 /// every key with its explanation and default, and the preset's settings.
 pub fn template(preset: Preset) -> String {
-    let (enabled, scope, open) = preset.settings();
+    let p = preset.settings();
     TEMPLATE
-        .replace("{{enabled}}", &enabled.to_string())
-        .replace("{{scope}}", scope)
-        .replace("{{open_archives}}", &open.to_string())
+        .replace("{{preset}}", preset.as_str())
+        .replace("{{enabled}}", &p.inspect.to_string())
+        .replace("{{scope}}", p.scope)
+        .replace("{{open_archives}}", &p.open_archives.to_string())
+        .replace("{{sandbox}}", &p.sandbox.to_string())
+        .replace("{{select}}", p.select)
+        .replace(
+            "{{max_time}}",
+            &format!("{:<21}", duration_value(p.max_time)),
+        )
+        .replace("{{engine}}", &format!("{:<22}", format!("{}\"", p.engine)))
+        .replace("{{runtime}}", p.runtime)
 }
 
 #[cfg(test)]

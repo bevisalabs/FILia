@@ -58,6 +58,7 @@
     const parts: string[] = [];
     if (p.key === "sandbox") {
       if (p.state === "done") parts.push(`${num(p.done)} ${p.done === 1 ? "file" : "files"} selected`);
+      else if (p.state === "running" && p.total) parts.push(`${num(p.done)} / ${num(p.total)} files opened`);
       return parts;
     }
     parts.push(p.total ? `${num(p.done)} / ${num(p.total)} files` : `${num(p.done)} files`);

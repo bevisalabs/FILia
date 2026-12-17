@@ -195,6 +195,7 @@ pub fn check_inspect(e: &Effective) -> Result<()> {
 pub fn scope(c: &Config) -> filia_inspect::Scope {
     match c.inspect.scope {
         filia_config::Scope::Media => filia_inspect::Scope::Media,
+        filia_config::Scope::Content => filia_inspect::Scope::Content,
         filia_config::Scope::All => filia_inspect::Scope::All,
     }
 }
@@ -236,7 +237,10 @@ enum Sub {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum PresetArg {
-    /// Duplicates only.
+    /// A dedicated analysis machine: every file identified by content, archives unpacked, YARA,
+    /// then archives, PDFs and media opened in the sandbox (Docker, Kata Containers), 8 h at most.
+    Analysis,
+    /// Duplicates only (the desktop duplicate finder).
     Duplicates,
     /// Duplicates, and photos, videos, PDFs and archives checked for hidden content (archives not unpacked).
     Inspect,
@@ -247,6 +251,7 @@ enum PresetArg {
 impl From<PresetArg> for Preset {
     fn from(p: PresetArg) -> Self {
         match p {
+            PresetArg::Analysis => Preset::Analysis,
             PresetArg::Duplicates => Preset::Duplicates,
             PresetArg::Inspect => Preset::Inspect,
             PresetArg::Thorough => Preset::Thorough,
@@ -263,7 +268,7 @@ the browser; Enter accepts each suggestion. Otherwise it writes the file without
 struct InitArgs {
     /// Folders to scan (`scan.paths`); relative ones are taken from the current folder.
     paths: Vec<PathBuf>,
-    /// What to look for [default: inspect].
+    /// What to look for [default: analysis].
     #[arg(long, value_enum)]
     preset: Option<PresetArg>,
     /// File to write (`-`: standard output).
@@ -380,6 +385,13 @@ fn init(a: InitArgs) -> Result<()> {
     } else {
         format!("filia scan -c {}", a.output.display())
     };
+    if starter.preset.settings().sandbox {
+        eprintln!(
+            "The sandbox (phase 5) is on: once on this machine, `filia sandbox check` shows whether it can run \
+             (Docker with Kata Containers) and `filia sandbox build` makes its image. Without them the scan \
+             still writes the static result, says that the dynamic check did not run, and exits with status 1."
+        );
+    }
     if starter.paths.is_empty() {
         eprintln!(
             "Next: {scan} FOLDER   (or put the folders into scan.paths in {}, then: {scan})",
