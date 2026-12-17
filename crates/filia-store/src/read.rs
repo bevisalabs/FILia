@@ -19,6 +19,9 @@ const MAX_PAIR_FILES: u64 = 10_000;
 pub struct Store {
     conn: Connection,
     version: u32,
+    /// The private copy `conn` reads, for [`Store::open_snapshot`]. Declared
+    /// after `conn` so the connection is closed before the copy is deleted.
+    _snapshot: Option<tempfile::TempPath>,
 }
 
 const FILE_COLS: &str = "f.id, f.display, f.folder_id, f.size, f.mtime, f.full_md5, f.full_dup,
@@ -191,7 +194,33 @@ impl Store {
                 expected: SCHEMA_VERSION,
             });
         };
-        Ok(Self { conn, version })
+        Ok(Self {
+            conn,
+            version,
+            _snapshot: None,
+        })
+    }
+
+    /// Opens a private copy of `path`, deleted when the store is dropped.
+    /// The file at `path` is not kept open, so it can be replaced while the
+    /// copy is read: Windows refuses to rename a file over one that is open.
+    pub fn open_snapshot(path: &Path) -> Result<Self> {
+        let tmp = tempfile::Builder::new().prefix("filia-view-").tempfile()?;
+        let tmp = tmp.into_temp_path();
+        std::fs::copy(path, &tmp)?;
+        let mut store = Self::open(&tmp)?;
+        store._snapshot = Some(tmp);
+        Ok(store)
+    }
+
+    /// How `filia serve` opens a result file that a rescan may replace: on
+    /// Windows a private copy ([`Store::open_snapshot`]), elsewhere the file.
+    pub fn open_replaceable(path: &Path) -> Result<Self> {
+        if cfg!(windows) {
+            Self::open_snapshot(path)
+        } else {
+            Self::open(path)
+        }
     }
 
     /// Layout version of the opened file.
@@ -237,6 +266,45 @@ impl Store {
             .map(|b| b.map(|b| from_bytes(&b)))
             .collect::<rusqlite::Result<_>>()?;
         Ok(v)
+    }
+
+    /// The configuration stored with the result; `None` for results of FILia
+    /// 0.1, which did not record it.
+    pub fn config_record(&self) -> Result<Option<filia_core::ConfigRecord>> {
+        let Some(toml) = self.meta_opt("config.toml")? else {
+            return Ok(None);
+        };
+        Ok(Some(filia_core::ConfigRecord {
+            toml,
+            sha256: self.meta_opt("config.sha256")?.unwrap_or_default(),
+            inspect_sha256: self.meta_opt("config.inspect_sha256")?.unwrap_or_default(),
+            source: self
+                .json_meta("config.source")?
+                .unwrap_or(filia_core::ConfigSource {
+                    kind: "unknown".into(),
+                    path: None,
+                    sha256: None,
+                    overrides: Vec::new(),
+                }),
+        }))
+    }
+
+    /// The stored configuration for display, with its values as JSON.
+    pub fn config_view(&self) -> Result<Option<ConfigView>> {
+        let Some(c) = self.config_record()? else {
+            return Ok(None);
+        };
+        let values = toml::from_str::<toml::Table>(&c.toml)
+            .ok()
+            .and_then(|t| serde_json::to_value(t).ok())
+            .unwrap_or(serde_json::Value::Null);
+        Ok(Some(ConfigView {
+            toml: c.toml,
+            values,
+            sha256: c.sha256,
+            inspect_sha256: c.inspect_sha256,
+            source: c.source,
+        }))
     }
 
     /// Counts of the inspection add-on, if it ran.
@@ -604,6 +672,9 @@ impl Store {
             hasher: self.meta("hasher")?,
             prefix_size: self.meta_u64("prefix_size")?,
             created_unix: self.meta_u64("created_unix")?,
+            started_ns: self.meta_opt("started_ns")?.and_then(|v| v.parse().ok()),
+            finished_ns: self.meta_opt("finished_ns")?.and_then(|v| v.parse().ok()),
+            config: self.config_view()?,
             roots: self.roots_display()?,
             exclude: self.json_meta("exclude")?.unwrap_or_default(),
             ignore_files: self.display_list("ignore_files")?,
@@ -612,7 +683,37 @@ impl Store {
             inspection: self.inspection_summary()?,
             top_groups,
             top_pairs,
+            sandbox: self.sandbox_view()?,
         })
+    }
+
+    /// Phase 5 as stored, with the paths of its files.
+    pub fn sandbox_view(&self) -> Result<Option<crate::view::SandboxView>> {
+        let Some(p) = self.json_meta::<filia_core::SandboxPhase>("sandbox")? else {
+            return Ok(None);
+        };
+        let mut files = Vec::new();
+        for f in p.files.iter().take(crate::view::SandboxView::MAX_FILES) {
+            let path = self
+                .file_location(f.file as u64)?
+                .map(|l| l.display)
+                .unwrap_or_default();
+            files.push(crate::view::SandboxFileRow {
+                file_id: f.file as u64,
+                path,
+                reason: f.reason.clone(),
+                outcome: f.outcome.clone(),
+            });
+        }
+        Ok(Some(crate::view::SandboxView {
+            select: p.select,
+            selection: p.selection,
+            status: p.status,
+            message: p.message,
+            matched: p.matched,
+            total: p.files.len() as u64,
+            files,
+        }))
     }
 
     pub fn groups(&self, q: &GroupQuery) -> Result<Page<GroupRow>> {
@@ -1422,6 +1523,10 @@ impl Store {
                 .meta_opt("started_ns")?
                 .map(|v| v.parse().map_err(|_| corrupt("started_ns")))
                 .transpose()?,
+            finished_ns: self
+                .meta_opt("finished_ns")?
+                .map(|v| v.parse().map_err(|_| corrupt("finished_ns")))
+                .transpose()?,
             roots,
             exclude: self.json_meta("exclude")?.unwrap_or_default(),
             ignore_files: self.path_list("ignore_files")?,
@@ -1434,6 +1539,8 @@ impl Store {
             stats: self.stats()?,
             changes,
             inspection: self.load_inspection()?,
+            config: self.config_record()?,
+            sandbox: self.json_meta("sandbox")?,
         })
     }
 

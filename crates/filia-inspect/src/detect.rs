@@ -73,12 +73,29 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
     if starts(b"\x97JB2\r\n\x1a\n") {
         return Some("jbig2");
     }
-    if starts(b"PK\x03\x04")
-        || starts(b"Rar!\x1a\x07")
-        || starts(b"7z\xbc\xaf\x27\x1c")
-        || starts(&[0x1F, 0x8B])
-    {
-        return Some("archive");
+    if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") || starts(b"PK\x07\x08") {
+        return Some("zip");
+    }
+    if starts(b"Rar!\x1a\x07") {
+        return Some("rar");
+    }
+    if starts(b"7z\xbc\xaf\x27\x1c") {
+        return Some("7z");
+    }
+    if starts(&[0x1F, 0x8B]) {
+        return Some("gzip");
+    }
+    if starts(b"BZh") && h.get(3).is_some_and(|c| (b'1'..=b'9').contains(c)) {
+        return Some("bzip2");
+    }
+    if starts(b"\xFD7zXZ\0") {
+        return Some("xz");
+    }
+    if starts(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        return Some("zstd");
+    }
+    if at(257, b"ustar") {
+        return Some("tar");
     }
     if starts(b"\x7fELF")
         || starts(b"MZ")
@@ -86,6 +103,10 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
         || starts(&[0xFE, 0xED, 0xFA, 0xCE])
     {
         return Some("executable");
+    }
+    // old (V7) tar archives have no "ustar" mark: a header whose checksum is right
+    if v7_tar_header(h) {
+        return Some("tar");
     }
     // text formats: look at the first non-blank bytes, ignoring case
     let text = String::from_utf8_lossy(&h[..h.len().min(1024)]).to_ascii_lowercase();
@@ -114,16 +135,128 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// A tar header without the "ustar" mark (V7 tar): a name, octal numbers for
+/// mode and size, and a checksum that matches the header's bytes.
+fn v7_tar_header(h: &[u8]) -> bool {
+    if h.len() < 512 || h[0] == 0 {
+        return false;
+    }
+    let octal = |f: &[u8]| -> Option<u64> {
+        let f: &[u8] = {
+            let start = f.iter().position(|&c| c != b' ')?;
+            let end = f[start..]
+                .iter()
+                .position(|&c| c == 0 || c == b' ')
+                .map_or(f.len(), |e| start + e);
+            &f[start..end]
+        };
+        if f.is_empty() || !f.iter().all(|c| (b'0'..=b'7').contains(c)) {
+            return None;
+        }
+        u64::from_str_radix(std::str::from_utf8(f).ok()?, 8).ok()
+    };
+    // the name: printable up to its end, no control characters
+    let name_end = h[..100].iter().position(|&c| c == 0).unwrap_or(100);
+    if h[..name_end].iter().any(|&c| c < 0x20 || c == 0x7f) {
+        return false;
+    }
+    let (Some(_mode), Some(_size), Some(sum)) = (
+        octal(&h[100..108]),
+        octal(&h[124..136]),
+        octal(&h[148..156]),
+    ) else {
+        return false;
+    };
+    let actual: u64 = h[..512]
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            if (148..156).contains(&i) {
+                32
+            } else {
+                u64::from(c)
+            }
+        })
+        .sum();
+    sum == actual
+}
+
 pub fn class_of(t: &str) -> Class {
     match t {
         "jpeg" | "png" | "gif" | "webp" | "heic" | "avif" | "tiff" | "cr3" | "jxl" | "bmp" => {
             Class::Image
         }
         "mp4" | "mov" | "3gp" | "avi" | "matroska" | "mpeg" => Class::Video,
-        "djvu" | "pdf" | "postscript" | "jbig2" | "archive" | "executable" | "script" | "php"
-        | "mvg" | "svg" | "html" | "xml" => Class::Risky,
+        "djvu" | "pdf" | "postscript" | "jbig2" | "executable" | "script" | "php" | "mvg"
+        | "svg" | "html" | "xml" => Class::Risky,
+        t if is_container(t) => Class::Risky,
         _ => Class::Other,
     }
+}
+
+/// Archives and compressed files: FILia opens them and checks what is inside.
+pub fn is_container(t: &str) -> bool {
+    matches!(
+        t,
+        "zip" | "rar" | "7z" | "gzip" | "bzip2" | "xz" | "zstd" | "tar"
+    )
+}
+
+/// The signal suffix for a type in `disguised:<x>` and `trailing:<x>`:
+/// every archive or compressed format is an `archive` there.
+pub fn family(t: &str) -> &str {
+    if is_container(t) { "archive" } else { t }
+}
+
+/// Stage 1 fallback for content FILia's own table does not know: the name and
+/// kind the `file-format` crate (about 200 signatures) gives it, e.g.
+/// ("Windows Shortcut", "executable").
+pub fn identify(head: &[u8]) -> Option<(String, &'static str)> {
+    use file_format::{FileFormat, Kind};
+    let f = FileFormat::from_bytes(head);
+    if matches!(
+        f,
+        FileFormat::ArbitraryBinaryData | FileFormat::PlainText | FileFormat::Empty
+    ) {
+        return None;
+    }
+    let kind = match f.kind() {
+        Kind::Executable => "executable",
+        Kind::Archive | Kind::Compressed | Kind::Package | Kind::Disk => "archive",
+        Kind::Image => "image",
+        Kind::Video => "video",
+        Kind::Audio => "audio",
+        Kind::Document | Kind::Ebook | Kind::Presentation | Kind::Spreadsheet => "document",
+        _ => "other",
+    };
+    Some((f.name().to_string(), kind))
+}
+
+/// Extensions whose content is checked by default besides photos and videos:
+/// PDF (active content) and archives (opened, their contents checked).
+pub fn ext_in_scope(ext: &str) -> bool {
+    ext_class(ext) != Class::Other
+        || matches!(
+            ext,
+            "pdf"
+                | "zip"
+                | "7z"
+                | "rar"
+                | "tar"
+                | "gz"
+                | "tgz"
+                | "bz2"
+                | "tbz"
+                | "tbz2"
+                | "xz"
+                | "txz"
+                | "zst"
+                | "zstd"
+                | "tzst"
+                | "cbz"
+                | "cb7"
+                | "cbr"
+        )
 }
 
 /// The class an extension promises (lower case, without the dot).

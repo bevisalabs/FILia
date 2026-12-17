@@ -1,5 +1,6 @@
-//! Local, read-only HTTP server for one result file (`filia serve`) or for the
-//! latest results of several watched folder sets (`filia manager`).
+//! Local, read-only HTTP server for one result file (`filia serve`). When the
+//! file is replaced (a scheduled `filia scan --rescan`), the next request
+//! after at most a second opens the new one.
 //!
 //! Security model:
 //! * binds to loopback by default; every request must carry a `Host` header
@@ -7,12 +8,12 @@
 //! * a random 256-bit session token, handed over once via `/auth?token=…` and
 //!   then kept in an `HttpOnly; SameSite=Strict` cookie (other local users and
 //!   other web sites cannot read the API),
-//! * GET only; result files are opened read-only and the scanned files are never touched;
-//!   the manager's status is read-only too (watches are managed on the command line),
+//! * GET only; result files are opened read-only and the scanned files are never touched,
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
 use crate::evidence::{self, EvidenceQuery, FileWindow, FindingEvidence, StoredBytes};
 use crate::hexdiff::{self, BlockDiff, BlockQuery, HexDiff, HexQuery, HexSide};
+use crate::live::Live;
 use crate::page::{INDEX_HTML, server_csp};
 use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -24,8 +25,9 @@ use filia_store::Store;
 use filia_store::view::{ChangeQuery, FindingQuery, GroupQuery, PairQuery, SetQuery, SetRootQuery};
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 const COOKIE: &str = "filia_session";
 
@@ -49,8 +51,7 @@ pub struct ServeOptions {
     pub bind: IpAddr,
     /// 0 = pick a free port.
     pub port: u16,
-    /// Session token; `None` = a new random one. The manager keeps its token so
-    /// that its URL stays the same across restarts.
+    /// Session token; `None` = a new random one.
     pub token: Option<String>,
 }
 
@@ -67,37 +68,104 @@ impl Default for ServeOptions {
 /// A result file shared by concurrent requests.
 pub type SharedStore = Arc<Mutex<Store>>;
 
-/// What the server shows: one result file, or several named ones.
-pub trait Reports: Send + Sync + 'static {
-    /// The store for `name` (the `w` query parameter); `None` asks for the
-    /// single report of `filia serve`.
-    fn store(&self, name: Option<&str>) -> Option<SharedStore>;
-    /// Read-only status for `/api/manager`; `None` (`null`) outside the manager.
-    fn status(&self) -> Option<serde_json::Value> {
-        None
+/// What identifies the file at a path: replaced by a rename, it changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+fn identity(path: &Path) -> Option<Identity> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(Identity {
+        len: m.len(),
+        modified: m.modified().ok(),
+        #[cfg(unix)]
+        inode: {
+            use std::os::unix::fs::MetadataExt;
+            (m.dev(), m.ino())
+        },
+    })
+}
+
+/// How often the file's identity is checked, at most.
+const RECHECK: Duration = Duration::from_secs(1);
+
+struct Current {
+    store: SharedStore,
+    identity: Option<Identity>,
+    checked: Instant,
+}
+
+/// The single result file of `filia serve`. With a path, it is opened again
+/// when the file at that path is replaced (checked at most once a second).
+pub struct SingleReport {
+    path: Option<PathBuf>,
+    current: Mutex<Current>,
+}
+
+impl SingleReport {
+    /// A store that is never reopened.
+    pub fn fixed(store: Store) -> Self {
+        Self {
+            path: None,
+            current: Mutex::new(Current {
+                store: Arc::new(Mutex::new(store)),
+                identity: None,
+                checked: Instant::now(),
+            }),
+        }
+    }
+
+    /// Opens `path`; reopens it when it is replaced.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let identity = identity(path);
+        let store = Store::open_replaceable(path)?;
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+            current: Mutex::new(Current {
+                store: Arc::new(Mutex::new(store)),
+                identity,
+                checked: Instant::now(),
+            }),
+        })
+    }
+
+    /// The store, reopened first if the file was replaced. If the new file
+    /// cannot be opened (yet), the old one is kept.
+    pub fn store(&self) -> SharedStore {
+        let mut c = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(path) = &self.path
+            && c.checked.elapsed() >= RECHECK
+        {
+            c.checked = Instant::now();
+            let now = identity(path);
+            if now.is_some()
+                && now != c.identity
+                && let Ok(store) = Store::open_replaceable(path)
+            {
+                c.store = Arc::new(Mutex::new(store));
+                c.identity = now;
+            }
+        }
+        Arc::clone(&c.store)
     }
 }
 
-/// The single result file of `filia serve`.
-pub struct SingleReport(pub SharedStore);
-
-impl Reports for SingleReport {
-    fn store(&self, name: Option<&str>) -> Option<SharedStore> {
-        name.is_none().then(|| Arc::clone(&self.0))
-    }
+/// What the server shows: one result file, or a scan that is running and
+/// then its result (`filia scan --serve`).
+enum Source {
+    Report(SingleReport),
+    Live(Live),
 }
 
 struct AppState {
-    reports: Arc<dyn Reports>,
+    source: Source,
     token: String,
     /// Accepted `Host` header values.
     hosts: Vec<String>,
-}
-
-/// Selects a report of the manager: `?w=<name>`.
-#[derive(Deserialize)]
-struct Which {
-    w: Option<String>,
 }
 
 /// A bound, not yet running server.
@@ -126,18 +194,40 @@ fn allowed_hosts(addr: SocketAddr) -> Vec<String> {
     v
 }
 
+impl AppState {
+    /// The result file, if there is one yet.
+    fn store(&self) -> Option<SharedStore> {
+        match &self.source {
+            Source::Report(r) => Some(r.store()),
+            Source::Live(l) => l.result().map(SingleReport::store),
+        }
+    }
+}
+
+/// The answer while a scan runs and nothing is written yet.
+fn not_yet() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the scan is still running: the result is shown when it is written",
+    )
+        .into_response()
+}
+
 impl Server {
     /// Opens the result file and binds the listener.
     pub async fn bind(report: &Path, opts: &ServeOptions) -> Result<Self, Error> {
-        let store = Store::open(report)?;
-        Self::bind_reports(Arc::new(SingleReport(Arc::new(Mutex::new(store)))), opts).await
+        let reports = SingleReport::open(report)?;
+        Self::bind_source(Source::Report(reports), opts).await
     }
 
-    /// Binds the listener for any set of reports (used by the manager).
-    pub async fn bind_reports(
-        reports: Arc<dyn Reports>,
-        opts: &ServeOptions,
-    ) -> Result<Self, Error> {
+    /// Binds the listener for the live page of a running scan
+    /// (`filia scan --serve`); once [`Live::finish`] is called it shows the
+    /// result like [`Server::bind`].
+    pub async fn bind_live(live: Live, opts: &ServeOptions) -> Result<Self, Error> {
+        Self::bind_source(Source::Live(live), opts).await
+    }
+
+    async fn bind_source(source: Source, opts: &ServeOptions) -> Result<Self, Error> {
         let addr = SocketAddr::new(opts.bind, opts.port);
         let listener = tokio::net::TcpListener::bind(addr)
             .await
@@ -147,7 +237,7 @@ impl Server {
             Some(t) => t.clone(),
             None => random_token()?,
         };
-        let router = router_with(reports, token.clone(), allowed_hosts(addr));
+        let router = app(source, token.clone(), allowed_hosts(addr));
         Ok(Self {
             listener,
             router,
@@ -179,21 +269,27 @@ impl Server {
 
 /// The application for one result file; public for tests.
 pub fn router(store: Store, token: String, hosts: Vec<String>) -> Router {
-    router_with(
-        Arc::new(SingleReport(Arc::new(Mutex::new(store)))),
-        token,
-        hosts,
-    )
+    router_with(SingleReport::fixed(store), token, hosts)
 }
 
-/// The application for any set of reports; public for tests.
-pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>) -> Router {
+/// The application for a result file that may be reopened; public for tests.
+pub fn router_with(report: SingleReport, token: String, hosts: Vec<String>) -> Router {
+    app(Source::Report(report), token, hosts)
+}
+
+/// The application for a running scan (`filia scan --serve`); public for tests.
+pub fn router_live(live: Live, token: String, hosts: Vec<String>) -> Router {
+    app(Source::Live(live), token, hosts)
+}
+
+fn app(source: Source, token: String, hosts: Vec<String>) -> Router {
     let state = Arc::new(AppState {
-        reports,
+        source,
         token,
         hosts,
     });
     let api = Router::new()
+        .route("/live", get(live))
         .route("/overview", get(overview))
         .route("/groups", get(groups))
         .route("/groups/{id}", get(group))
@@ -201,7 +297,6 @@ pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>)
         .route("/pairs/{id}", get(pair))
         .route("/issues", get(issues))
         .route("/changes", get(changes))
-        .route("/manager", get(manager))
         .route("/sets", get(set_roots))
         .route("/sets/{id}", get(folder_set))
         .route("/files/{id}/copies", get(copies))
@@ -260,7 +355,7 @@ async fn require_session(State(st): State<Arc<AppState>>, req: Request, next: Ne
         Some(t) if same(t, &st.token) => next.run(req).await,
         _ => (
             StatusCode::UNAUTHORIZED,
-            "session required: open the URL printed by `filia serve` or `filia manager`",
+            "session required: open the URL printed by `filia serve` or `filia scan --serve`",
         )
             .into_response(),
     }
@@ -316,13 +411,13 @@ async fn auth(State(st): State<Arc<AppState>>, Query(q): Query<AuthQuery>) -> Re
 }
 
 /// Runs a store query on the blocking pool and maps errors to HTTP statuses.
-async fn query<T, F>(st: Arc<AppState>, which: Which, f: F) -> Response
+async fn query<T, F>(st: Arc<AppState>, f: F) -> Response
 where
     T: serde::Serialize + Send + 'static,
     F: FnOnce(&Store) -> filia_store::Result<Option<T>> + Send + 'static,
 {
-    let Some(store) = st.reports.store(which.w.as_deref()) else {
-        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+    let Some(store) = st.store() else {
+        return not_yet();
     };
     let res = tokio::task::spawn_blocking(move || {
         let store = store.lock().unwrap_or_else(|p| p.into_inner());
@@ -341,66 +436,66 @@ where
 }
 
 type St = State<Arc<AppState>>;
-type W = Query<Which>;
 
-async fn overview(State(st): St, Query(w): W) -> Response {
-    query(st, w, |s| s.overview().map(Some)).await
+/// The running scan (`filia scan --serve`); `null` for `filia serve`,
+/// where no scan runs.
+async fn live(State(st): St) -> Response {
+    match &st.source {
+        Source::Live(l) => Json(Some(l.status())).into_response(),
+        Source::Report(_) => Json(None::<crate::live::LiveStatus>).into_response(),
+    }
 }
 
-async fn groups(State(st): St, Query(w): W, Query(q): Query<GroupQuery>) -> Response {
-    query(st, w, move |s| s.groups(&q).map(Some)).await
+async fn overview(State(st): St) -> Response {
+    query(st, |s| s.overview().map(Some)).await
 }
 
-async fn group(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
-    query(st, w, move |s| s.group(id)).await
+async fn groups(State(st): St, Query(q): Query<GroupQuery>) -> Response {
+    query(st, move |s| s.groups(&q).map(Some)).await
 }
 
-async fn pairs(State(st): St, Query(w): W, Query(q): Query<PairQuery>) -> Response {
-    query(st, w, move |s| s.pairs(&q).map(Some)).await
+async fn group(State(st): St, UrlPath(id): UrlPath<u64>) -> Response {
+    query(st, move |s| s.group(id)).await
 }
 
-async fn pair(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
-    query(st, w, move |s| s.pair(id)).await
+async fn pairs(State(st): St, Query(q): Query<PairQuery>) -> Response {
+    query(st, move |s| s.pairs(&q).map(Some)).await
 }
 
-async fn issues(State(st): St, Query(w): W) -> Response {
-    query(st, w, |s| s.issues(10_000).map(Some)).await
+async fn pair(State(st): St, UrlPath(id): UrlPath<u64>) -> Response {
+    query(st, move |s| s.pair(id)).await
 }
 
-async fn changes(State(st): St, Query(w): W, Query(q): Query<ChangeQuery>) -> Response {
-    query(st, w, move |s| s.changes(&q).map(Some)).await
+async fn issues(State(st): St) -> Response {
+    query(st, |s| s.issues(10_000).map(Some)).await
 }
 
-/// The manager's status, or `null` for `filia serve` (not an error: the UI asks
-/// on every start which of the two it talks to).
-async fn manager(State(st): St) -> Response {
-    Json(st.reports.status()).into_response()
+async fn changes(State(st): St, Query(q): Query<ChangeQuery>) -> Response {
+    query(st, move |s| s.changes(&q).map(Some)).await
 }
 
-async fn set_roots(State(st): St, Query(w): W, Query(q): Query<SetRootQuery>) -> Response {
-    query(st, w, move |s| s.set_roots(&q).map(Some)).await
+async fn set_roots(State(st): St, Query(q): Query<SetRootQuery>) -> Response {
+    query(st, move |s| s.set_roots(&q).map(Some)).await
 }
 
 async fn folder_set(
     State(st): St,
-    Query(w): W,
     UrlPath(id): UrlPath<u64>,
     Query(q): Query<SetQuery>,
 ) -> Response {
-    query(st, w, move |s| s.folder_set(id, &q)).await
+    query(st, move |s| s.folder_set(id, &q)).await
 }
 
-async fn copies(State(st): St, Query(w): W, UrlPath(id): UrlPath<u64>) -> Response {
-    query(st, w, move |s| s.copies(id)).await
+async fn copies(State(st): St, UrlPath(id): UrlPath<u64>) -> Response {
+    query(st, move |s| s.copies(id)).await
 }
 
 async fn group_set(
     State(st): St,
-    Query(w): W,
     UrlPath(id): UrlPath<u64>,
     Query(q): Query<SetQuery>,
 ) -> Response {
-    query(st, w, move |s| s.group_set(id, &q)).await
+    query(st, move |s| s.group_set(id, &q)).await
 }
 
 type Fail = (StatusCode, String);
@@ -460,9 +555,9 @@ fn respond<T: serde::Serialize>(
 }
 
 /// Which blocks of two files of the report differ (reads both files).
-async fn blockdiff(State(st): St, Query(w): W, Query(q): Query<BlockQuery>) -> Response {
-    let Some(store) = st.reports.store(w.w.as_deref()) else {
-        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+async fn blockdiff(State(st): St, Query(q): Query<BlockQuery>) -> Response {
+    let Some(store) = st.store() else {
+        return not_yet();
     };
     let block = q.block.unwrap_or(65_536);
     if !block.is_power_of_two() || !(4096..=1 << 30).contains(&block) {
@@ -500,9 +595,9 @@ async fn blockdiff(State(st): St, Query(w): W, Query(q): Query<BlockQuery>) -> R
 }
 
 /// Reads bytes of two files listed in the report (never any other path).
-async fn hexdiff(State(st): St, Query(w): W, Query(q): Query<HexQuery>) -> Response {
-    let Some(store) = st.reports.store(w.w.as_deref()) else {
-        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+async fn hexdiff(State(st): St, Query(q): Query<HexQuery>) -> Response {
+    let Some(store) = st.store() else {
+        return not_yet();
     };
     let res =
         tokio::task::spawn_blocking(move || -> Result<Option<HexDiff>, (StatusCode, String)> {
@@ -578,20 +673,19 @@ async fn hexdiff(State(st): St, Query(w): W, Query(q): Query<HexQuery>) -> Respo
     }
 }
 
-async fn findings(State(st): St, Query(w): W, Query(q): Query<FindingQuery>) -> Response {
-    query(st, w, move |s| s.findings(&q).map(Some)).await
+async fn findings(State(st): St, Query(q): Query<FindingQuery>) -> Response {
+    query(st, move |s| s.findings(&q).map(Some)).await
 }
 
 /// The bytes behind one finding: stored at scan time, and the file around
 /// them read now (only the file of that finding, a bounded window).
 async fn finding_evidence(
     State(st): St,
-    Query(w): W,
     UrlPath(id): UrlPath<u64>,
     Query(q): Query<EvidenceQuery>,
 ) -> Response {
-    let Some(store) = st.reports.store(w.w.as_deref()) else {
-        return (StatusCode::NOT_FOUND, "no result for this watch yet").into_response();
+    let Some(store) = st.store() else {
+        return not_yet();
     };
     respond(
         tokio::task::spawn_blocking(move || -> Result<Option<FindingEvidence>, Fail> {

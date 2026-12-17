@@ -49,15 +49,27 @@ fn jpeg(extra: &[Vec<u8>]) -> Vec<u8> {
     for e in extra {
         v.extend_from_slice(e);
     }
-    v.extend(seg(0xDB, &[0u8; 65]));
-    v.extend(seg(0xDA, &[1, 1, 0, 0, 63, 0]));
-    v.extend(
-        (0..2000u32)
-            .map(|i| (i % 251) as u8)
-            .map(|b| if b == 0xFF { 0x12 } else { b }),
-    );
-    v.extend_from_slice(&[0xFF, 0xD9]);
+    // tables, frame and scan of a real 8x8 gray JPEG (Pillow, quality 50)
+    v.extend(unhex(JPEG_TAIL));
     v
+}
+
+const JPEG_TAIL: &[&str] = &[
+    "ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933383740485c4e4044574537",
+    "38506d51575f626768673e4d71797064785c656763ffc0000b080008000801011100ffc4001f00000105010101010101",
+    "00000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d0102030004110512",
+    "2131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a343536373839",
+    "3a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798",
+    "999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9ea",
+    "f1f2f3f4f5f6f7f8f9faffda0008010100003f002bffd9",
+];
+
+fn unhex(parts: &[&str]) -> Vec<u8> {
+    let s: String = parts.concat();
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn chunk(t: &[u8; 4], d: &[u8]) -> Vec<u8> {
@@ -75,7 +87,10 @@ fn png(text: &[u8]) -> Vec<u8> {
     if !text.is_empty() {
         v.extend(chunk(b"tEXt", text));
     }
-    v.extend(chunk(b"IDAT", &[0x78, 0x9c, 0x63, 0, 0, 0, 2, 0, 1]));
+    v.extend(chunk(
+        b"IDAT",
+        &[120, 218, 99, 96, 96, 96, 0, 0, 0, 4, 0, 1],
+    ));
     v.extend(chunk(b"IEND", &[]));
     v
 }
@@ -128,10 +143,12 @@ fn webp(extra: &[u8]) -> Vec<u8> {
 /// Rule ids that fire on `bytes` named `name`.
 fn rules_for(name: &str, bytes: &[u8]) -> BTreeSet<String> {
     let rules = Ruleset::bundled();
-    let a = analyze(&mut SliceBytes(bytes), name).unwrap();
-    rules
-        .evaluate(&a)
-        .into_iter()
+    let (a, members) = analyze(&mut SliceBytes(bytes), name).unwrap();
+    let mut hits = rules.evaluate(&a);
+    for m in &members {
+        hits.extend(rules.evaluate(&m.analysis));
+    }
+    hits.into_iter()
         .map(|h| rules.rules[h.rule].info.id.clone())
         .collect()
 }
@@ -169,23 +186,25 @@ fn disguised_formats() {
     assert_eq!(rules_for("cat.jpg", mvg), set(&["FM-002"]));
     let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"x\"/></svg>";
     assert_eq!(rules_for("logo.png", svg), set(&["FM-002"]));
+    // a PDF stub: disguised, and too broken to parse
     assert_eq!(
         rules_for("img.gif", b"%PDF-1.7\n1 0 obj\n<<>>"),
-        set(&["FM-003"])
+        set(&["FM-003", "FM-079"])
     );
     assert_eq!(
         rules_for("video.mp4", b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff"),
         set(&["FM-004"])
     );
+    // an archive named .jpeg: disguised, an archive, and not opened (off by default)
     assert_eq!(
         rules_for("photo.jpeg", b"PK\x03\x04\x14\0\0\0"),
-        set(&["FM-005"])
+        set(&["FM-005", "FM-060", "FM-066"])
     );
     // a real PNG named .jpg: harmless, but worth knowing
     assert_eq!(rules_for("holiday.jpg", &png(b"")), set(&["FM-006"]));
     assert_eq!(rules_for("noise.jpg", &[0x42u8; 300]), set(&["FM-007"]));
     // outside the photo/video world the same content is not "disguised"
-    assert_eq!(rules_for("manual.pdf", b"%PDF-1.7\n"), set(&[]));
+    assert_eq!(rules_for("manual.pdf", b"%PDF-1.7\n"), set(&["FM-079"]));
 }
 
 #[test]
@@ -198,7 +217,11 @@ fn appended_payloads() {
     );
     let mut zip = jpeg(&[]);
     zip.extend_from_slice(b"PK\x03\x04\x14\0\0\0\x08\0secret.txt");
-    assert_eq!(rules_for("x.jpg", &zip), set(&["FM-012"]));
+    // the appended archive gets its own finding, and one that it was not opened
+    assert_eq!(
+        rules_for("x.jpg", &zip),
+        set(&["FM-012", "FM-060", "FM-066"])
+    );
     let mut exe = png(b"");
     exe.extend_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
     assert_eq!(rules_for("x.png", &exe), set(&["FM-010"]));
@@ -297,7 +320,7 @@ fn broken_structures() {
     assert_eq!(rules_for("x.png", &c), set(&["FM-022"]));
     // an interrupted download
     let mut cut = jpeg(&[]);
-    cut.truncate(cut.len() - 500);
+    cut.truncate(cut.len() - 3);
     assert_eq!(rules_for("x.jpg", &cut), set(&["FM-023"]));
     let mut mcut = mp4(b"");
     mcut.truncate(mcut.len() - 100);
@@ -350,9 +373,115 @@ fn mutated_files_never_break_the_checks() {
                     b.push(0);
                 }
             }
-            let a = analyze(&mut SliceBytes(&b), name)
+            let (a, members) = analyze(&mut SliceBytes(&b), name)
                 .unwrap_or_else(|e| panic!("{name} round {round}: {e}"));
             let _ = rules.evaluate(&a);
+            for m in &members {
+                let _ = rules.evaluate(&m.analysis);
+            }
         }
     }
+}
+
+/// Opening archives is off by default (it should run in a sandbox first):
+/// the archive is reported, the files inside are not looked at.
+#[test]
+fn archives_are_not_opened_by_default() {
+    assert!(!filia_inspect::containers::open());
+    let djvu = b"AT&TFORM\0\0\x01\0DJVUINFO\0\0\0\x0a\0\x01\0\x01\x18\0\x2c\x01\x16\x01ANTa\0\0\0\x20(metadata \"\\c${system('id')};\")";
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.start_file("scan.jpg", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut w, djvu).unwrap();
+    let z = w.finish().unwrap().into_inner();
+    let rules = Ruleset::bundled();
+    let (a, members) = analyze(&mut SliceBytes(&z), "a.zip").unwrap();
+    assert!(members.is_empty());
+    let hits = rules.evaluate(&a);
+    let ids: Vec<&str> = hits
+        .iter()
+        .map(|h| rules.rules[h.rule].info.id.as_str())
+        .collect();
+    // the archive, and (medium) that what is inside was not checked
+    assert_eq!(ids, ["FM-060", "FM-066"]);
+    assert!(
+        hits[1].detail.contains("inspect.open_archives = true"),
+        "{}",
+        hits[1].detail
+    );
+}
+
+fn png_with(header: [u8; 13], idat: &[u8]) -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    v.extend(chunk(b"IHDR", &header));
+    v.extend(chunk(b"IDAT", idat));
+    v.extend(chunk(b"IEND", &[]));
+    v
+}
+
+/// An MP4 whose only track is H.264 with this decoder configuration (avcC).
+fn mp4_avc(avcc: &[u8]) -> Vec<u8> {
+    let mut entry = vec![0u8; 78];
+    entry[24..26].copy_from_slice(&64u16.to_be_bytes());
+    entry[26..28].copy_from_slice(&64u16.to_be_bytes());
+    entry.extend(bx(b"avcC", avcc));
+    let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+    stsd.extend(bx(b"avc1", &entry));
+    let stbl = bx(b"stbl", &bx(b"stsd", &stsd));
+    let trak = bx(b"trak", &bx(b"mdia", &bx(b"minf", &stbl)));
+    let mut m = bx(b"ftyp", b"isom\0\0\x02\0isom");
+    m.extend(bx(b"moov", &trak));
+    m
+}
+
+/// avcC of a 64x64 x264 (High profile) video.
+const AVCC: &[&str] =
+    &["0164000affe100186764000aacd94426c044000003000400000300283c48965801000668ebe3cb22c0fdf8f800"];
+
+#[test]
+fn broken_coded_data() {
+    // the real files pass
+    assert_eq!(rules_for("x.jpg", &jpeg(&[])), set(&[]));
+    let rgb1 = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+    let good = [120, 218, 99, 96, 96, 96, 0, 0, 0, 4, 0, 1];
+    assert_eq!(rules_for("x.png", &png_with(rgb1, &good)), set(&[]));
+    assert_eq!(rules_for("x.mp4", &mp4_avc(&unhex(AVCC))), set(&[]));
+
+    // a quantizer of zero
+    let mut j = jpeg(&[]);
+    let dqt = j.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
+    j[dqt + 5] = 0;
+    assert_eq!(rules_for("x.jpg", &j), set(&["FM-090"]));
+    // data hidden between the last block and EOI
+    let mut j = jpeg(&[]);
+    let eoi = j.len() - 2;
+    j.splice(
+        eoi..eoi,
+        b"hidden message, not image data!!".iter().copied(),
+    );
+    assert_eq!(rules_for("x.jpg", &j), set(&["FM-092"]));
+
+    // a bit depth PNG does not have
+    let mut bad = rgb1;
+    bad[8] = 7;
+    assert!(rules_for("x.png", &png_with(bad, &good)).contains("FM-090"));
+    // row filter 9
+    let f9 = [120, 218, 227, 100, 96, 96, 0, 0, 0, 40, 0, 10];
+    assert_eq!(rules_for("x.png", &png_with(rgb1, &f9)), set(&["FM-091"]));
+    // 99 rows more than the 1x1 image needs
+    let two = [120, 218, 99, 96, 24, 5, 131, 9, 0, 0, 1, 144, 0, 1];
+    assert_eq!(rules_for("x.png", &png_with(rgb1, &two)), set(&["FM-092"]));
+    // data after the end of the zlib stream (acropalypse)
+    let mut tail = good.to_vec();
+    tail.extend_from_slice(b"the rest of the uncropped screenshot");
+    assert_eq!(rules_for("x.png", &png_with(rgb1, &tail)), set(&["FM-092"]));
+
+    // NAL unit length of 3 bytes
+    let mut a = unhex(AVCC);
+    a[4] = 0xFE;
+    assert_eq!(rules_for("x.mp4", &mp4_avc(&a)), set(&["FM-090"]));
+    // an SPS that does not parse
+    let mut a = unhex(AVCC);
+    a[12..15].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+    assert_eq!(rules_for("x.mp4", &mp4_avc(&a)), set(&["FM-090"]));
 }

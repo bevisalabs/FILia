@@ -1,9 +1,10 @@
 //! The anomaly-check add-on on the command line: `filia inspect`, `filia rules`,
 //! and the findings in the scan summary.
 
+use crate::config::{ConfigArgs, Effective};
 use anyhow::{Context, Result, bail};
 use filia_core::{ScanReport, Severity};
-use filia_inspect::{Parallelism, Ruleset, Scope};
+use filia_inspect::{Ruleset, Scope};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
@@ -16,64 +17,268 @@ pub struct InspectArgs {
     /// Files or folders (searched recursively).
     #[arg(required = true)]
     paths: Vec<PathBuf>,
-    /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
-    #[arg(long, value_name = "PATH")]
-    rules: Vec<PathBuf>,
-    /// Check the content of every file, not only photos and videos (by
-    /// extension). File names are always checked.
-    #[arg(long)]
-    all_files: bool,
+    /// The `[inspect]` and `[performance]` tables of the configuration apply
+    /// (rules, scope, time limit, open archives, threads).
+    #[command(flatten)]
+    cfg: ConfigArgs,
     /// Show only findings of at least this severity (info, low, medium, high).
     #[arg(long, default_value = "info", value_parser = severity)]
     min: Severity,
     /// Exit with status 1 if a finding of at least this severity is found.
     #[arg(long, value_parser = severity)]
     fail_on: Option<Severity>,
-    /// Files inspected at the same time (default: number of CPUs).
-    #[arg(long, value_name = "N")]
-    threads: Option<usize>,
-    /// Also spread the rules of one file over the threads (helps when a few
-    /// large files take most of the time).
+    /// Print one JSON line per file with findings instead of text.
     #[arg(long)]
-    split_rules: bool,
-    /// Measure instead of report: inspect the files with several thread
-    /// settings, check that all give the same findings, and recommend the
-    /// fastest for this machine and these files.
-    #[arg(long)]
-    benchmark: bool,
-    /// With --benchmark: runs per setting (the median counts).
-    #[arg(long, default_value_t = 3, requires = "benchmark", value_parser = clap::value_parser!(u32).range(1..=50))]
-    rounds: u32,
-}
-
-impl InspectArgs {
-    fn scope(&self) -> Scope {
-        if self.all_files {
-            Scope::All
-        } else {
-            Scope::Media
-        }
-    }
+    json: bool,
 }
 
 #[derive(clap::Args)]
 pub struct RulesArgs {
-    /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
-    #[arg(long, value_name = "PATH")]
-    rules: Vec<PathBuf>,
-    /// Run the test cases in DIR (a checkout of FILia-detect or its tests/ folder)
-    /// against the loaded rules; exit status 1 if one fails.
-    #[arg(long, value_name = "DIR")]
-    test: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: RulesCmd,
 }
 
-/// Loads the rules and tells about replaced bundled rulesets (on stderr).
-pub fn load_rules(paths: &[PathBuf]) -> Result<Ruleset> {
-    let rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+#[derive(clap::Subcommand)]
+enum RulesCmd {
+    /// List the rules (bundled ones and those of `inspect.rules`).
+    List {
+        #[command(flatten)]
+        cfg: ConfigArgs,
+    },
+    /// Run the test cases in DIR (a checkout of FILia-detect or its tests/
+    /// folder) against the rules; exit status 1 if one fails.
+    Test {
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        #[command(flatten)]
+        cfg: ConfigArgs,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct BenchArgs {
+    /// Files or folders (searched recursively), like the ones you inspect.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Runs per setting (the median counts).
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=50))]
+    rounds: u32,
+}
+
+/// The configuration of an inspection-only command, checked, with its rules
+/// loaded and its process-wide settings applied.
+pub(crate) fn prepare(cfg: &ConfigArgs) -> Result<(Effective, Ruleset)> {
+    let e = crate::config::effective(cfg, None, false)?;
+    crate::config::check_inspect(&e)?;
+    let rules = load_rules(&e.config.inspect)?;
+    crate::config::apply_inspect_settings(&e.config);
+    Ok((e, rules))
+}
+
+pub(crate) fn collect(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    collect_noting(paths, &mut Vec::new())
+}
+
+/// Like [`collect`], and notes the folders and entries that could not be read.
+pub(crate) fn collect_noting(
+    paths: &[PathBuf],
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for p in paths {
+        if !p.exists() {
+            bail!("{} does not exist", p.display());
+        }
+        files_in_noting(p, &mut files, unreadable);
+    }
+    Ok(files)
+}
+
+/// Loads the rules of `[inspect]` (and the YARA rule sets of
+/// `[inspect.yara]`) and tells about replaced bundled rulesets (on stderr).
+pub fn load_rules(c: &filia_config::Inspect) -> Result<Ruleset> {
+    let mut rules = Ruleset::load(&c.rules).context("cannot load the inspection rules")?;
+    match &c.models {
+        None => attach_yara(&mut rules, &c.yara),
+        Some(p) => attach_given(&mut rules, p, c.models_manifest.as_deref(), &c.yara)?,
+    }
     for n in &rules.notes {
         eprintln!("Rules: {n}");
     }
     Ok(rules)
+}
+
+/// Problems of `[inspect.yara]` that need the model folder: named rule sets
+/// that are not installed (or changed since), or no YARA engine in this build.
+pub fn yara_problems(c: &filia_config::Config) -> Vec<String> {
+    let y = &c.inspect.yara;
+    if !y.enabled || y.rulesets.is_empty() {
+        return Vec::new();
+    }
+    if c.inspect.models.is_some() && filia_inspect::yara::AVAILABLE {
+        // checked when the bundle or folder is opened (see `attach_given`)
+        return Vec::new();
+    }
+    if !filia_inspect::yara::AVAILABLE {
+        return vec![
+            "inspect.yara.rulesets: this FILia is built without the YARA engine (cargo feature `yara`); set inspect.yara.rulesets = [] or inspect.yara.enabled = false"
+                .to_string(),
+        ];
+    }
+    let dir = match crate::models::model_dir(None) {
+        Ok(d) => d,
+        Err(e) => return vec![format!("inspect.yara.rulesets: {e:#}")],
+    };
+    let installed = dir.installed();
+    let verified = dir.verified_installed("yara-rules");
+    y.rulesets
+        .iter()
+        .filter(|id| !verified.iter().any(|(e, _)| &e.id == *id))
+        .map(|id| match installed.get(id) {
+            Some(e) if e.role != "yara-rules" => {
+                format!("inspect.yara.rulesets: {id} is not a YARA rule set (role {})", e.role)
+            }
+            Some(_) => format!(
+                "inspect.yara.rulesets: {id} changed since it was installed in {} (install it again with `filia models install`)",
+                dir.root.display()
+            ),
+            None => format!(
+                "inspect.yara.rulesets: {id} is not installed in {} (see `filia models list`)",
+                dir.root.display()
+            ),
+        })
+        .collect()
+}
+
+/// `inspect.models`: a bundle is unpacked into a temporary folder, every
+/// file checked against the manifest, and used for this run only; a folder
+/// is used as the model folder. Asked for explicitly, so anything refused is
+/// an error.
+fn attach_given(
+    rules: &mut Ruleset,
+    p: &Path,
+    manifest: Option<&Path>,
+    y: &filia_config::Yara,
+) -> Result<()> {
+    if p.is_dir() {
+        let dir = filia_models::ModelDir::new(p);
+        if dir.installed().models.is_empty() {
+            bail!(
+                "inspect.models: {} holds no installed models (install a bundle there with `filia models install --models {}`)",
+                p.display(),
+                p.display()
+            );
+        }
+        check_named(&dir, y, p)?;
+        attach_from(rules, &dir, y);
+        return Ok(());
+    }
+    let m = match manifest {
+        Some(f) => {
+            filia_models::Manifest::load(f).context("cannot read inspect.models_manifest")?
+        }
+        None => filia_models::Manifest::pinned(),
+    };
+    let tmp = tempfile::tempdir().context("cannot create a temporary folder")?;
+    let dir = filia_models::ModelDir::new(tmp.path());
+    let mut f = std::fs::File::open(p).with_context(|| format!("cannot open {}", p.display()))?;
+    let r = filia_models::install(&mut f, &m, &dir).with_context(|| {
+        format!(
+            "inspect.models: {} is not a usable model bundle",
+            p.display()
+        )
+    })?;
+    if !r.refused.is_empty() {
+        let list: Vec<String> = r
+            .refused
+            .iter()
+            .map(|(f, why)| format!("{f}: {why}"))
+            .collect();
+        bail!(
+            "inspect.models: the bundle {} has files that do not match the manifest: {}",
+            p.display(),
+            list.join("; ")
+        );
+    }
+    eprintln!(
+        "Models: {} from {} (not installed)",
+        r.installed.join(", "),
+        p.display()
+    );
+    check_named(&dir, y, p)?;
+    // the rule sets are compiled now; the temporary folder goes after this
+    attach_from(rules, &dir, y);
+    Ok(())
+}
+
+/// `inspect.yara.rulesets` named with `inspect.models`: each must be in it.
+fn check_named(dir: &filia_models::ModelDir, y: &filia_config::Yara, p: &Path) -> Result<()> {
+    if !y.enabled || !filia_inspect::yara::AVAILABLE {
+        return Ok(());
+    }
+    let verified = dir.verified_installed("yara-rules");
+    let missing: Vec<&str> = y
+        .rulesets
+        .iter()
+        .filter(|id| !verified.iter().any(|(e, _)| &e.id == *id))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "inspect.yara.rulesets: {} not in {} (inspect.models)",
+            missing.join(", "),
+            p.display()
+        );
+    }
+    Ok(())
+}
+
+/// The YARA rule sets installed with `filia models` (role `yara-rules`), if
+/// `inspect.yara.enabled` and this FILia has the engine; with
+/// `inspect.yara.rulesets`, only those. Missing or changed sets leave them
+/// out (a scan checks named ones first, see [`yara_problems`]).
+fn attach_yara(rules: &mut Ruleset, c: &filia_config::Yara) {
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return;
+    };
+    attach_from(rules, &dir, c);
+}
+
+fn attach_from(rules: &mut Ruleset, dir: &filia_models::ModelDir, c: &filia_config::Yara) {
+    use filia_models::State;
+    if !c.enabled || !filia_inspect::yara::AVAILABLE {
+        return;
+    }
+    let wanted = |id: &str| c.rulesets.is_empty() || c.rulesets.iter().any(|r| r == id);
+    let m = dir.installed();
+    for e in m
+        .models
+        .iter()
+        .filter(|e| e.role == "yara-rules" && wanted(&e.id))
+    {
+        if let State::Changed(p) = dir.state(e) {
+            eprintln!(
+                "YARA: {} changed since it was installed ({}); not used",
+                e.id,
+                p.display()
+            );
+        }
+    }
+    let sets: Vec<(String, PathBuf)> = dir
+        .verified_installed("yara-rules")
+        .into_iter()
+        .filter(|(e, _)| wanted(&e.id))
+        .map(|(e, p)| (e.id, p))
+        .collect();
+    if sets.is_empty() {
+        return;
+    }
+    if let Some(y) = filia_inspect::yara::Yara::load(&sets) {
+        eprintln!("YARA: rule sets {}", y.names.join(", "));
+        rules.attach_yara(y);
+    }
 }
 
 fn label(s: Severity) -> &'static str {
@@ -98,41 +303,46 @@ fn colored(s: Severity, text: &str) -> String {
     format!("\x1b[{c}m{text}\x1b[0m")
 }
 
-pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
+/// The files under `p` (or `p` itself), sorted; notes the folders and
+/// entries that could not be read.
+pub(crate) fn files_in_noting(p: &Path, out: &mut Vec<PathBuf>, unreadable: &mut Vec<String>) {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        Ok(m) if m.is_dir() => match std::fs::read_dir(p) {
+            Ok(rd) => {
+                let mut v = Vec::new();
+                for e in rd {
+                    match e {
+                        Ok(e) => v.push(e.path()),
+                        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+                    }
+                }
                 v.sort();
                 for c in v {
-                    files_in(&c, out);
+                    files_in_noting(&c, out, unreadable);
                 }
             }
-        }
+            Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+        },
         Ok(m) if m.is_file() => out.push(p.to_path_buf()),
-        _ => {}
+        Ok(_) => {}
+        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
     }
 }
 
+pub fn bench(a: BenchArgs) -> Result<()> {
+    let (e, rules) = prepare(&a.cfg)?;
+    let files = collect(&a.paths)?;
+    crate::bench::run(&files, &rules, crate::config::scope(&e.config), a.rounds)
+}
+
 pub fn inspect(a: InspectArgs) -> Result<()> {
-    let rules = load_rules(&a.rules)?;
-    let mut files = Vec::new();
-    for p in &a.paths {
-        if !p.exists() {
-            bail!("{} does not exist", p.display());
-        }
-        files_in(p, &mut files);
-    }
-    if a.benchmark {
-        return crate::bench::run(&files, &rules, a.scope(), a.rounds);
-    }
-    let par = Parallelism {
-        threads: a.threads,
-        split_rules: a.split_rules,
-    };
+    let (e, rules) = prepare(&a.cfg)?;
+    let files = collect(&a.paths)?;
+    let scope = crate::config::scope(&e.config);
+    let par = crate::config::parallelism(&e.config);
     let (mut checked, mut shown, mut worst) = (0u64, 0u64, None::<Severity>);
     // results arrive in path order, so the output is the same for every setting
-    filia_inspect::inspect_files(&files, &rules, a.scope(), par, |f, res| {
+    filia_inspect::inspect_files(&files, &rules, scope, par, |f, res| {
         checked += 1;
         let hits = match res {
             Ok(h) => h,
@@ -154,6 +364,27 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
                 .severity
                 .cmp(&rules.rules[x.rule].info.severity)
         });
+        if a.json {
+            for h in &hits {
+                worst = worst.max(Some(rules.rules[h.rule].info.severity));
+                shown += 1;
+            }
+            let line = serde_json::json!({
+                "path": f.to_string_lossy(),
+                "findings": hits.iter().map(|h| {
+                    let r = &rules.rules[h.rule].info;
+                    serde_json::json!({
+                        "rule": r.id,
+                        "severity": r.severity,
+                        "title": r.title,
+                        "detail": h.detail,
+                        "offset": h.offset,
+                    })
+                }).collect::<Vec<_>>(),
+            });
+            println!("{line}");
+            return;
+        }
         println!("{}", shown_path(f));
         for h in &hits {
             let r = &rules.rules[h.rule].info;
@@ -177,10 +408,11 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
     .context("cannot start the inspection threads")?;
     eprintln!(
         "Checked {checked} files ({}) with {} rules ({}): {shown} finding(s).",
-        if a.all_files {
-            "all by name and content"
-        } else {
-            "photos and videos by name and content, others by name"
+        match scope {
+            Scope::All => "all by name and content",
+            Scope::Content =>
+                "every file of a known format by name and content, whatever its extension; others by name",
+            Scope::Media => "photos, videos, PDFs and archives by name and content, others by name",
         },
         rules.rules.len(),
         rules.names.join(", ")
@@ -194,7 +426,11 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
 }
 
 pub fn rules(a: RulesArgs) -> Result<()> {
-    let rules = load_rules(&a.rules)?;
+    let (cfg, test) = match &a.cmd {
+        RulesCmd::List { cfg } => (cfg, None),
+        RulesCmd::Test { dir, cfg } => (cfg, Some(dir)),
+    };
+    let (_, rules) = prepare(cfg)?;
     println!("Rulesets: {}", rules.names.join(", "));
     for r in &rules.rules {
         let i = &r.info;
@@ -205,7 +441,7 @@ pub fn rules(a: RulesArgs) -> Result<()> {
             i.title
         );
     }
-    if let Some(dir) = &a.test {
+    if let Some(dir) = test {
         let r =
             filia_inspect::cases::run_cases(&rules, dir).context("cannot read the test cases")?;
         println!();
@@ -229,7 +465,7 @@ pub fn rules(a: RulesArgs) -> Result<()> {
     Ok(())
 }
 
-/// The findings of `scan --inspect`, before the read issues.
+/// The findings of a scan with `inspect.enabled`, before the read issues.
 pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
     let Some(i) = &r.inspection else { return };
     let count = |s: Severity| i.findings.iter().filter(|f| f.severity == s).count();

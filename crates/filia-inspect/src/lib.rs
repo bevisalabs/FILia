@@ -1,23 +1,40 @@
-//! FILia inspection add-on: looks for anomalies in photo and video files that
-//! can be dangerous for the programs that process them (thumbnailers, photo
-//! managers, metadata tools): disguised formats, data appended after the
-//! image, broken structures, and code or commands in metadata.
+//! FILia inspection add-on: looks for anomalies in photo and video files, PDF
+//! documents and archives that can be dangerous for the programs that process
+//! them (thumbnailers, photo managers, metadata tools, viewers): disguised
+//! formats, data appended after the image, broken structures, code or commands
+//! in metadata, active content in PDFs, and the same in every file inside an
+//! archive.
 //!
 //! It is optional (`filia scan --inspect`), read-only, and never decodes
-//! pixels or runs anything. Built-in format checks produce *signals* and text
-//! *regions*; rules (TOML, see `rules/` and `docs/RULES.md`) turn them into
-//! findings. The bundled rules are compiled in; more can be loaded from folders.
+//! pixels or runs anything. It works in stages:
+//!
+//! 1. **identify** the real type of a file from its content ([`detect`], with
+//!    the `file-format` crate as fallback for types FILia doesn't know itself);
+//! 2. **walk** the file's structure through the whole file, with no size limit,
+//!    unpacking archives, compressed streams and attached files and checking
+//!    each of them the same way ([`formats`], [`containers`]); only time and
+//!    memory are guarded;
+//! 3. **rules** (TOML, from the FILia-detect repository) turn the *signals* and
+//!    text *regions* of stages 1–2 into findings.
+//!
+//! Stages 4 (tree model) and 5 (sandbox) are planned add-ons. [`features`] gives
+//! the facts of stages 1–2 as numbers for training the models.
 
 pub mod analysis;
 pub mod cases;
+pub mod containers;
 pub mod detect;
+pub mod features;
 mod formats;
 pub mod names;
 pub mod rules;
 pub mod source;
 pub mod vocab;
+pub mod yara;
 
-pub use analysis::{Analysis, Region, RegionKind, Signal, analyze, analyze_name};
+pub use analysis::{
+    Analysis, Member, Region, RegionKind, Signal, analyze, analyze_name, analyze_with,
+};
 pub use rules::{Hit, RuleError, Ruleset};
 
 use filia_core::{Change, Event, Finding, Inspection, Phase, Progress, RuleInfo, ScanReport};
@@ -59,10 +76,36 @@ impl Parallelism {
 /// Which files are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// Photos and videos by name and content, every other file by name only.
+    /// Photos, videos, PDFs and archives by name and content, every other file
+    /// by name only.
     Media,
+    /// Every file whose content is a known format (stage 1 identifies it by
+    /// its first bytes: photos, videos, PDFs, archives, programs), whatever
+    /// its extension, and the files of [`Scope::Media`]; every file by name.
+    Content,
     /// Every file by name and content.
     All,
+}
+
+impl Scope {
+    /// Whether the content of `path` is read in this scope.
+    pub fn reads(self, path: &Path) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Media => in_scope(path),
+            Scope::Content => in_scope(path) || identified_by_content(path),
+        }
+    }
+}
+
+/// Whether stage 1 knows the format of `path` by its first bytes.
+pub fn identified_by_content(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut head))
+        .is_ok()
+        && detect::detect(&head).is_some()
 }
 
 /// Files handed to the workers at a time by [`inspect_files`]: results come
@@ -76,13 +119,28 @@ fn inspect_one(
     par: &Parallelism,
 ) -> io::Result<Vec<Hit>> {
     let (name, lossless) = name_of(path);
-    let a = if scope == Scope::All || in_scope(path) {
+    if scope.reads(path) {
         let mut src = source::FileBytes::open(path)?;
-        analysis::analyze_named(&mut src, &name, lossless)?
+        let mut inner = Vec::new();
+        let a = analysis::analyze_with_yara(
+            &mut src,
+            &name,
+            lossless,
+            rules.yara.as_deref(),
+            &mut |m| {
+                inner.extend(
+                    par.evaluate(rules, &m.analysis)
+                        .into_iter()
+                        .map(|h| h.inside(&m)),
+                );
+            },
+        )?;
+        let mut hits = par.evaluate(rules, &a);
+        hits.extend(inner);
+        Ok(hits)
     } else {
-        analyze_name(&name, lossless)
-    };
-    Ok(par.evaluate(rules, &a))
+        Ok(par.evaluate(rules, &analyze_name(&name, lossless)))
+    }
 }
 
 /// Inspects `paths` on a pool of `par.threads` workers and calls `each` for
@@ -122,12 +180,23 @@ fn name_of(path: &Path) -> (String, bool) {
     }
 }
 
-/// Analyses one file and applies the rules.
+/// Analyses one file and applies the rules, to the file and to every file
+/// inside it (their hits say where they are, see [`Hit::inside`]).
 pub fn inspect_path(path: &Path, rules: &Ruleset) -> std::io::Result<(Analysis, Vec<Hit>)> {
     let mut src = source::FileBytes::open(path)?;
     let (name, lossless) = name_of(path);
-    let a = analysis::analyze_named(&mut src, &name, lossless)?;
-    let hits = rules.evaluate(&a);
+    let mut inner = Vec::new();
+    let a =
+        analysis::analyze_with_yara(&mut src, &name, lossless, rules.yara.as_deref(), &mut |m| {
+            inner.extend(
+                rules
+                    .evaluate(&m.analysis)
+                    .into_iter()
+                    .map(|h| h.inside(&m)),
+            );
+        })?;
+    let mut hits = rules.evaluate(&a);
+    hits.extend(inner);
     Ok((a, hits))
 }
 
@@ -139,8 +208,8 @@ pub fn inspect_name(path: &Path, rules: &Ruleset) -> (Analysis, Vec<Hit>) {
     (a, hits)
 }
 
-/// Inspects a file: photos and videos completely, every other file by its
-/// name only.
+/// Inspects a file: photos, videos, PDFs and archives completely, every other
+/// file by its name only.
 pub fn inspect_file(path: &Path, rules: &Ruleset) -> std::io::Result<(Analysis, Vec<Hit>)> {
     if in_scope(path) {
         inspect_path(path, rules)
@@ -165,18 +234,52 @@ pub fn visible(s: &str) -> String {
     out
 }
 
-/// Whether a file is in the add-on's scope: photos and videos, by extension.
+/// Whether a file's content is in the add-on's default scope: photos, videos,
+/// PDFs and archives, by extension.
 pub fn in_scope(path: &Path) -> bool {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    detect::ext_class(&analysis::extension(&name)) != detect::Class::Other
+    detect::ext_in_scope(&analysis::extension(&name))
 }
 
-/// Inspects the photos and videos of a report and stores the result in
+/// The inspection settings that change findings, as tags stored next to the
+/// rulesets of a report: a rescan reuses findings of unchanged files only if
+/// these are the same (e.g. a file inspected without `inspect.open_archives` is
+/// checked again when archives are opened).
+pub fn settings_tags() -> Vec<String> {
+    settings_tags_for(Scope::Media)
+}
+
+/// [`settings_tags`] for an inspection of `scope` (`inspect.scope = "all"`
+/// reads every file, so its findings differ from those of the default).
+pub fn settings_tags_for(scope: Scope) -> Vec<String> {
+    let mut v = Vec::new();
+    match scope {
+        Scope::All => v.push("setting:scope=all".to_string()),
+        Scope::Content => v.push("setting:scope=content".to_string()),
+        Scope::Media => {}
+    }
+    if containers::open() {
+        v.push("setting:open-archives".to_string());
+        v.push(match source::temp_limit() {
+            Some(l) => format!("setting:temp-limit={}MiB", l >> 20),
+            None => "setting:temp-limit=none".to_string(),
+        });
+    }
+    v.push(match source::time_limit() {
+        Some(l) => format!("setting:time-limit={}s", l.as_secs()),
+        None => "setting:time-limit=none".to_string(),
+    });
+    v
+}
+
+/// Inspects the files of a report (photos, videos, PDFs and archives by
+/// content, every file by name) and stores the result in
 /// `report.inspection`. On a rescan, findings of unchanged files are taken from
-/// `previous` if it was inspected with the same rulesets.
+/// `previous` if it was inspected with the same rulesets and settings
+/// (see [`settings_tags`]).
 pub fn inspect_report<P: Progress + ?Sized>(
     report: &mut ScanReport,
     rules: &Ruleset,
@@ -196,10 +299,30 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
     progress: &P,
     par: Parallelism,
 ) -> io::Result<()> {
+    inspect_report_scoped(report, rules, previous, progress, par, Scope::Media)
+}
+
+/// [`inspect_report_with`] for a scope: [`Scope::All`] reads every file by
+/// content, not only photos, videos, PDFs and archives.
+pub fn inspect_report_scoped<P: Progress + ?Sized>(
+    report: &mut ScanReport,
+    rules: &Ruleset,
+    previous: Option<&ScanReport>,
+    progress: &P,
+    par: Parallelism,
+    scope: Scope,
+) -> io::Result<()> {
     let pool = par.pool()?;
+    // what the findings depend on: the rulesets and the settings that change them
+    let tags: Vec<String> = rules
+        .names
+        .iter()
+        .cloned()
+        .chain(settings_tags_for(scope))
+        .collect();
     let reuse: HashMap<&Path, Vec<&Finding>> = previous
         .and_then(|p| p.inspection.as_ref().map(|i| (p, i)))
-        .filter(|(_, i)| i.rulesets == rules.names)
+        .filter(|(_, i)| i.rulesets == tags)
         .map(|(p, i)| {
             let mut m: HashMap<&Path, Vec<&Finding>> = HashMap::new();
             for f in &i.findings {
@@ -208,11 +331,8 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
             m
         })
         .unwrap_or_default();
-    let can_reuse = previous.is_some_and(|p| {
-        p.inspection
-            .as_ref()
-            .is_some_and(|i| i.rulesets == rules.names)
-    });
+    let can_reuse =
+        previous.is_some_and(|p| p.inspection.as_ref().is_some_and(|i| i.rulesets == tags));
     let files: Vec<usize> = report
         .files
         .iter()
@@ -223,16 +343,23 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
         .iter()
         .partition(|&&id| can_reuse && report.files[id].change == Some(Change::Unchanged));
     let mut findings: Vec<Finding> = Vec::new();
+    // only findings of these rules: not those added later by others (the
+    // sandbox of phase 5 adds its own, which it renews itself)
+    let known: std::collections::HashSet<&str> =
+        rules.rules.iter().map(|r| r.info.id.as_str()).collect();
     for &id in &old {
         for f in reuse
             .get(report.files[id].path.as_path())
             .into_iter()
             .flatten()
+            .filter(|f| known.contains(f.rule.as_str()))
         {
-            findings.push(Finding {
+            let f = Finding {
                 file: id,
                 ..(*f).clone()
-            });
+            };
+            progress.finding(&report.files[id].path, &f);
+            findings.push(f);
         }
     }
     progress.event(Event::PhaseStarted {
@@ -247,7 +374,7 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
                 let f = &files_ref[id];
                 // empty files have no content to check, only a name
                 let res = if f.size > 0 {
-                    inspect_one(&f.path, rules, Scope::Media, &par)
+                    inspect_one(&f.path, rules, scope, &par)
                 } else {
                     let (name, lossless) = name_of(&f.path);
                     Ok(par.evaluate(rules, &analyze_name(&name, lossless)))
@@ -257,13 +384,17 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
                     bytes: 0,
                 });
                 let hits = res.unwrap_or_default();
-                hits.into_iter().map(move |h| Finding {
-                    file: id,
-                    rule: rules.rules[h.rule].info.id.clone(),
-                    severity: rules.rules[h.rule].info.severity,
-                    detail: h.detail,
-                    offset: h.offset,
-                    evidence: h.evidence,
+                hits.into_iter().map(move |h| {
+                    let found = Finding {
+                        file: id,
+                        rule: rules.rules[h.rule].info.id.clone(),
+                        severity: rules.rules[h.rule].info.severity,
+                        detail: h.detail,
+                        offset: h.offset,
+                        evidence: h.evidence,
+                    };
+                    progress.finding(&f.path, &found);
+                    found
                 })
             })
             .collect()
@@ -292,7 +423,7 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
         .collect();
     used.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.id.cmp(&b.id)));
     report.inspection = Some(Inspection {
-        rulesets: rules.names.clone(),
+        rulesets: tags,
         inspected: files.len() as u64,
         reused: old.len() as u64,
         findings,

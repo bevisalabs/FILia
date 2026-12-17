@@ -308,7 +308,7 @@ pub struct RuleInfo {
 pub struct Inspection {
     /// `name@version` of every ruleset used.
     pub rulesets: Vec<String>,
-    /// Files inspected: photos and videos by name and content, other files
+    /// Files inspected: photos, videos, PDFs and archives by name and content, other files
     /// by name only.
     pub inspected: u64,
     /// Of those, results taken over from the previous scan (rescans).
@@ -517,6 +517,10 @@ pub struct ScanReport {
     pub prefix_size: u64,
     /// When the scan started, nanoseconds since the Unix epoch.
     pub started_ns: Option<i64>,
+    /// When the scan (with the inspection, if any) finished, nanoseconds since
+    /// the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ns: Option<i64>,
     #[serde(serialize_with = "ser_paths")]
     pub roots: Vec<PathBuf>,
     /// Exclude patterns given on the command line.
@@ -534,9 +538,91 @@ pub struct ScanReport {
     /// Set by `scan --update`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
-    /// Set by the inspection add-on (`scan --inspect`).
+    /// Set by the inspection add-on (`inspect.enabled`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspection: Option<Inspection>,
+    /// The configuration the scan ran with (`None` in results of FILia 0.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigRecord>,
+    /// Phase 5, the sandbox (`sandbox.enabled`): which files were selected
+    /// and what became of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxPhase>,
+}
+
+/// Phase 5 of a scan: the files selected for the sandbox, and its outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPhase {
+    /// `suspicious`, `containers`, `in-scope` or `all`.
+    pub select: String,
+    /// The selection in words.
+    pub selection: String,
+    /// `done` (every selected file opened), `partial` (the time budget
+    /// `sandbox.max_time` ran out: some files were not reached), `not-run`
+    /// (no container engine, image or VM runtime: nothing was opened, the
+    /// static result stands alone), `failed`; `not-available` in results of
+    /// builds without the sandbox.
+    pub status: String,
+    /// What happened, for people.
+    pub message: String,
+    /// Files that matched the selection.
+    pub matched: u64,
+    /// The selected files, in the order they were sent (the most suspicious
+    /// first), each with what became of it.
+    pub files: Vec<SandboxFile>,
+}
+
+impl SandboxPhase {
+    /// Whether the dynamic check ran (fully or until its time budget).
+    pub fn ran(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "partial")
+    }
+}
+
+/// One file of phase 5.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxFile {
+    pub file: FileId,
+    /// Why it was selected, e.g. "FM-001 (high)", "zip archive", "all files".
+    pub reason: String,
+    /// What became of it: `opened`, `not-reached` (time budget), `error`
+    /// (no program could open it, or it was gone); empty when the phase did
+    /// not run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+}
+
+/// The fully resolved scan configuration stored with a result, so the result
+/// can be reproduced and a rescan repeats the same settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigRecord {
+    /// The effective configuration as TOML: absolute paths, every default
+    /// written out (`filia config show --from RESULT` prints it).
+    pub toml: String,
+    /// SHA-256 of everything that can change results (the configuration
+    /// without `[output]` and `[performance]`).
+    pub sha256: String,
+    /// SHA-256 of the `[inspect]` table and the names of the loaded rulesets.
+    pub inspect_sha256: String,
+    /// Where the configuration came from.
+    pub source: ConfigSource,
+}
+
+/// Where a scan's configuration came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSource {
+    /// `defaults` (no file), `file` (`-c FILE` or `./filia.toml`) or
+    /// `result` (the configuration stored in the previous result).
+    pub kind: String,
+    /// The file, for `file` and `result`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// SHA-256 of that file's bytes, for `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// `--set` overrides applied on top, as given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<String>,
 }
 
 impl ScanReport {

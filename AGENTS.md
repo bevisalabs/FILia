@@ -1,0 +1,140 @@
+# Notes for AI agents working on FILia
+
+FILia is the **main project**. It holds the architecture, the test plan, the open points and the
+roadmap for itself and its two sister repositories,
+[FILia-detect](https://github.com/mrwiora/FILia-detect) (detection rules, submodule `detect/`)
+and [filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models, evaluation
+corpus). Those keep only a README, a short `AGENTS.md`, the licence and the CLA. Do not start a
+second architecture, test plan or to-do list there; change the documents here.
+
+Read this first, then:
+
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): section 0 holds the binding rules and key
+  decisions, section 16 the sister repositories;
+* [TESTING.md](TESTING.md): every test of all three repositories, with commands and expected
+  results, in the order to run them (parts A–I FILia, J FILia-detect, K filia-detect-train);
+* [docs/ROADMAP.md](docs/ROADMAP.md): open points and next steps of all three.
+
+## Rules you must never break
+
+These are the owner's standing rules. A change that breaks one is wrong, even if every test passes.
+
+1. **Offline at runtime.** `scan`, `inspect`, `serve`, `export`, `rules`, `bench`, `features`,
+   `models install`, `sandbox open|run` and the web page make **no network connection** and load
+   nothing from outside the binary, the result file and the user's own folders. No CDN, no web
+   fonts, no telemetry, no update check, no model or rule download during a scan. Only two
+   commands may use the network, and only because the user runs them on purpose on an online
+   machine: `filia models bundle` (cargo feature `download`) and `filia sandbox build`. A build
+   with `--no-default-features --features yara` must contain no network client at all.
+2. **Never ship third-party models, rule sets or tools.** Third-party models and YARA rule sets
+   reach a scanner only through the user-run `filia models bundle` (online, licence accepted by
+   the user, SHA-256 checked) and `filia models install` or `inspect.models = "bundle.tar"`
+   (offline). Do not add model files, weights, `.yar` sets, `unrar` or other binaries to the
+   repository, to `include_bytes!`, to release archives or to the sandbox image you publish.
+   The sandbox image is built by the user (`filia sandbox build`) from distribution packages.
+3. **Models are optional.** Duplicate finding, the static checks and the rules must work fully
+   with no model installed. A model may add a low-severity finding; it never removes or lowers
+   a rule finding and never changes the exit code on its own. A model is adopted only after the
+   evaluation in filia-detect-train shows a benefit over the rules alone.
+4. **No size limits.** Never skip or truncate a file because it is large. Stream through it,
+   guard with time (`inspect.time_limit`), memory caps on single structures and temporary disk
+   space (`inspect.temp_limit`), and report every guard that stops a check as a finding.
+5. **Never skip compressed or archive formats.** Every archive or compressed file gets its own
+   finding (container warning). A check that could not look inside (archive not opened, RAR,
+   encrypted member, PDF not fully parsed, guard stop, sandbox not run) is a finding of at
+   least `medium`, never silence. Opening archives goes on by default once the sandbox is
+   settled (ARCHITECTURE section 0).
+6. **Reuse open-source offline projects** before writing a parser or engine of our own (yara-x,
+   the archive crates, lopdf, Kata Containers, CAPE later). Write the glue, the rules and the
+   explanations.
+7. **Identification only.** FILia never deletes, moves, renames or modifies the scanned files and
+   never writes into the scanned trees. Its only output is its own result file (atomic rename).
+8. **Scope is media plus PDF**, and archives as containers of those. Office documents are out of
+   scope, audio is deferred.
+9. **Platforms.** Linux is required. Duplicate finding and the static scan must keep working on
+   macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia sandbox`, and later the
+   Windows VMs it drives) is **Linux-only**: do not port it, and do not add macOS- or
+   Windows-specific sandbox code. On those platforms it must fail with a clear message.
+10. **Security of the tool itself:** `#![forbid(unsafe_code)]` in every crate; the web server
+   binds to loopback, needs the session token, sends the strict CSP and is GET only; every
+   attacker-controlled string (file names, archive member names, metadata, sandbox output)
+   goes through the escaping helper (`visible()`) before it reaches a terminal; the UI never
+   uses `{@html}`.
+
+## Build
+
+```sh
+git clone --recurse-submodules https://github.com/mrwiora/FILia.git   # detect/ is a submodule
+git submodule update --init                    # if you cloned without it
+cargo build --release                          # single binary target/release/filia, UI embedded
+cargo build --release --no-default-features --features yara   # the offline-only build (no downloader)
+```
+
+Rust: the stable toolchain (edition 2024, `rust-version` in `Cargo.toml`). Node 22 is needed only
+to change the UI: `cd ui && npm ci --ignore-scripts && npm run build`. `ui/dist/index.html` is
+committed and embedded; if you change anything under `ui/src`, rebuild it and commit the new
+bundle, or CI fails.
+
+## Test
+
+The short version (what CI runs on every push):
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all
+(cd ui && npm ci --ignore-scripts && npm run check && npm run build && git diff --exit-code -- dist/index.html)
+cargo build -p filia-cli && (cd ui && npx playwright install chromium && npx playwright test)
+```
+
+Everything else (sandbox on Kata/KVM, the VM pool, HDD-scale scans, offline proof, models,
+evaluation corpus, packaging) is in [TESTING.md](TESTING.md), in the order to run it. When you
+run a test from there, write the result into the report template at the end of TESTING.md.
+
+Re-run only what failed while you fix it. Run the full suite again before you commit.
+
+## How to work
+
+- **Branches:** work on a branch (`agent/<date>-<topic>` or the branch you were given), open a pull
+  request against `dev`. Never push to `dev` or `main` directly, never force-push a shared branch.
+- **Record decisions** in `docs/ARCHITECTURE.md` (and the feature's own doc). If you change a
+  default, a rule id, a key in the configuration or the result schema, say so in the PR.
+- **Configuration:** every setting lives in the TOML configuration (`filia-config`);
+  `docs/filia.example.toml` is generated from the same text as `filia config init --full`, and
+  a test checks that they match. A new key needs a default that equals the old behaviour, a
+  validation, an entry in the template, and a decision whether it counts in `config.sha256`.
+- **Result schema:** raise `meta.schema_version` for an incompatible change and keep older
+  result files readable.
+- **Rules and rule ids** belong to FILia-detect. FILia produces signals, regions and types; new
+  ones go into `detect/schema/vocabulary.toml` (in FILia-detect, with `since`) and the rule
+  files there. Never hard-code a finding with a new id in Rust without a matching rule there.
+- **Tests come with every change**, on generated realistic data (`filia-testkit`), checked
+  against the byte-wise oracle where duplicates are involved.
+- **Dependencies:** the latest stable version, checked before adding; `Cargo.lock` and
+  `ui/package-lock.json` are committed; `npm ci --ignore-scripts`.
+
+## Licence
+
+AGPL-3.0-or-later ([LICENSE](LICENSE)); the owner plans dual licensing and a hosted service
+(ARCHITECTURE section 15). New dependencies must be compatible with the AGPL **and** with a
+proprietary licence: permissive only (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 at most), no GPL
+or AGPL crates or npm runtime packages. Outside contributions need the [CLA](CLA.md).
+
+## What not to do
+
+- Do not add a network call, a downloader, a CDN link, a font URL or an "update check" to any
+  path a scan, the web page or the export uses. Do not make a test depend on the internet
+  (the `models` tests use a local HTTP server).
+- Do not commit or bundle third-party models, weights, YARA sets, sample malware, `unrar` or
+  other binaries. Do not change `crates/filia-models/models.toml` to point at anything that has
+  not passed the licence review in filia-detect-train.
+- Do not add a size cut-off, a "skip files over N bytes", or a silent skip of a format.
+- Do not lower the severity of a "not inspected" finding below `medium`, and never let a quiet
+  sandbox run lower or clear a static finding.
+- Do not run hostile samples outside the sandbox, and never with `sandbox.allow_shared_kernel = true` on a
+  machine that matters. Keep samples outside the repository, in password-protected archives.
+- Do not disable, skip or mark tests `#[ignore]` to get a green run. Opt-in tests that need a
+  KVM host, a container engine or an HDD are already gated by environment variables; see
+  TESTING.md.
+- Do not change files under `detect/` here; change FILia-detect and update the submodule.
+- Do not add code that writes, moves or deletes the user's files.

@@ -1,0 +1,18 @@
+# Schedules filia-scan@NAME.service (see there). Enable it per configuration:
+#   systemctl --user enable --now filia-scan@photos.timer
+# Another schedule: systemctl --user edit filia-scan@photos.timer, with
+#   [Timer]
+#   OnCalendar=
+#   OnCalendar=Sun 03:00
+
+[Unit]
+Description=Scheduled FILia scan of the configuration %i
+Documentation=https://github.com/mrwiora/FILia
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

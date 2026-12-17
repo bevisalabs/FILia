@@ -30,6 +30,33 @@ jobs:
         run: cargo test --release -p filia-core --test generated_library randomized
         env:
           FILIA_FUZZ_SEEDS: "300"
+      - name: Check the systemd units
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          d=$(mktemp -d)
+          sed 's|/usr/bin/filia|/bin/true|' packaging/systemd/filia-scan@.service > "$d/filia-scan@ci.service"
+          cp packaging/systemd/filia-scan@.timer "$d/filia-scan@ci.timer"
+          systemd-analyze verify "$d/filia-scan@ci.service" "$d/filia-scan@ci.timer"
+
+  sandbox:
+    # the archive sandbox against a real container engine (Docker on the runner)
+    runs-on: ubuntu-latest
+    env:
+      FILIA_SANDBOX_ENGINE: docker
+      FILIA_SANDBOX_TESTS: require
+    steps:
+      - uses: actions/checkout@v5
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p filia-cli
+      - run: target/debug/filia sandbox build --no-config
+      # no Kata Containers on the runner: the container on the host kernel
+      - run: target/debug/filia sandbox check --no-config --set sandbox.allow_shared_kernel=true
+      - run: cargo test -p filia-sandbox --test engine
 
   ui:
     runs-on: ubuntu-latest

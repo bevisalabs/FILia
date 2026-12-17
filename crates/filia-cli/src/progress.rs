@@ -122,6 +122,7 @@ impl State {
                 s.done += 1;
                 s.bytes += bytes;
             }
+            Event::Read { phase, bytes } => self.steps[index(phase)].bytes += bytes,
             Event::PhaseFinished { phase } => self.steps[index(phase)].finished = Some(now),
         }
     }
@@ -469,6 +470,35 @@ impl Progress for Bars {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .event(e, now);
+    }
+}
+
+/// The progress of phase 5 (the sandbox), after the block of the static scan.
+pub struct SandboxBar(ProgressBar);
+
+impl SandboxBar {
+    pub fn new(quiet: bool) -> Self {
+        let target = if quiet {
+            ProgressDrawTarget::hidden()
+        } else {
+            ProgressDrawTarget::stderr()
+        };
+        let bar = ProgressBar::with_draw_target(None, target);
+        bar.set_style(
+            ProgressStyle::with_template("Sandbox (phase 5): {pos}/{len} files  {elapsed}")
+                .expect("valid template"),
+        );
+        bar.enable_steady_tick(Duration::from_millis(500));
+        Self(bar)
+    }
+
+    pub fn set(&self, done: u64, total: u64) {
+        self.0.set_length(total);
+        self.0.set_position(done);
+    }
+
+    pub fn finish(&self) {
+        self.0.finish_and_clear();
     }
 }
 

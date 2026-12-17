@@ -14,9 +14,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+filia-config.workspace = true
 filia-core.workspace = true
-filia-manager.workspace = true
 filia-inspect.workspace = true
+filia-models.workspace = true
 filia-store.workspace = true
 filia-web.workspace = true
 serde.workspace = true
@@ -24,11 +25,27 @@ tokio.workspace = true
 indicatif.workspace = true
 console.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+ureq = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+
+[features]
+# `filia models bundle`: downloading third-party models on an online machine. Without it the
+# binary has no network client at all; bundles made elsewhere still install.
+default = ["download", "yara"]
+# The YARA engine for rule sets installed with `filia models` (adds yara-x and wasmtime).
+yara = ["filia-inspect/yara"]
+download = ["dep:ureq", "dep:rustls"]
 
 [dev-dependencies]
+filia-models.workspace = true
 filia-testkit.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# the sandbox (deep analysis) is Linux-only
+[target.'cfg(target_os = "linux")'.dependencies]
+filia-sandbox.workspace = true
+ctrlc.workspace = true
