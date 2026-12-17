@@ -47,6 +47,16 @@ pub struct InspectArgs {
     /// unpacked from one file may use (0: no limit). Reaching it is a finding.
     #[arg(long, value_name = "GIB", default_value_t = DEFAULT_TEMP_LIMIT_GIB)]
     temp_limit: u64,
+    /// Models and YARA rule sets to use instead of the installed ones: a
+    /// bundle from `filia models bundle` (used directly, nothing is
+    /// installed; every file is checked against FILia's manifest) or a model
+    /// folder.
+    #[arg(long, value_name = "TAR|DIR")]
+    models: Option<PathBuf>,
+    /// With --models: check the bundle against this manifest instead of the
+    /// one built into FILia (as for `filia models install --manifest`).
+    #[arg(long, value_name = "FILE", requires = "models")]
+    models_manifest: Option<PathBuf>,
     /// Open archives, compressed files and PDF attachments and check the files
     /// inside. Off by default: unpackers are a favourite target of exploits,
     /// and opening does not run in a sandbox yet.
@@ -96,26 +106,91 @@ pub struct RulesArgs {
     test: Option<PathBuf>,
 }
 
+/// Where the models come from: `--models` (a bundle or a folder) and its
+/// manifest, set once before the rules are loaded; `None`: the installed ones.
+static MODELS: std::sync::Mutex<Option<(PathBuf, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+
+/// Uses the models in `path` (a bundle tar or a model folder) instead of the
+/// installed ones.
+pub fn set_models(path: Option<PathBuf>, manifest: Option<PathBuf>) {
+    *MODELS.lock().expect("not poisoned") = path.map(|p| (p, manifest));
+}
+
 /// Loads the rules and tells about replaced bundled rulesets (on stderr).
 pub fn load_rules(paths: &[PathBuf]) -> Result<Ruleset> {
     let mut rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
-    attach_yara(&mut rules);
+    let given = MODELS.lock().expect("not poisoned").clone();
+    match given {
+        None => attach_yara(&mut rules),
+        Some((p, manifest)) => attach_given(&mut rules, &p, manifest.as_deref())?,
+    }
     for n in &rules.notes {
         eprintln!("Rules: {n}");
     }
     Ok(rules)
 }
 
+/// `--models`: a bundle is unpacked into a temporary folder, every file
+/// checked against the manifest, and used for this run only; a folder is used
+/// as the model folder. Asked for explicitly, so anything refused is an error.
+fn attach_given(rules: &mut Ruleset, p: &Path, manifest: Option<&Path>) -> Result<()> {
+    if p.is_dir() {
+        let dir = filia_models::ModelDir::new(p);
+        if dir.installed().models.is_empty() {
+            bail!(
+                "{} holds no installed models (install a bundle there with `filia models install --models {}`)",
+                p.display(),
+                p.display()
+            );
+        }
+        attach_from(rules, &dir);
+        return Ok(());
+    }
+    let m = match manifest {
+        Some(f) => filia_models::Manifest::load(f).context("cannot read the manifest")?,
+        None => filia_models::Manifest::pinned(),
+    };
+    let tmp = tempfile::tempdir().context("cannot create a temporary folder")?;
+    let dir = filia_models::ModelDir::new(tmp.path());
+    let mut f = std::fs::File::open(p).with_context(|| format!("cannot open {}", p.display()))?;
+    let r = filia_models::install(&mut f, &m, &dir)
+        .with_context(|| format!("{} is not a usable model bundle", p.display()))?;
+    if !r.refused.is_empty() {
+        let list: Vec<String> = r
+            .refused
+            .iter()
+            .map(|(f, why)| format!("{f}: {why}"))
+            .collect();
+        bail!(
+            "the bundle {} has files that do not match the manifest: {}",
+            p.display(),
+            list.join("; ")
+        );
+    }
+    eprintln!(
+        "Models: {} from {} (not installed)",
+        r.installed.join(", "),
+        p.display()
+    );
+    // the rule sets are compiled now; the temporary folder goes after this
+    attach_from(rules, &dir);
+    Ok(())
+}
+
 /// The YARA rule sets installed with `filia models` (role `yara-rules`), if
 /// this FILia has the engine. Missing or changed sets only leave it off.
 fn attach_yara(rules: &mut Ruleset) {
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return;
+    };
+    attach_from(rules, &dir);
+}
+
+fn attach_from(rules: &mut Ruleset, dir: &filia_models::ModelDir) {
     use filia_models::State;
     if !filia_inspect::yara::AVAILABLE {
         return;
     }
-    let Ok(dir) = crate::models::model_dir(None) else {
-        return;
-    };
     let m = dir.installed();
     for e in m.models.iter().filter(|e| e.role == "yara-rules") {
         if let State::Changed(p) = dir.state(e) {
@@ -192,6 +267,7 @@ pub(crate) fn files_in_noting(p: &Path, out: &mut Vec<PathBuf>, unreadable: &mut
 }
 
 pub fn inspect(a: InspectArgs) -> Result<()> {
+    set_models(a.models.clone(), a.models_manifest.clone());
     let rules = load_rules(&a.rules)?;
     set_time_limit(a.time_limit);
     set_temp_limit(a.temp_limit);

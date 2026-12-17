@@ -74,6 +74,16 @@ struct ScanArgs {
     /// what is unpacked from one file may use (0: no limit).
     #[arg(long, value_name = "GIB", requires = "inspect", default_value_t = inspect::DEFAULT_TEMP_LIMIT_GIB)]
     temp_limit: u64,
+    /// With --inspect: models and YARA rule sets to use instead of the installed ones: a
+    /// bundle from `filia models bundle` (used directly, nothing is
+    /// installed; every file is checked against FILia's manifest) or a model
+    /// folder.
+    #[arg(long, value_name = "TAR|DIR", requires = "inspect")]
+    models: Option<PathBuf>,
+    /// With --models: check the bundle against this manifest instead of the
+    /// one built into FILia (as for `filia models install --manifest`).
+    #[arg(long, value_name = "FILE", requires = "models")]
+    models_manifest: Option<PathBuf>,
     /// With --inspect: open archives, compressed files and PDF attachments and
     /// check the files inside. Off by default: unpackers are a favourite target
     /// of exploits, and opening does not run in a sandbox yet.
@@ -270,6 +280,7 @@ fn scan(a: ScanArgs) -> Result<()> {
         rehash: a.rehash,
     };
     // invalid rules stop the scan before it starts
+    inspect::set_models(a.models.clone(), a.models_manifest.clone());
     let rules = a
         .inspect
         .then(|| inspect::load_rules(&a.rules))
