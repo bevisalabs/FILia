@@ -89,11 +89,18 @@ Run model:
 1. `filia scan --inspect` (static stages, archives opened by FILia's own pure-Rust code) writes
    the result. Archive opening there goes on by default once the sandbox approach is settled.
 2. Optionally afterwards: `filia sandbox run result.filia --select suspicious|containers|all`
-   (`--min medium` for "suspicious") copies the selected files from the HDD to NVMe/RAM once,
-   runs them in parallel VMs, and adds the sandbox findings to the same result. Proposed config
-   keys: `sandbox.enabled`, `sandbox.select`, `sandbox.min_severity`, `sandbox.parallel`,
-   `sandbox.runtime`, `sandbox.timeout`, `sandbox.disk`. Not built yet: today `filia sandbox open`
-   takes files.
+   (`--min medium` decides what "suspicious" means; `--dry-run` only lists the selection). Each
+   selected file is streamed once from where the scan found it into its container (the image
+   and the containers live on the engine's storage: put that on NVMe or RAM). Runs go
+   `--parallel N` at a time (default: half the CPUs, at most 8), and as many are prepared ahead.
+   The sandbox findings are added to the same result (or `-o other.filia`), replacing those of an
+   earlier sandbox run for the same files, so `filia serve` shows them on the Findings page.
+   Config keys for the planned config file: `sandbox.enabled`, `sandbox.select`,
+   `sandbox.min_severity`, `sandbox.parallel`, `sandbox.runtime`, `sandbox.timeout`,
+   `sandbox.disk`.
+
+Measured with the plain runtime on the 4-vCPU build machine, small archives, one program each:
+0.43 s per file one at a time, 0.26 s with `--parallel 2`, 0.21 s with `--parallel 4`.
 
 Pre-warmed and reused VMs:
 
@@ -104,8 +111,32 @@ Pre-warmed and reused VMs:
 | long-lived VM, new container per file inside it | ~0.2 s | an escape from one container owns the VM and can falsify later results until it is recycled; recycle every N files and at once after any high finding |
 | long-lived VM, no reset | ~0 | a file can plant something that changes every later verdict: not acceptable |
 
-A snapshot pool needs FILia to drive the VMM directly instead of through Docker; that is the next
-backend after the container one.
+**What is built: the pool keeps "one fresh VM per file".** `filia sandbox run` and `open` prepare
+the next runs ahead (container created, file copied in) while others run, and every run still
+uses its own container, once. With Kata Containers that is a VM of its own. The boot itself is
+taken off the critical path by Kata's **VM cache**, which keeps VMs booted ahead and hands each
+one out once; unlike Kata's VM templating, cached VMs share no memory (templating shares the
+kernel and agent memory read-only, open to cross-VM side channels such as CVE-2015-2877, so it
+is not recommended here). Setup on the analysis machine, from the
+[Kata how-to on the VM cache](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/what-is-vm-cache-and-how-do-I-use-it.md)
+(VM cache works with QEMU only; untested with FILia so far):
+
+```toml
+# /etc/kata-containers/configuration.toml
+[factory]
+vm_cache_number = 8                       # VMs kept booted, e.g. = --parallel
+vm_cache_endpoint = "/var/run/kata-containers/cache.sock"
+```
+
+```sh
+sudo kata-runtime factory init            # starts the cache server; keep it running (systemd)
+filia sandbox check                       # shows the runtime that will be used
+filia sandbox run scan.filia --select containers --parallel 8
+```
+
+If the cache is not fast enough, the alternative is FILia driving Firecracker or Cloud
+Hypervisor directly and restoring a snapshot per file; that needs a guest agent and a VM image
+of its own and is not built.
 
 ## Use
 

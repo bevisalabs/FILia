@@ -104,3 +104,30 @@ fn disk_limit_stops_the_run() {
         r.findings
     );
 }
+
+#[test]
+fn pool_runs_files_in_parallel() {
+    let Some(opts) = ready() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for i in 0..4 {
+        let p = dir.path().join(format!("{i}.tar"));
+        let mut bytes = Vec::new();
+        tar::write_one(&mut bytes, "a.txt", 1, 1000, &mut &b"x"[..]).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        paths.push(p);
+    }
+    paths.push(dir.path().join("gone.tar"));
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    let out = filia_sandbox::pool::run_all(&paths, &opts, 2, &|_| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert_eq!(out.len(), 5);
+    assert_eq!(seen.into_inner(), 5);
+    for o in &out[..4] {
+        let r = o.report.as_ref().expect("a report");
+        assert_eq!(r.runs.len(), 2, "{:?}", o.errors);
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+    }
+    assert!(out[4].report.is_none() && !out[4].errors.is_empty());
+}

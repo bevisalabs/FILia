@@ -23,6 +23,7 @@
 
 pub mod diff;
 pub mod links;
+pub mod pool;
 pub mod tar;
 pub mod tools;
 pub mod trace;
@@ -301,12 +302,12 @@ impl Report {
 }
 
 /// Removes the container when dropped, whatever happened.
-struct Container<'a> {
-    engine: &'a Engine,
+struct Container {
+    engine: Engine,
     id: String,
 }
 
-impl Drop for Container<'_> {
+impl Drop for Container {
     fn drop(&mut self) {
         let _ = self
             .engine
@@ -338,19 +339,24 @@ pub fn open(path: &Path, opts: &Options) -> io::Result<Report> {
         findings: Vec::new(),
     };
     for tool in &tools {
-        let (run, findings) = run_one(path, kind, tool, opts)?;
+        let (run, findings) = execute(prepare(path, kind, tool, opts)?, opts)?;
         report.runs.push(run);
         report.findings.extend(findings);
     }
     Ok(report)
 }
 
-fn run_one(
-    path: &Path,
-    kind: Kind,
-    tool: &Tool,
-    opts: &Options,
-) -> io::Result<(Run, Vec<Finding>)> {
+/// A container that is created and holds the file, ready to start: the
+/// part of a run that can be done ahead (see [`pool`]).
+pub struct Prepared {
+    container: Container,
+    command: Vec<String>,
+    tool: Tool,
+    before: Vec<diff::Change>,
+}
+
+/// Creates the container for one program run and copies the file in.
+pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Result<Prepared> {
     let e = &opts.engine;
     let input = format!("/sandbox/in/{}", kind.file_name());
     let command = tool.command(&input);
@@ -386,7 +392,10 @@ fn run_one(
     if id.is_empty() {
         return Err(io::Error::other("the engine returned no container id"));
     }
-    let container = Container { engine: e, id };
+    let container = Container {
+        engine: e.clone(),
+        id,
+    };
 
     // 2. copy the file in, as a tar stream owned by the sandbox user
     let size = std::fs::metadata(path)?.len();
@@ -413,6 +422,24 @@ fn run_one(
         )));
     }
     let before = diff::parse(&e.output(&["diff", &container.id]).unwrap_or_default());
+    Ok(Prepared {
+        container,
+        command,
+        tool: tool.clone(),
+        before,
+    })
+}
+
+/// Starts a prepared run, waits for it under the limits, and judges it.
+pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
+    let Prepared {
+        container,
+        command,
+        tool,
+        before,
+    } = p;
+    let tool = &tool;
+    let e = &opts.engine;
 
     // 3. run, with the time limit
     let started = Instant::now();
@@ -938,6 +965,124 @@ pub fn safe(text: &str) -> String {
         } else {
             out.push(c);
         }
+    }
+    out
+}
+
+/// The name under which sandbox findings appear in a FILia result.
+pub const RULESET: &str = "filia-sandbox";
+
+pub fn ruleset() -> String {
+    format!("{RULESET}@{}", filia_core::VERSION)
+}
+
+/// Title and description of each sandbox rule (IDs proposed for FILia-detect).
+pub const RULES: &[(&str, &str, &str)] = &[
+    (
+        "FM-080",
+        "Opening the file changed the home folder",
+        "A canary file in the sandbox's home folder (shell profiles, SSH keys, autostart and Startup folders) was added, changed or deleted while a program opened the file.",
+    ),
+    (
+        "FM-081",
+        "Opening the file changed files outside the target folder",
+        "The container's file system, seen from outside, changed outside the extraction folder: path traversal or a planted file.",
+    ),
+    (
+        "FM-082",
+        "Opening the file tried to write outside the target folder",
+        "A program tried to create, change or delete files outside the extraction folder, also when the attempt was refused.",
+    ),
+    (
+        "FM-083",
+        "A link pointing out of the target folder",
+        "A symbolic or hard link left in, or made in, the extraction folder ends outside it (or loops): the next step that writes through it lands elsewhere.",
+    ),
+    (
+        "FM-084",
+        "Opening the file started other programs",
+        "An archive or document program started, or tried to start, another program.",
+    ),
+    (
+        "FM-085",
+        "Opening the file used the network",
+        "A program opened network sockets or tried to connect, although the sandbox has no network.",
+    ),
+    (
+        "FM-086",
+        "A program crashed on the file",
+        "A program was killed by a signal such as SIGSEGV or SIGABRT: data made to break it, or an exploit that failed here.",
+    ),
+    (
+        "FM-087",
+        "A program was stopped at a limit",
+        "The time, memory or disk limit of the sandbox stopped a program: a bomb, or an endless loop.",
+    ),
+    (
+        "FM-088",
+        "The sandbox could not check the file",
+        "A program could not be started, or no system-call log came back: the file was not checked by it.",
+    ),
+    (
+        "FM-089",
+        "Notes from the sandbox",
+        "Files left in temporary folders, or a program ended with an error status.",
+    ),
+    (
+        "FM-090",
+        "A system call that only an escape attempt needs",
+        "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs.",
+    ),
+];
+
+/// The sandbox findings of `report` as FILia findings of file `file`.
+pub fn to_core(report: &Report, file: filia_core::FileId) -> Vec<filia_core::Finding> {
+    report
+        .findings
+        .iter()
+        .map(|f| {
+            let text = f.evidence.join("\n");
+            let mut bytes = text.into_bytes();
+            bytes.truncate(filia_core::Evidence::MAX);
+            filia_core::Finding {
+                file,
+                rule: f.rule.clone(),
+                severity: f.severity,
+                detail: format!("sandbox ({}): {}", f.tool, f.detail),
+                offset: None,
+                evidence: (!bytes.is_empty()).then(|| filia_core::Evidence {
+                    location: format!("sandbox: {} in {}", f.tool, report.engine),
+                    offset: None,
+                    bytes,
+                    start: 0,
+                    len: 0,
+                }),
+            }
+        })
+        .collect()
+}
+
+/// The rule descriptions for the rules in `findings`, at the highest
+/// severity each was reported with.
+pub fn rule_infos(findings: &[filia_core::Finding]) -> Vec<filia_core::RuleInfo> {
+    let mut out: Vec<filia_core::RuleInfo> = Vec::new();
+    for (id, title, description) in RULES {
+        let Some(severity) = findings
+            .iter()
+            .filter(|f| f.rule == *id)
+            .map(|f| f.severity)
+            .max()
+        else {
+            continue;
+        };
+        out.push(filia_core::RuleInfo {
+            id: id.to_string(),
+            severity,
+            title: title.to_string(),
+            description: description.to_string(),
+            references: vec!["docs/SANDBOX.md".into()],
+            ruleset: ruleset(),
+        });
     }
     out
 }

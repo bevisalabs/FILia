@@ -149,6 +149,7 @@ Nothing else in FILia uses it. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
 filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network
 filia sandbox open suspicious.zip invoice.rar --fail-on high   # a VM per run (Kata Containers);
                                               # --allow-shared-kernel without it
+filia sandbox run scan.filia --select suspicious # after `scan --inspect`: adds the findings to the result
 ```
 
 The rules come from the separate repository
