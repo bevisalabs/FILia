@@ -23,6 +23,10 @@ pub struct FeaturesArgs {
     /// Most seconds one file may take (0: no limit).
     #[arg(long, value_name = "SECS", default_value_t = crate::inspect::DEFAULT_TIME_LIMIT)]
     time_limit: u64,
+    /// Open archives, compressed files and PDF attachments (off by default, as
+    /// for `filia inspect`).
+    #[arg(long)]
+    open_archives: bool,
     /// Write to FILE instead of standard output.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
@@ -44,6 +48,7 @@ struct Line<'a> {
 pub fn run(a: FeaturesArgs) -> Result<()> {
     let rules = crate::inspect::load_rules(&a.rules)?;
     crate::inspect::set_time_limit(a.time_limit);
+    filia_inspect::containers::set_open(a.open_archives);
     let mut files = Vec::new();
     for p in &a.paths {
         if !p.exists() {

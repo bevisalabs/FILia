@@ -35,6 +35,11 @@ pub struct InspectArgs {
     /// limit). A file that takes longer gets a finding.
     #[arg(long, value_name = "SECS", default_value_t = DEFAULT_TIME_LIMIT)]
     time_limit: u64,
+    /// Open archives, compressed files and PDF attachments and check the files
+    /// inside. Off by default: unpackers are a favourite target of exploits,
+    /// and opening does not run in a sandbox yet.
+    #[arg(long)]
+    open_archives: bool,
     /// Show only findings of at least this severity (info, low, medium, high).
     #[arg(long, default_value = "info", value_parser = severity)]
     min: Severity,
@@ -129,6 +134,7 @@ pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
 pub fn inspect(a: InspectArgs) -> Result<()> {
     let rules = load_rules(&a.rules)?;
     set_time_limit(a.time_limit);
+    filia_inspect::containers::set_open(a.open_archives);
     let mut files = Vec::new();
     for p in &a.paths {
         if !p.exists() {

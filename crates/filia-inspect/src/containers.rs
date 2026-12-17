@@ -9,8 +9,29 @@
 //! than [`source::SPOOL_MEMORY`], which are deleted right after their check.
 //! There is no size limit: a decompression ratio far beyond normal is reported
 //! (`unpack:bomb`) and the time limit per file still applies.
+//!
+//! Opening is **off by default** ([`set_open`]) until it runs in a sandbox:
+//! archive formats are favourite exploit targets. The archive's own finding
+//! is always there.
 
 use crate::analysis::{Analysis, Ctx, MAX_NESTING};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether archives, compressed files and PDF attachments are opened. Off by
+/// default: unpackers are a favourite target of exploits, so opening should
+/// run in a sandbox (stage 5); until it does, the user turns it on
+/// (`--open-archives`). Every archive still gets its `container:` signal.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Turns opening archives and PDF attachments on or off (all threads).
+pub fn set_open(on: bool) {
+    OPEN.store(on, Ordering::Relaxed);
+}
+
+/// Whether archives and PDF attachments are opened.
+pub fn open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
 use crate::source::{self, Bytes, Reader};
 use std::io::{self, Read};
 
@@ -64,6 +85,18 @@ pub fn walk(
             format!("the {what} is not opened: files nested more than {MAX_NESTING} deep"),
             Some(0),
         );
+        return Ok(());
+    }
+    if !open() {
+        if !in_stream {
+            a.signal(
+                format!("container:{t}"),
+                format!(
+                    "a {what}; the files inside were not checked: opening archives is off until it runs in a sandbox (turn it on with --open-archives)"
+                ),
+                Some(0),
+            );
+        }
         return Ok(());
     }
     let mut tally = Tally::default();

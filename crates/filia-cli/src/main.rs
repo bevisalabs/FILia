@@ -67,6 +67,11 @@ struct ScanArgs {
     /// it (0: no limit). A file that takes longer gets a finding.
     #[arg(long, value_name = "SECS", requires = "inspect", default_value_t = inspect::DEFAULT_TIME_LIMIT)]
     time_limit: u64,
+    /// With --inspect: open archives, compressed files and PDF attachments and
+    /// check the files inside. Off by default: unpackers are a favourite target
+    /// of exploits, and opening does not run in a sandbox yet.
+    #[arg(long, requires = "inspect")]
+    open_archives: bool,
     /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH", requires = "inspect")]
     rules: Vec<PathBuf>,
@@ -270,6 +275,7 @@ fn scan(a: ScanArgs) -> Result<()> {
     .context("scan failed")?;
     if let Some(rules) = &rules {
         inspect::set_time_limit(a.time_limit);
+        filia_inspect::containers::set_open(a.open_archives);
         let par = filia_inspect::Parallelism {
             threads: a.threads,
             split_rules: a.split_rules,

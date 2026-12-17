@@ -14,6 +14,7 @@ fn zeros_gz(n: usize) -> Vec<u8> {
 }
 
 fn rule_ids(name: &str, bytes: &[u8]) -> Vec<(String, String)> {
+    filia_inspect::containers::set_open(true);
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join(name);
     std::fs::write(&p, bytes).unwrap();

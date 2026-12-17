@@ -399,7 +399,7 @@ fn parse(
                 .cloned()
                 .unwrap_or_else(|| format!("attached file {attached}"));
             let file_name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string();
-            if ctx.depth() < crate::analysis::MAX_NESTING {
+            if crate::containers::open() && ctx.depth() < crate::analysis::MAX_NESTING {
                 ctx.member(
                     &mut SliceBytes(&data),
                     format!("attached file {name}"),

@@ -162,7 +162,7 @@ compressed data, models and the sandbox optional, fully offline). Scope: malicio
 | Stage | What | Built from | State |
 |---|---|---|---|
 | 1 Identify | the real type from the content, whatever the name | FILia's own signatures (≈40 types, incl. the dangerous look-alikes), [`file-format`](https://crates.io/crates/file-format) (MIT/Apache, ≈200 types) as fallback; Magika (AI) optional later | done |
-| 2 Unpack and walk | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); bitstream checks of JPEG/PNG/H.264 data next |
+| 2 Unpack and walk (opening archives: opt-in until the sandbox) | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); bitstream checks of JPEG/PNG/H.264 data next |
 | 3 Rules | signals and text become explained findings | FILia-detect TOML rules; yara-x optional (later) | 17 new rules: FM-060…066 archives, FM-070…079 PDF |
 | 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia features` | features done, model later |
 | 5 Sandbox | opens a file with the real decoders under Linux isolation | Landlock/seccomp, gVisor | later, opt-in |
@@ -176,7 +176,11 @@ and a file, with everything inside it, may take `--time-limit` seconds (default 
 stop is a finding (FM-024), never a silent skip.
 
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
-be looked at separately, and is opened: each file inside goes through stages 1–3 again, archives
+be looked at separately. Opening archives and PDF attachments is **off by default**
+(`--open-archives` turns it on; decision of 17 Dec 2026): ZIP, 7z and RAR unpackers are favourite
+exploit targets, so opening should run in the stage 5 sandbox first. The unpacking libraries are
+memory-safe Rust and panics are caught, but that is not a sandbox. When it is on, each archive is
+opened: each file inside goes through stages 1–3 again, archives
 inside archives too (up to 16 levels, FM-065 beyond). Their findings carry the way in, e.g.
 `in backup.tar › x/poly.jpg › data after the end of the JPEG image › payload.jpg: …`. Members
 larger than 32 MiB are unpacked to a temporary file that is deleted right after its check.

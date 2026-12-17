@@ -125,9 +125,11 @@ FILia can check photos and videos for anomalies that can be dangerous for progra
 process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
 metadata, data appended after the end of the image, broken length fields. PDFs are checked for
 active content (JavaScript, launch and submit actions, attached files, XFA forms), which a
-normal PDF never has. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, xz, zstd) get a
-finding of their own and are opened: every file inside, and inside those, is checked the same
-way, and its findings say where it is (`in photos.tar › a/b.jpg: …`). There is no size limit;
+normal PDF never has. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, xz, zstd, RAR) get
+a finding of their own. With `--open-archives` they are also opened: every file inside, and
+inside those, is checked the same way, and its findings say where it is (`in photos.tar ›
+a/b.jpg: …`); PDF attachments too. Opening is **off by default**, because unpackers are a
+favourite target of exploits and opening does not run in a sandbox yet. There is no size limit;
 `--time-limit SECS` (default 300) bounds the time per file, and a file that hits it gets a
 finding. It only reports; it never changes files and never runs other programs on them. Details:
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
@@ -138,7 +140,7 @@ filia scan ~/Pictures --inspect -o photos.filia   # duplicates + anomalies; Find
 filia inspect ~/Pictures                          # anomalies only, printed to the terminal
 filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
 filia inspect ~/Pictures --benchmark              # find the fastest --threads for this machine
-filia inspect ~/Downloads --time-limit 900        # allow 15 minutes for one large archive
+filia inspect ~/Downloads --open-archives --time-limit 900   # check inside archives too
 filia rules                                       # list the bundled rules
 filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
 ```

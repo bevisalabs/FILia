@@ -49,6 +49,8 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// (rule id, detail) of every finding on `bytes` stored as `name`.
 fn findings(name: &str, bytes: &[u8]) -> Vec<(String, String)> {
+    // these tests are about opening archives, which is off by default
+    filia_inspect::containers::set_open(true);
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join(name);
     std::fs::write(&p, bytes).unwrap();
@@ -292,6 +294,7 @@ fn damaged_archives_and_pdfs_never_break_the_checks() {
             ]),
         ),
     ];
+    filia_inspect::containers::set_open(true);
     let rules = Ruleset::bundled();
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let mut next = || {
