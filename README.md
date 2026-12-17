@@ -61,6 +61,7 @@ checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 git submodule update --init      # the detection rules (submodule detect/), needed to build
 cargo build --release            # one binary, the web UI is built in; no Node needed
 filia scan ~/Pictures /mnt/backup -o photos.filia
+filia scan ~/Pictures /mnt/backup -o photos.filia --serve   # the same, and live in the browser
 filia serve photos.filia         # opens the result in your browser (local only)
 filia export photos.filia --html photos.html   # one offline page, opens without a server
 filia export photos.filia --json photos.json --pretty
@@ -68,7 +69,7 @@ filia export photos.filia --json photos.json --pretty
 
 The command line takes only what changes from one run to the next: the folders (`PATHS`),
 `-o FILE` (`x.json` or `-` writes JSON instead of a `.filia` file), `--update`/`--rescan`,
-`--rehash`, `--force` and `-q`. Every other setting is a key of the configuration file;
+`--rehash`, `--serve`, `--force` and `-q`. Every other setting is a key of the configuration file;
 `--set KEY=VALUE` changes one for a single run:
 
 ```sh
@@ -95,13 +96,14 @@ init` writes). It starts with `version = 1`; every other key is optional:
 | `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
 | `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
 | `[inspect]` | `enabled` (`false`), `scope` (`"media"` or `"all"`), `rules` (`[]`), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`) |
+| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (the archive findings), `max_files` (`0` = all), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
+| `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
 
 Sizes are bytes or `"4KiB"`, `"1M"` (binary units); durations are seconds or `"90s"`, `"5m"`,
 `"1h"`. Relative paths are resolved against the file's folder, and `~/` is expanded. The tables
-`[inspect.yara]`, `[inspect.magika]`, `[inspect.model]` and `[inspect.sandbox]` are reserved for
-later add-ons (offline model bundles, stage 4, the sandbox): they parse, but anything but their
-defaults is refused for now.
+`[inspect.yara]`, `[inspect.magika]` and `[inspect.model]` are reserved for later add-ons
+(offline model bundles, stage 4): they parse, but anything but their defaults is refused for now.
 
 **Which configuration is used:** `-c FILE`; otherwise `./filia.toml` in the current folder if
 there is one (the scan says so on stderr; `--no-config` ignores it); otherwise, for `--update`
@@ -183,6 +185,29 @@ folded hex dump shows the bytes (with `filia serve`).
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
 
+### Watching a scan in the browser: `scan --serve`
+
+```sh
+filia scan ~/Pictures -o photos.filia --serve       # or serve.enabled = true in the configuration
+```
+
+The terminal shows the progress as always. `--serve` also starts the local web server at the
+start of the scan and prints its URL (with the session token, also with `-q`), and opens the
+browser (`serve.open = false` not to). The page shows the scan live, updated every second: each
+step with its progress, files and bytes, throughput and ETA, the files found and read, the
+duplicates once the candidates are compared, the inspection's findings as they are found (most
+severe first), and phase 5. When the result file is written, the same page turns into the normal
+result view. **After the scan, FILia keeps serving the result until Ctrl+C** (it prints the URL
+again); the result file is complete at that point, so stopping it loses nothing. If the scan
+fails, it stops with the error, as without `--serve`.
+
+The same rules as `filia serve` apply: loopback only (`serve.bind` must be `127.0.0.1` or `::1`;
+use `filia serve --bind` afterwards to show a result elsewhere), a random 256-bit token in the
+URL that becomes an `HttpOnly; SameSite=Strict` cookie, the `Host` check and the strict CSP. Nothing
+is fetched from the network. `--serve` needs a `.filia` result file (not `.json` or `-`).
+`serve.enabled = true` in a file that a timer runs with `--rescan` would keep the timer's job
+running until it is stopped: use `--serve` on the command line for runs you watch.
+
 ### Anomalies in photos, videos, PDFs and archives (optional add-on)
 
 FILia can check photos and videos for anomalies that can be dangerous for programs which
@@ -226,6 +251,37 @@ folders where a few large files take most of the time. Every setting finds the s
 same order. `filia bench PATHS [--rounds 3]` times each setting on your files, checks that all
 agree, and prints the recommended `[performance]` keys.
 
+### Sandbox (phase 5, optional, after the static scan)
+
+The static checks never run the files. The sandbox add-on (`filia sandbox`, developed separately,
+[docs/SANDBOX.md](https://github.com/mrwiora/FILia/pull/9)) opens files with the real programs
+(unzip, 7z, bsdtar, unrar, poppler) in throw-away VMs or containers without network, and reports
+what opening them tried to change, start or connect to. In a scan it is phase 5, after the static
+scan, on a selection of the files:
+
+```toml
+[sandbox]
+enabled = true
+select = "suspicious"        # a static finding of at least min_severity, or of also_rules
+min_severity = "medium"
+also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]   # the archive findings, any severity
+max_files = 0                # 0 = no limit; otherwise the most severe first
+```
+
+`select = "containers"` takes every archive, compressed file and PDF (by their first bytes),
+`"all"` every file (slow: about a second per file and program). `"suspicious"` needs
+`inspect.enabled = true`. Identical copies and hardlinks are opened once. `engine`, `runtime`
+(`"auto"`: Kata Containers, a VM per run), `allow_shared_kernel`, `tools`, `timeout`, `memory`,
+`disk` and `parallel` are the settings of `filia sandbox open`.
+
+**This build has no sandbox runner.** With `enabled = true` the scan computes the selection,
+prints it, and records it in the result (`sandbox` in the JSON report, the **Sandbox (phase 5)**
+card on the Overview page): which files would be opened and why, with the status "not available
+in this build". Nothing is opened. Once the add-on is merged, the same configuration runs it.
+To run the sandbox later on an existing result, the proposed command is `filia sandbox run
+RESULT.filia [--select suspicious|containers|all] [--min SEV]` (in the add-on's namespace; not
+part of this build).
+
 ## Changing the UI
 
 The UI lives in `ui/` (Svelte 5, TypeScript, Vite, Tailwind). Its build output
@@ -242,7 +298,7 @@ npm run build     # rebuild dist/index.html, then rebuild the Rust binary
 ## Tests
 
 ```sh
-cargo test                                   # whole suite, about 2 s
+cargo test                                   # whole suite, about 5 s
 FILIA_FUZZ_SEEDS=500 cargo test --release randomized   # longer randomized run
 FILIA_SCALE_FILES=100000 cargo test --release --test scale -- --ignored --nocapture  # throughput
 cargo build -p filia-cli && (cd ui && npx playwright test)   # UI tests in a real browser
@@ -276,10 +332,13 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/exclude.rs` | Name and path patterns, `.filiaignore` per root, excluded folders never entered, invalid patterns |
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
-| `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion, `version`, reserved tables, path resolution, `--set`, precedence, hashes stable across key order and comments, the `config init` presets |
+| `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion, `version`, reserved tables, the `[sandbox]` and `[serve]` keys and their checks (engine, runtime, tools, rule patterns, memory, loopback only), the sandbox selection needing the inspection, path resolution, `--set`, precedence, hashes stable across key order and comments (with `[sandbox]`, without `[serve]`), the `config init` presets |
+| `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity and rules, most severe first, `max_files`, containers by their first bytes, all files, identical copies once; without a runner nothing is opened and the selection is recorded; a runner's findings join the result |
+| `filia-web/src/live.rs` (unit) | The live state: phases, rates and ETA, findings counted with the most severe kept, the sandbox phase and the end states |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |
-| `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, scan parameters and times on the Overview (also for results without them), a replaced result file is reopened, export page |
-| `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, `--set`, overwrite protection, error handling; `config init/check/show`, `./filia.toml` discovery and `--no-config`, precedence, `--update` repeating the stored configuration, `config show --from` round trip, `--rescan` with copies, pruning and the lock |
+| `filia-web/tests/web.rs` | Session required, Host header check, security headers and CSP, API answers, scan parameters and times on the Overview (also for results without them), a replaced result file is reopened, export page; the live page of a running scan (`/api/live`, results answered only once written) |
+| `filia-cli/tests/cli.rs` | Runs the real binary: `.filia` and JSON reports, `export`, `serve`, `--set`, overwrite protection, error handling; `config init/check/show`, `./filia.toml` discovery and `--no-config`, precedence, `--update` repeating the stored configuration, `config show --from` round trip, `--rescan` with copies, pruning and the lock; phase 5 recorded in JSON and `.filia` results; `scan --serve` (URL with token, the result served until Ctrl+C, refused for JSON and non-loopback addresses) |
+| `ui/e2e/live.spec.ts` | `filia scan --serve` in Chromium: a real scan of two large sparse files, watched while the comparison runs (steps, files found, bytes read growing, throughput, ETA), then the page turns into the result with the phase 5 card; the findings and duplicates of a running scan, updated by polling, and the message when the process ends |
 | `ui/e2e/sets.spec.ts` | Folder sets in Chromium (server and export): set list, tile maps, selecting a tile lights up every copy and lists its locations, truncated tiles, links from folder pairs |
 | `ui/e2e/ui.spec.ts` | Generates a library, scans it, and runs the same checks in Chromium against `filia serve` and the exported HTML: lists match the SQL results, filters, partial-match variants, the folder suggestion, dark mode, the scan parameters (and "not recorded" for an old result), no console errors or CSP violations |
 

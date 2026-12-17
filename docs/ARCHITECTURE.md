@@ -411,7 +411,9 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
 | `[scan]` | `paths`, `exclude`, `exclude_from`, `ignore_files`, `follow_symlinks`, `min_size`, `prefix_size` |
 | `[output]` | `file`, `keep`, `json_pretty` |
 | `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives` |
-| `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`, `[inspect.sandbox]` | reserved for the offline model bundles (`filia models`, planned), stage 4 and stage 5: they parse, and anything but the defaults is refused for now |
+| `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]` | reserved for the offline model bundles (`filia models`, planned) and stage 4: they parse, and anything but the defaults is refused for now |
+| `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`all`), `min_severity`, `also_rules`, `max_files`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |
+| `[serve]` | the live page of `scan --serve` (6.6): `enabled`, `bind` (loopback only), `port`, `open`; never change results |
 | `[performance]` | `threads`, `split_rules` (never change results) |
 
 * **Which configuration:** `-c FILE`; else `./filia.toml` in the current folder (automatic
@@ -426,8 +428,8 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
   FILia; folders must exist, exclude patterns must compile, rules must load, reserved keys must
   be at their defaults. All problems are reported at once.
 * **Reproducibility:** each result stores the resolved configuration (`meta` keys `config.toml`,
-  `config.sha256` = SHA-256 of everything that can change results, i.e. without `[output]` and
-  `[performance]`; `config.inspect_sha256` = `[inspect]` plus the loaded rulesets;
+  `config.sha256` = SHA-256 of everything that can change results, i.e. without `[output]`,
+  `[serve]` and `[performance]`; `config.inspect_sha256` = `[inspect]` plus the loaded rulesets;
   `config.source` = where it came from and the `--set` overrides), the JSON report a `config`
   object, and `finished_ns` next to `started_ns`. `filia config show --from r.filia` prints it;
   `--update` without a file repeats it; a changed `config.sha256` is reported. `serve` shows it on
@@ -437,6 +439,77 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
 
 Code: `filia-config` (types, defaults, parsing with `toml` and serde, `--set`, hashes, the
 template), `filia-cli/src/config.rs` (discovery, `config init|check|show`).
+
+### 6.6 Live progress page: `filia scan --serve`  [0.2]
+
+The CLI stays the primary interface: the terminal shows the same status block as without the
+flag. `--serve` (or `serve.enabled = true`) also starts the server of `filia serve` before the
+scan, on a tokio runtime with two worker threads next to the scan's own threads, and prints its
+login URL (also with `-q`). The scan's `Progress` goes to both (a tee in `filia-cli`):
+
+* `filia-web::live::Live` keeps the state of the run: the steps (`PhaseStarted`, `Advanced`, and
+  `Read`, a new event that reports the bytes of a large file while it is read, so throughput and
+  ETA move during a multi-GiB comparison in the terminal too), the duplicates (summary and the
+  ten largest identical groups, known once stage 3 is done), every finding as it is found
+  (`Progress::finding`, a new hook called from the inspection's worker threads; counts by
+  severity, the 500 most severe kept), phase 5, and the end state.
+* `/api/live` answers it (`null` under `filia serve`): state (`scanning`, `sandbox`, `writing`,
+  `done`, `failed`), each step with its counts, fraction, rate (bytes/s or files/s) and ETA,
+  the overall share as in the terminal, files found and bytes read, duplicates, findings.
+  The page polls it every second (polling fits the GET-only API; no SSE needed). The result
+  queries answer 503 until the result is written.
+* When the result file is written, `Live::finish` opens it as `filia serve` does (and reopens it
+  when replaced); the page sees `done` and shows the normal result view without a reload.
+* **After the scan the process keeps serving until Ctrl+C** and says so; the result file is
+  complete by then. The Ctrl+C handler is installed only after the scan, so Ctrl+C during the
+  scan stops it as before. A failed scan ends the process with its error; the page then says
+  that the connection to the scan was lost.
+* **Security:** the rules of `filia serve` (section 8): token URL to `HttpOnly; SameSite=Strict`
+  cookie, `Host` allowlist, CSP, GET only. `serve.bind` must be a loopback address (no
+  `--bind 0.0.0.0` equivalent for a running scan). Nothing is fetched from the network.
+* `--serve` needs a `.filia` result (not JSON). A timer job with `serve.enabled = true` would not
+  end, so the flag is the intended use.
+
+Code: `filia-web/src/live.rs`, `server.rs` (`Server::bind_live`, `/api/live`),
+`filia-cli/src/main.rs` (`LiveServer`, `Tee`), `ui/src/components/LiveScan.svelte`.
+
+### 6.7 Phase 5: the sandbox after the static scan  [0.2, runner pending]
+
+The static checks (stages 1–3 of the inspection) never run the files. The sandbox add-on (open
+PR 9: `filia-sandbox`, `filia sandbox open`; [SANDBOX.md there](https://github.com/mrwiora/FILia/pull/9))
+opens archives and PDFs with the real programs in throw-away VMs or containers without network.
+In a scan it becomes **phase 5**, after the duplicate scan and the inspection, on a selection:
+
+| `sandbox.select` | Files |
+|---|---|
+| `suspicious` (default) | a static finding of at least `min_severity` (default `medium`), or of a rule in `also_rules` at any severity (default: the archive findings `FM-005`, `FM-012`, `FM-031`, `FM-06*`, `FM-073`; a trailing `*` is a prefix). Needs `inspect.enabled` (checked) |
+| `containers` | archives, compressed files and PDFs, by their first bytes (the same signatures as the add-on's `sniff`) |
+| `all` | every file |
+
+Identical copies (one member per full group) and hardlinks are opened once; empty files never.
+`suspicious` puts the most severe first, and `max_files` keeps that many. The remaining keys
+(`engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel`) are
+the options of `filia sandbox open` and validated as such (engine `auto|podman|docker`, a runtime
+name, the known programs, a memory limit); `select`, the thresholds and the runner settings
+count in `config.sha256`.
+
+**This build has no runner.** `filia-cli/src/phase5.rs` computes the selection and records it as
+`ScanReport::sandbox` (`select`, the selection in words, `status = "not-available"`, a message,
+how many matched, the files with their reason), stored as the `meta` key `sandbox` of the
+`.filia` file, in the JSON report, on the Overview (**Sandbox (phase 5)**) and on the live page;
+the CLI prints it after the findings. Nothing is opened.
+
+**Wiring PR 9 in** is a small change in `phase5.rs`: implement the `Runner` trait for the add-on
+(build `filia_sandbox::Options` from `[sandbox]`, call `filia_sandbox::open` for each selected
+file, `parallel` at a time, and map its findings to `Finding`s of that file), and return it from
+`runner()`. `run()` already merges a runner's findings into the inspection's (sorted by
+severity) and records `done`/`failed`. A progress step for phase 5 (an `Event` phase) can follow.
+
+**Afterwards on an existing result** (proposed, PR 9's namespace, not part of this build):
+`filia sandbox run RESULT.filia [--select suspicious|containers|all] [--min SEV]` reads the
+result and its stored `[sandbox]` settings, runs the same `phase5::select` and runner, and writes
+the result back (new findings, `sandbox` meta). It shares `select`/`run` with the scan, so a
+scan with `sandbox.enabled` and a later `sandbox run` choose the same files.
 
 ## 7. Web UI  [M3]
 
@@ -509,6 +582,8 @@ colors are always paired with a text label.
 
 **Web server**
 * Binds to `127.0.0.1` only, on a random port by default. A non-loopback bind needs `--bind` plus a warning.
+  The live page of `filia scan --serve` is loopback only (`serve.bind` is checked), with the same
+  token, cookie, Host check and CSP.
 * A random **session token** (256 bit, OS random source) is in the URL printed and opened by
   `filia serve`. `/auth?token=…` swaps it for an `HttpOnly; SameSite=Strict` cookie and
   redirects, so the token leaves the address bar. The page and the API require the cookie,
@@ -545,7 +620,8 @@ colors are always paired with a text label.
 | `DataSource` (UI) | Where the UI gets its data | HTTP API, embedded snapshot |
 | `Store` queries / exporters | Output formats | `.filia` (SQLite), JSON, HTML; CSV planned |
 | `meta.schema_version` + migrations | Forward-compatible result files | |
-| `Progress` trait | Progress events, independent of the front-end | CLI bars [M1], a web live view of a running scan, a future TUI |
+| `Progress` trait | Progress events and findings as they are found, independent of the front-end | CLI bars [M1], the live page of `scan --serve` (6.6), a future TUI |
+| `phase5::Runner` | The sandbox of phase 5 (6.7) | the container/VM add-on of PR 9, a Windows VM backend |
 
 ---
 
@@ -553,7 +629,7 @@ colors are always paired with a text label.
 
 ```
 filia scan    [PATH...] [-c FILE | --no-config] [--set KEY=VALUE]... [-o report.filia|report.json|-]
-              [--update previous.filia | --rescan] [--rehash] [--force] [-q]
+              [--update previous.filia | --rescan] [--rehash] [--serve] [--force] [-q]
 filia config  init [--preset duplicates|inspect|thorough] [-o filia.toml|-] [--force]
 filia config  check [FILE] [--set KEY=VALUE]...
 filia config  show [FILE | --from report.filia | --no-config] [--set KEY=VALUE]...
@@ -565,7 +641,8 @@ filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
 filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
 
 planned: filia models bundle|install|list|verify (offline model bundles) ; scan --verify ;
-         export --csv ; filia verify report.filia
+         export --csv ; filia verify report.filia ;
+         filia sandbox run report.filia [--select suspicious|containers|all] [--min SEV] (with PR 9)
 ```
 
 ---
@@ -646,7 +723,7 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); exclude patterns, `.filiaignore` (6.2).
 5. **M5 – Manager and releases (done; the manager was replaced in 0.2):** scheduled rescans (now `scan --rescan` from the OS scheduler, 6.3); release pipeline (12).
 6. **M6 – Anomaly inspection add-on (done, branch `anomaly-scan`):** `filia-inspect`, `inspect.enabled`, `filia inspect`, `filia rules`, Findings page (6.4).
-7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5).
+7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5); `scan --serve`, the live progress page (6.6); phase 5 configuration and selection, runner pending (6.7).
 8. **M7 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
 
 Out of scope for now: deleting, moving or linking files.
