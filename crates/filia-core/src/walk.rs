@@ -115,8 +115,9 @@ pub fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Walks already normalized roots; `on_file` is called for every file found.
-pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOutput {
+/// Walks already normalized roots; `on_file` is called for every file found,
+/// with its size (0 if its metadata cannot be read).
+pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn(u64)) -> WalkOutput {
     let mut out = WalkOutput {
         ignore_files: rules.ignore_files.clone(),
         ..WalkOutput::default()
@@ -186,17 +187,20 @@ pub fn walk(rules: &RootRules, opts: &WalkOptions, on_file: &dyn Fn()) -> WalkOu
                 continue;
             }
             let path = entry.path();
-            on_file();
             match entry.metadata() {
                 Ok(md) => {
+                    on_file(md.len());
                     if md.len() >= opts.min_size {
                         out.files.push(raw_file(path, &md));
                     }
                 }
-                Err(e) => out.errors.push(ScanIssue {
-                    path,
-                    message: e.to_string(),
-                }),
+                Err(e) => {
+                    on_file(0);
+                    out.errors.push(ScanIssue {
+                        path,
+                        message: e.to_string(),
+                    })
+                }
             }
         }
     }

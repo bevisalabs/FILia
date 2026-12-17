@@ -245,7 +245,7 @@ fn scan(a: ScanArgs) -> Result<()> {
         .inspect
         .then(|| inspect::load_rules(&a.rules))
         .transpose()?;
-    let bars = progress::Bars::new(a.quiet);
+    let bars = progress::Bars::new(a.quiet, a.inspect);
     let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
     let mut report = match &previous {
         Some(prev) => filia_core::rescan_with(&paths, &opts, prev, &hasher, &scorer, &bars),

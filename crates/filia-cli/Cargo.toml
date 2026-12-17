@@ -22,6 +22,7 @@ filia-web.workspace = true
 serde.workspace = true
 tokio.workspace = true
 indicatif.workspace = true
+console.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
