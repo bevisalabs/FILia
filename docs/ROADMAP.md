@@ -1,0 +1,106 @@
+# FILia project – Roadmap and open points
+
+The single list of open points and next steps for all three repositories: **FILia** (this one,
+the main project), **FILia-detect** (rules, submodule `detect/`) and **filia-detect-train**
+(models, evaluation corpus). The other two repositories keep no roadmap or open-point list of
+their own; add new items here. Decisions already taken are in
+[ARCHITECTURE.md](ARCHITECTURE.md) section 0, the tests in [../TESTING.md](../TESTING.md).
+
+State: 17 Dec 2026. Sources: the code, the strategy and design reviews of that day, the sandbox
+design, and the training plan.
+
+## 1. Next steps, in order
+
+1. **Run the tests that could not run yet** on the analysis machine with KVM (TESTING.md parts B
+   to E): Kata Containers and its VM cache, the offline proof, HDD-scale scans, static checks on
+   real files. Record the numbers in the report (part L) and in SANDBOX.md.
+2. **Build the evaluation corpus and the detection matrix** (TESTING.md part KD; script
+   `eval/matrix.py` in filia-detect-train). It decides every later step: which components stay
+   (static rules, bitstream checks, YARA, sandbox, each model).
+3. **Close the silent holes**, so that "no findings" means something:
+   * identify every file by content, not by extension (`inspect.scope = "media"` decides by
+     extension today; a JPEG+ZIP polyglot named `.dat` gets a name check only);
+   * turn on `inspect.open_archives` by default once the Kata tests pass (decision in
+     ARCHITECTURE 0.2);
+   * one notion of "not inspected": a per-file coverage field and one summary line per scan,
+     instead of several medium findings with different meanings.
+4. **Fill the user's bundle**: review public YARA rule sets and enter the first ones in
+   `crates/filia-models/models.toml` (it is empty, so YARA runs no rules by default). Measure
+   ClamAV as an optional external engine in the same matrix.
+5. **Sandbox, second version**: host-side monitor instead of strace inside the guest (gVisor
+   trace, guest-root tracer or audit), pinned image (base image digest, dated package snapshot),
+   tool versions and image id in every report, per-program baselines of normal reads and child
+   processes for media decoders, sanitizer (ASan) builds of old and current decoders from the
+   OSS-Fuzz recipes, checked against CVE samples.
+6. **Bitstream checks** for WebP lossless (CVE-2023-4863), JBIG2 in PDF (FORCEDENTRY) and DNG
+   lossless JPEG, only where the matrix shows a miss that the sandbox does not catch.
+7. **Tree model (M3) on real `filia features` output**, CPU only, against the rules-alone
+   baseline, with grouped splits and recall at 1e-4.
+8. **Later, by decision:** Windows guests on QEMU/KVM with CAPEv2 (Linux host only; the Windows
+   image and licence come from the user), a Firecracker snapshot pool if the Kata VM cache is too
+   slow, Magika, an optional local LLM.
+
+## 2. Open points by repository
+
+### FILia
+
+| Point | Detail |
+|---|---|
+| Defaults for the analysis machine | `config init` defaults to the duplicates preset; an "analysis" profile (inspection on, archives open, sandbox `containers`) is proposed as the default there |
+| PDF | Above 64 MiB the structured pass is skipped (keyword scan and FM-066 still run); lopdf and object streams behind non-zlib filters are not size-checked before parsing; move parsing into a confined worker |
+| Temporary files | Spill files go to the default temp folder (often RAM); the budget is per file and per thread |
+| `--verify` | Byte-wise check of full MD5 matches (MD5 collisions can be built on purpose) |
+| Exports | `export --csv`, `filia verify report.filia`, `filia models verify` |
+| Extras | Recursive folder trees, more hashers, similar-image stage |
+| Licence follow-ups | `THIRD-PARTY-NOTICES` in release archives; a "Source" link in the web page for AGPL section 13; legal review of `CLA.md` before outside contributions are merged |
+| systemd unit | Add `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `MemoryMax=`, `TasksMax=`, `PrivateTmp=yes` |
+| macOS and Windows | Scan only (decision); the sandbox commands must fail with a clear message there (TESTING.md I3) |
+
+### FILia-detect
+
+| Point | Detail |
+|---|---|
+| End-to-end tests | Test cases feed a rule its signal; real samples per rule and an evasion set are missing (TESTING.md JB) |
+| Combinations | Rules are flat "any of these signals"; `/OpenAction` plus JavaScript, or `/Launch` from `/AA`, need a combined signal or a new rule form |
+| Missing signals | `/JBIG2Decode`, `/ObjStm`, `/URI`, `/AcroForm`; ZIP parser disagreements (duplicate names, central directory differs from local headers); total expansion over all members; ISO, CAB, VHD and other containers |
+| YARA severity | FM-080 is always medium; let a rule set's metadata map to a severity |
+| Name rules out of scope | `injection` and `secrets` are outside media plus PDF; candidates for an optional ruleset |
+| Sandbox rules | FM-100…119 must be defined here (signals in the vocabulary, rules, tests), not only in Rust |
+
+### filia-detect-train
+
+| Point | Detail |
+|---|---|
+| `features/filia_features.py` | Still says `filia features` does not exist; call the real command |
+| Release gates | Scripts report recall at 1e-3; the gate is 1e-4. Splits are random rows (only M6 groups by source). No time split, no rules-alone baseline column |
+| `gen/` and `eval/matrix.py` | Not written yet |
+| Steganography and AWS | M6 has the only complete pipeline although the plan ranks it last; steganography is optional and off by default. Compare Aletheia with M6 before more GPU spend |
+| Weights licence | Default build on permissive and generated data only; "full builds" on NC/ND data are never published (decide after comparing both) |
+| Data sources | Kaggle ALASKA2 rules unread; VirusShare and VirusTotal need an access request |
+| Model manifest | Licence review of each candidate before it enters FILia's `models.toml` |
+| Where data lives | Local disk or one S3 bucket in the training region (proposal in AWS-TRAINING.md), and who runs the GPU jobs |
+
+## 3. Questions for the owner
+
+1. How do files reach the analysis machine: a read-only mount of the library, or copies into an
+   intake folder? (`sandbox run` reads each file from the path the scan recorded.)
+2. May the defaults serve only the analysis machine, or must they stay those of a desktop
+   duplicate finder?
+3. Is steganography "suspicious content" in scope, or only content that can execute or exploit
+   a decoder?
+4. May FILia ship permissively licensed third-party rule sets in a pre-filled manifest, or must
+   every entry stay user-supplied as today?
+5. Is Docker running as root acceptable on the analysis machine? Kata with Docker appears to
+   need it.
+
+## 4. Milestones
+
+| Milestone | Content | State |
+|---|---|---|
+| M1–M5 | Duplicates, store, web UI, rescans, releases | done |
+| M6 | Inspection stages 1–3, rules, models bundle, YARA | done |
+| 0.2 | Configuration files, live page, manager removed, phase 5 with the sandbox | done, Kata untested |
+| Evidence | Evaluation corpus, detection matrix, Kata spike | next |
+| Models | M1 names, M3 structure, M7 compressed segments, M8 sandbox verdicts; M5/M6 steganography optional | after the corpus |
+| Training milestones | T0 foundations (manifests, name generator, `filia features` for names); T1 names (M1, M2) with left-out and time-split reports; T2 structure (M3, M4) with a false-alarm run on VISION and real libraries; T3 compressed segments (M7), sandbox verdicts (M8), LSB (M5, opt-in); T4 JPEG steganography CNN (M6, opt-in); then a monthly feed of new attacks, adversarial rounds, retraining | T0 partly done |
+| M7 | Recursive folders, more hashers, similar images, `--verify` | open |
