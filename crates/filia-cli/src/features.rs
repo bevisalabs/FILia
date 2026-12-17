@@ -5,6 +5,8 @@
 //! The lines of the files inside a file come as they are found, before the
 //! line of the file itself (nothing is held back, however many there are).
 //! The exit status is an error when any file or folder could not be read.
+//! The line of a file also sums up the files inside it (`inner.*` columns),
+//! so a model can score one line per inspected file.
 
 use anyhow::{Context, Result, bail};
 use filia_inspect::{Ruleset, features, source};
@@ -35,6 +37,9 @@ struct Line<'a> {
     inside: &'a [String],
     /// Rule ids that fire on this file (not on the files inside it).
     rules: Vec<&'a str>,
+    /// The highest severity of those rules (`null`: none fired). The
+    /// highest over a file's lines is what `filia inspect` reports for it.
+    severity: Option<&'static str>,
     #[serde(flatten)]
     features: features::Features,
 }
@@ -71,13 +76,19 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
             }
         };
         let mut write_err: Option<std::io::Error> = None;
+        let mut nesting = features::Nesting::default();
         let res =
             filia_inspect::analysis::analyze_for_features(&mut src, &name, lossless, &mut |m| {
+                let mut feats =
+                    features::of(&m.analysis, &m.name, m.path.len(), m.profile.as_ref());
+                nesting.finish(&m.path, &mut feats);
+                let (rules, severity) = fired(&rules, &m.analysis);
                 let line = Line {
                     path: path.clone(),
                     inside: &m.path,
-                    rules: fired(&rules, &m.analysis),
-                    features: features::of(&m.analysis, &m.name, m.path.len(), m.profile.as_ref()),
+                    rules,
+                    severity,
+                    features: feats,
                 };
                 if write_err.is_none() {
                     let json = serde_json::to_string(&line).expect("features serialize");
@@ -91,11 +102,15 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
         }
         match res {
             Ok((top, profile)) => {
+                let mut feats = features::of(&top, &name, 0, Some(&profile));
+                nesting.finish(&[], &mut feats);
+                let (rules, severity) = fired(&rules, &top);
                 let line = Line {
                     path: path.clone(),
                     inside: &[],
-                    rules: fired(&rules, &top),
-                    features: features::of(&top, &name, 0, Some(&profile)),
+                    rules,
+                    severity,
+                    features: feats,
                 };
                 writeln!(out, "{}", serde_json::to_string(&line)?)?;
                 n += 1;
@@ -122,10 +137,20 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
     Ok(())
 }
 
-fn fired<'r>(rules: &'r Ruleset, a: &filia_inspect::Analysis) -> Vec<&'r str> {
-    rules
-        .evaluate(a)
+/// The ids of the rules that fire on `a`, and the highest of their severities.
+fn fired<'r>(
+    rules: &'r Ruleset,
+    a: &filia_inspect::Analysis,
+) -> (Vec<&'r str>, Option<&'static str>) {
+    let hits = rules.evaluate(a);
+    let top = hits
+        .iter()
+        .map(|h| rules.rules[h.rule].info.severity)
+        .max()
+        .map(|s| s.as_str());
+    let ids = hits
         .into_iter()
         .map(|h| rules.rules[h.rule].info.id.as_str())
-        .collect()
+        .collect();
+    (ids, top)
 }

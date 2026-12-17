@@ -45,14 +45,10 @@ fn pass(
     let t = Instant::now();
     filia_inspect::inspect_files(files, rules, scope, par, |p, r| {
         p.hash(&mut h);
-        match r {
-            Ok(hits) => {
-                for x in hits {
-                    (x.rule, x.offset, x.detail).hash(&mut h);
-                }
-            }
-            Err(e) => e.kind().hash(&mut h),
+        for x in r.hits {
+            (x.rule, x.offset, x.detail).hash(&mut h);
         }
+        r.coverage.hash(&mut h);
     })
     .context("cannot start the inspection threads")?;
     Ok((t.elapsed(), h.finish()))

@@ -259,6 +259,22 @@ pub fn ext_in_scope(ext: &str) -> bool {
         )
 }
 
+/// Whether content of type `t` (see [`detect`]) is checked by default,
+/// whatever the file is called: photos, videos, PDFs, archives and
+/// compressed files. The content-side twin of [`ext_in_scope`].
+pub fn type_in_scope(t: &str) -> bool {
+    matches!(class_of(t), Class::Image | Class::Video) || t == "pdf" || is_container(t)
+}
+
+/// Whether a file whose first bytes are `head` is checked by content in
+/// `inspect.scope = "content"`, whatever its name: a type stage 1 knows
+/// ([`detect`]: photos, videos, PDFs, archives, programs, scripts, markup), or
+/// an archive or compressed format that only [`identify`] knows (FILia cannot
+/// open those, and says so, instead of looking at their name only).
+pub fn known_by_content(head: &[u8]) -> bool {
+    detect(head).is_some() || identify(head).is_some_and(|(_, kind)| kind == "archive")
+}
+
 /// The class an extension promises (lower case, without the dot).
 pub fn ext_class(ext: &str) -> Class {
     match ext {
@@ -318,5 +334,23 @@ mod tests {
         assert_eq!(detect(b"hello"), None);
         assert_eq!(class_of("djvu"), Class::Risky);
         assert_eq!(ext_class("CR2".to_ascii_lowercase().as_str()), Class::Image);
+    }
+
+    #[test]
+    fn scope_by_content() {
+        // photos, videos, PDFs and archives whatever their name
+        assert!(known_by_content(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(known_by_content(b"\0\0\0\x18ftypisom"));
+        assert!(known_by_content(b"%PDF-1.7\n"));
+        assert!(known_by_content(b"PK\x03\x04\x14\0"));
+        assert!(known_by_content(&[0x1F, 0x8B, 8, 0]));
+        // an archive format FILia cannot open: still read, to be reported
+        assert!(known_by_content(b"MSCF\0\0\0\0"));
+        // programs and scripts are known formats too
+        assert!(known_by_content(b"#!/bin/sh\necho hi\n"));
+        assert!(known_by_content(b"\x7fELF\x02\x01\x01\0"));
+        // text and data of no known type: by name only
+        assert!(!known_by_content(b"hello world\n"));
+        assert!(!known_by_content(b""));
     }
 }

@@ -197,12 +197,62 @@ acropalypse bug carry the uncropped image there). MP4/MOV/3GP: the H.264 decoder
 (`hvcC`) is checked down to every NAL unit header. Values no encoder writes are FM-090. A 24 MP
 JPEG takes about 0.1 s, a 33 MB PNG about 0.3 s.
 
+**Scope by name and content.** `inspect.scope` says which files are read:
+
+- `"media"` (the built-in default without a configuration file): photos, videos, PDFs, archives
+  and compressed files **by extension**, every other file by its name only.
+- `"content"` (the default of `filia config init` and of `docs/filia.example.toml`): those, and
+  every file whose first 4 KiB are a format FILia knows, whatever its name
+  (`detect::known_by_content`: stage 1's own type table, which includes programs, scripts and
+  markup, plus archive and compressed formats that only the `file-format` crate knows, such as
+  CAB, ISO, LZH, so that their files are reported as not checked instead of passing silently).
+  A JPEG with a ZIP appended called `notes.dat`, or a ZIP called `holiday.bin`, is checked
+  completely, like `photo.jpg` and `backup.zip`. Deciding takes one bounded read of the first
+  4 KiB, however large the file; the walks after it stream as before.
+- `"all"`: every file by content, whatever it is.
+
+Each scope has its own setting tag (`setting:scope=media`, `…=content`, `…=all`), so a rescan
+never reuses findings of another scope; results without coverage (older versions) are not reused
+either.
+
+**Coverage.** Findings say what was found; coverage says where nothing could have been found.
+Every inspected file gets one level:
+
+| Level | Meaning |
+|---|---|
+| `full` | name and whole content checked, with every file inside it; an archive counts only when it was opened (signal `unpack:opened`) and all its files were checked |
+| `partial` | content checked, but a part was not: an archive or PDF attachment that was not opened (opening off, RAR, a format FILia cannot open, more than 16 levels deep), encrypted or damaged members, an encrypted or unparsable PDF, a guard (time, temporary space, memory) that stopped the check. The reasons say which, and where (`data after the end of the JPEG image: …`) |
+| `name_only` | by design: the extension is not one of a photo, video, PDF or archive (`"media"`), or the content is no format FILia knows (`"content"`) |
+| `none` | the content could not be read; the name is still checked |
+
+The levels come from the same signals as the findings FM-024, FM-061, FM-064…066 and FM-078
+(which stay as they are), gathered per file over the file and everything inside it. In the JSON
+report, `inspection.coverage` holds one entry per inspected file and `inspection.covered` the
+counts:
+
+```json
+"covered": {"full": 2, "partial": 1, "name_only": 30, "none": 0},
+"coverage": [
+  {"file": 4, "level": "partial", "stages": ["name", "identify", "walk", "rules"], "content": "jpeg",
+   "inside": 1, "reasons": ["data after the end of the JPEG image: the files inside the ZIP archive were not checked: …"]},
+  {"file": 5, "level": "name_only", "stages": ["name", "identify", "rules"], "content": "html",
+   "reasons": ["the content (text) is not a format FILia checks: only the name was checked (inspect.scope = \"all\" checks every file by content)"]}
+]
+```
+
+`stages` lists the stages that ran (`name`, `identify`, `walk`, `rules`), `content` the type found
+in stage 1, `inside` how many files inside it were checked. The `.filia` file keeps the coverage
+(table `coverage`, schema 5). `filia scan --inspect` prints one line per scan, e.g. `Coverage: 2
+files fully inspected, 1 partly, 30 by name only, 0 not inspected`, and lists files that could not
+be read; `filia inspect` prints the same line and the reasons under every partly checked file, also
+when it has no finding. The Findings page shows the counts.
+
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
 be looked at separately. Whatever was not opened gets a medium finding (FM-066): an archive while
 opening is off, RAR, and a PDF that was not fully checked. A check stopped at a guard (FM-024) and
 an encrypted PDF (FM-078) are medium too, so `--fail-on medium` catches every incomplete check,
 and the default selection of phase 5 (`sandbox.min_severity = "medium"`) sends these files to the
-sandbox. The signal `unpack:opened` records that an archive was opened. Opening archives and PDF attachments is **off by default**
+sandbox. The signal `unpack:opened` records that an archive was opened; coverage uses it (see above). Opening archives and PDF attachments is **off by default**
 (`inspect.open_archives = true` turns it on; decision of 17 Dec 2026): ZIP, 7z and RAR unpackers are favourite
 exploit targets, so opening should run in the stage 5 sandbox first. The unpacking libraries are
 memory-safe Rust and panics are caught, but that is not a sandbox. When it is on, each archive is
@@ -229,8 +279,14 @@ file, Flash or XFA form is reported (FM-070…074), escapes used to hide a keywo
 **`filia features`** (hidden command): one JSON line per file and per file inside it, with
 the facts of stages 1–2 as numbers (name statistics, every signal as a count, sizes, metadata
 and trailing data, members and unpack ratio, an entropy profile in 64 KiB windows through the
-whole file) and the rules that fire. FILia-detect-train builds its training data with it, so
-the models see exactly what FILia computes. `schema` is raised when a feature changes meaning.
+whole file), format markers counted in the raw bytes in the manner of pdfid (`bytes.*`: PDF
+objects, streams and action names, image, archive, executable and script signatures, with the
+offset of the first and the distance of the last from the end for some), the files inside it
+summed up all levels down (`inner.*`: how many, how deep, every signal, the largest trailing data
+and name oddities), the rules that fire and their highest severity. The line of a file comes
+after the lines of the files inside it, so a model can score one line per file.
+FILia-detect-train builds its training data with it, so the models see exactly what FILia
+computes. `schema` (now 2) is raised when a feature changes meaning.
 
 **Third-party models and rule sets.** FILia bundles none (their licences stay with the user)
 and downloads nothing while it scans. `filia models bundle` runs on a machine with internet

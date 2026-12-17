@@ -36,6 +36,7 @@ yara = ["dep:yara-x"]
 
 [dev-dependencies]
 filia-testkit.workspace = true
+serde_json.workspace = true
 # writing 7z archives in the tests
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 

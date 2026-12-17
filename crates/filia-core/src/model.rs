@@ -318,6 +318,117 @@ pub struct Inspection {
     pub findings: Vec<Finding>,
     /// The rules that fired.
     pub rules: Vec<RuleInfo>,
+    /// How far each inspected file was looked at, by file id. Findings say
+    /// what was found; this says where nothing *could* have been found
+    /// (an archive that was not opened, a check stopped by a guard, a file
+    /// read by name only). Empty in results of older FILia versions.
+    #[serde(default)]
+    pub coverage: Vec<FileCoverage>,
+    /// The files of `coverage` counted by level.
+    #[serde(default)]
+    pub covered: CoverageCounts,
+}
+
+/// How completely the inspection add-on looked at one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageLevel {
+    /// Name and whole content checked, with every file inside it (an
+    /// archive that was opened and whose files were all checked).
+    Full,
+    /// Content checked, but part of it was not: an archive or attachment
+    /// that was not opened, encrypted members, a guard (time, temporary
+    /// space) that stopped the check. `reasons` says which.
+    Partial,
+    /// By design only the name (and the type of the content) was checked:
+    /// the content is not a photo, video, PDF or archive (default scope).
+    NameOnly,
+    /// The content could not be checked at all (it could not be read).
+    None,
+}
+
+impl CoverageLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::NameOnly => "name_only",
+            Self::None => "none",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Full, Self::Partial, Self::NameOnly, Self::None]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
+/// The coverage of one file of a report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCoverage {
+    pub file: FileId,
+    #[serde(flatten)]
+    pub coverage: Coverage,
+}
+
+/// How far the inspection looked at one file, and why not further.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Coverage {
+    pub level: CoverageLevel,
+    /// The inspection stages that ran on it, in order: `name` (name
+    /// checks), `identify` (type from the content), `walk` (structure,
+    /// unpacking), `rules`.
+    pub stages: Vec<String>,
+    /// What the content is (a type id such as `jpeg` or `zip`, or a format
+    /// name for types FILia only identifies), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Files inside it that were checked (archive members, attachments,
+    /// data appended to an image), at every depth.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inside: u64,
+    /// Why it is not `full` (empty when it is).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Files counted by [`CoverageLevel`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageCounts {
+    pub full: u64,
+    pub partial: u64,
+    pub name_only: u64,
+    pub none: u64,
+}
+
+impl CoverageCounts {
+    pub fn of<'a>(c: impl IntoIterator<Item = &'a FileCoverage>) -> Self {
+        let mut n = Self::default();
+        for c in c {
+            n.add(c.coverage.level);
+        }
+        n
+    }
+    pub fn add(&mut self, l: CoverageLevel) {
+        match l {
+            CoverageLevel::Full => self.full += 1,
+            CoverageLevel::Partial => self.partial += 1,
+            CoverageLevel::NameOnly => self.name_only += 1,
+            CoverageLevel::None => self.none += 1,
+        }
+    }
+    /// The one-line summary printed after a scan, e.g. "12 files fully
+    /// inspected, 2 partly, 30 by name only, 0 not inspected".
+    pub fn line(&self) -> String {
+        format!(
+            "{} files fully inspected, {} partly, {} by name only, {} not inspected",
+            self.full, self.partial, self.name_only, self.none
+        )
+    }
 }
 
 /// What changed since the previous scan (`scan --update`).

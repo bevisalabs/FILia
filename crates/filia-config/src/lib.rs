@@ -144,7 +144,9 @@ impl Default for Output {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    /// Photos, videos, PDFs and archives by content, every file by name.
+    /// Photos, videos, PDFs and archives by content, every file by name. A
+    /// file is one of them by its extension *or* by its content, so a
+    /// mis-named photo or archive is still read.
     #[default]
     Media,
     /// Every file identified by content (its first bytes are a known

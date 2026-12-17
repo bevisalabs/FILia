@@ -72,7 +72,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
     if let Some(i) = &r.inspection {
         meta.push((
             "inspection",
-            serde_json::json!({ "rulesets": i.rulesets, "inspected": i.inspected, "reused": i.reused }).to_string(),
+            serde_json::json!({ "rulesets": i.rulesets, "inspected": i.inspected, "reused": i.reused, "covered": i.covered }).to_string(),
         ));
     }
     if let Some(sb) = &r.sandbox {
@@ -278,6 +278,20 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
                     ev.map(|e| &e.bytes),
                     ev.map(|e| e.start),
                     ev.map(|e| e.len),
+                ])?;
+            }
+            let mut st = tx.prepare(
+                "INSERT INTO coverage (file_id, level, stages, content, inside, reasons) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for c in &i.coverage {
+                let v = &c.coverage;
+                st.execute(params![
+                    c.file as i64,
+                    v.level.as_str(),
+                    v.stages.join(","),
+                    v.content,
+                    v.inside as i64,
+                    serde_json::to_string(&v.reasons).expect("reasons"),
                 ])?;
             }
             let mut st = tx.prepare(

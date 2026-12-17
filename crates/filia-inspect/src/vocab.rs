@@ -27,6 +27,7 @@ pub const SIGNALS: &[&str] = &[
     "trailing:video",
     "trailing:text",
     "trailing:unknown",
+    "trailing:padding",
     "embedded:executable",
     "embedded:archive",
     "bounds",

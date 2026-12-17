@@ -442,7 +442,13 @@ and a TOML rule engine that turns them into findings. The rules live in the repo
 the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
 in parallel, with no size limit but a time limit per file (`inspect.time_limit`, default 300 s); on a rescan, unchanged files keep their findings
-if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
+if the same rulesets and settings are loaded. `inspect.scope = "media"` reads photos, videos, PDFs and
+archives by extension, `"content"` also every file whose first 4 KiB are a known format
+(`detect::known_by_content`, stage 1's type table plus archives only `file-format` knows), `"all"`
+every file; other files are checked by name only. Every inspected file gets a **coverage** (`full`, `partial` with reasons, `name_only`,
+`none`; module `coverage`, from the signals of the file and everything inside it, `unpack:opened`
+included), stored in the table `coverage` (schema 5) and summed up in one line per run.
+Results go into `findings` and `inspection_rules` (schema 3),
 `/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
 bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in
 a metadata field, the script), where they come from, and their file offset when they are an
@@ -483,7 +489,7 @@ analysis machine are planned.
 |---|---|
 | `[scan]` | `paths`, `exclude`, `exclude_from`, `ignore_files`, `follow_symlinks`, `min_size`, `prefix_size` |
 | `[output]` | `file`, `keep`, `json_pretty` |
-| `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives`, `temp_limit` (temporary disk space per file while unpacking; `"64GiB"`, 0 = no limit) |
+| `[inspect]` | `enabled`, `scope` (`media`/`content`/`all`), `rules`, `time_limit`, `open_archives`, `temp_limit` (temporary disk space per file while unpacking; `"64GiB"`, 0 = no limit) |
 | `[inspect.yara]` | `enabled` (default `true`), `rulesets` (`[]` = every set installed with `filia models`; named sets must be installed and unchanged, and need a build with the cargo feature `yara`) |
 | `[inspect.magika]`, `[inspect.model]` | reserved for the Magika model (`filia models`, later) and stage 4: they parse, and anything but the defaults is refused for now |
 | `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`in-scope`/`all`), `min_severity`, `also_rules`, `also_signals`, `max_time`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |

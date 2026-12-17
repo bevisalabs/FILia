@@ -494,6 +494,54 @@ fn inspect_and_rules_commands() {
         "{out}"
     );
     assert!(stderr(&o).contains("Checked 2 files"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains(
+            "Coverage: 1 files fully inspected, 0 partly, 1 by name only, 0 not inspected."
+        ),
+        "{}",
+        stderr(&o)
+    );
+    // a ZIP named like a data file: by name only in the built-in scope
+    // "media" (by extension) ...
+    let t3 = Tree::new();
+    t3.write(
+        "x/holiday.bin",
+        b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    );
+    let o = filia().arg("inspect").arg(t3.root()).output().unwrap();
+    assert!(
+        stderr(&o).contains("0 files fully inspected, 0 partly, 1 by name only"),
+        "{}",
+        stderr(&o)
+    );
+    // ... and checked as an archive with inspect.scope = "content" (the
+    // default of `config init`); one that was not opened is shown as checked
+    // in part, with the reason
+    let o = filia()
+        .arg("inspect")
+        .arg(t3.root())
+        .args(["--set", "inspect.scope=content"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("holiday.bin") && out.contains("FM-060") && out.contains("PARTLY"),
+        "{out}"
+    );
+    assert!(
+        stderr(&o).contains("0 files fully inspected, 1 partly"),
+        "{}",
+        stderr(&o)
+    );
+    // the JSON lines carry the coverage too
+    let o = filia()
+        .arg("inspect")
+        .arg(t3.root())
+        .args(["--set", "inspect.scope=content", "--json"])
+        .output()
+        .unwrap();
+    let line: Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).trim()).unwrap();
+    assert_eq!(line["coverage"]["level"], "partial", "{line}");
     // --fail-on for scripts, --min to hide lower findings
     let o = filia()
         .arg("inspect")
@@ -603,9 +651,26 @@ fn scan_with_the_inspection_add_on() {
         err.contains("Inspected ") && err.contains("HIGH") && err.contains("invoice.jpg"),
         "{err}"
     );
+    assert!(
+        err.contains("Coverage: ") && err.contains("by name only"),
+        "{err}"
+    );
     let r = read_report(&out);
     let i = &r["inspection"];
     assert!(i["inspected"].as_u64().unwrap() > 10);
+    // one coverage entry per inspected file, and their counts
+    assert_eq!(
+        i["coverage"].as_array().unwrap().len() as u64,
+        i["inspected"].as_u64().unwrap()
+    );
+    let c = &i["covered"];
+    assert_eq!(
+        ["full", "partial", "name_only", "none"]
+            .iter()
+            .map(|k| c[k].as_u64().unwrap())
+            .sum::<u64>(),
+        i["inspected"].as_u64().unwrap()
+    );
     assert!(
         i["findings"]
             .as_array()
@@ -1523,4 +1588,96 @@ fn scan_serve_shows_the_scan_then_serves_the_result_until_interrupted() {
     let status = child.wait().unwrap();
     assert!(status.success(), "{status}");
     assert!(lines.any(|l| l.is_ok_and(|l| l == "Stopped.")));
+}
+
+/// A tar archive (ustar) of `files`, for tests that open archives.
+fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in files {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn features_lines_sum_up_the_files_inside() {
+    let t = Tree::new();
+    let jpg: &[u8] = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0\xFF\xD9";
+    t.write("ok.jpg", jpg);
+    t.write(
+        "a.tar",
+        &tar_of(&[("p/ok.jpg", jpg), ("p/invoice.jpg", DJVU_JPG)]),
+    );
+    let o = filia()
+        .args([
+            "features",
+            "--no-config",
+            "--set",
+            "inspect.open_archives=true",
+        ])
+        .arg(t.path("ok.jpg"))
+        .arg(t.path("a.tar"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let lines: Vec<Value> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let top = |name: &str| {
+        lines
+            .iter()
+            .find(|l| {
+                l["path"].as_str().unwrap().ends_with(name)
+                    && l["inside"].as_array().unwrap().is_empty()
+            })
+            .unwrap()
+    };
+    let ok = top("ok.jpg");
+    assert_eq!(ok["schema"], 2);
+    assert_eq!(ok["severity"], Value::Null);
+    assert_eq!(ok["values"]["bytes.jpeg.soi"], 1.0);
+    assert_eq!(ok["values"]["bytes.jpeg.eoi.from_end"], 2.0);
+    let tar = top("a.tar");
+    assert_eq!(tar["values"]["inner.files"], 2.0);
+    assert_eq!(tar["values"]["inner.signal.disguised:djvu"], 1.0);
+    // the member's rule is on the member's line, with its severity
+    let bad = lines
+        .iter()
+        .find(|l| l["inside"].as_array().unwrap().len() == 1 && l["severity"] == "high")
+        .expect("the DjVu member fires a high rule");
+    assert!(
+        bad["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "FM-001"),
+        "{bad}"
+    );
+    // every line has the same columns
+    let cols = |l: &Value| {
+        l["values"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(lines.iter().all(|l| cols(l) == cols(ok)));
 }

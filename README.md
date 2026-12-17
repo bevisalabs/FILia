@@ -307,7 +307,14 @@ favourite target of exploits and opening does not run in a sandbox yet; an archi
 opened gets a medium finding, so `--fail-on medium` does not pass it silently. There is no size limit;
 `inspect.time_limit` (default 5 minutes) bounds the time per file and `inspect.temp_limit`
 (default `"64GiB"`) the temporary disk space for what is unpacked from it; a file that hits either
-gets a finding. It only reports; it never changes files and never runs other programs on them. Details:
+gets a finding. It only reports; it never changes files and never runs other programs on them.
+With `inspect.scope = "media"` (the built-in default) photos, videos, PDFs and archives are
+recognised by extension and other files are checked by name only; `"content"` (the default of
+`config init`) also reads every file whose first bytes are a known format (a ZIP named
+`notes.dat` is checked as an archive); `"all"` reads every file. Every inspected file also gets a coverage
+level (fully, partly with the reasons, by name only, not readable), in the JSON report and the
+`.filia` file, and each run prints one line such as
+`Coverage: 120 files fully inspected, 3 partly, 800 by name only, 0 not inspected`. Details:
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
 
 ```sh

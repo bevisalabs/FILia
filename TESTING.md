@@ -165,7 +165,7 @@ samples only. These need real files; use copies on the NVMe, not the originals.
 | E5 | Huge and nested archives with `--set inspect.open_archives=true`: a 100 GB tar, a zip nested 16 levels, a zip bomb | members checked; temp disk within `inspect.temp_limit` (64 GiB default), reaching it is a finding; nesting past the limit is a finding; the bomb is a finding |
 | E6 | RAR files | never opened by the static stages; FM-066 (medium) on each |
 | E7 | Real PDFs over 64 MiB and PDFs with non-Flate filters (LZW, ASCII85, chains) | `pdf:uninspected`, FM-066 (medium) where the parser could not look; keyword findings still reported |
-| E8 | Disguised files: a JPEG+ZIP polyglot named `notes.dat`, a PDF with no extension | record what is reported with the default `inspect.scope = "media"` and with `"all"` (scope by extension is a known gap) |
+| E8 | Disguised files: a JPEG+ZIP polyglot named `notes.dat`, a PDF with no extension | with `inspect.scope = "content"` (the `config init` default) both are read: coverage `partial` (archives closed) or `full` (opened), findings for the ZIP; with `"media"` both are `name_only` and the reason names `"content"` |
 | E9 | Names: a folder with the hostile names from FILia-detect's tests created as real files (where the file system allows) | each name gives its FN rule; the terminal shows escapes, never raw control characters |
 
 ## F. Third-party models and YARA (user-run bundle)
@@ -266,7 +266,10 @@ from a real file, so that the rule fires on the file.
 Run in a checkout of [filia-detect-train](https://github.com/mrwiora/filia-detect-train) next to
 FILia, with Python 3.13 via [uv](https://docs.astral.sh/uv/):
 `uv sync --frozen --group cpu --group prep --group train --group export --group dev`. Run Python
-with `-I` when it reads downloaded data. KA and KB run anywhere in minutes; KC to KF have not run.
+with `-I` when it reads downloaded data. KA and KB run anywhere in minutes. KC and KD are built
+and ran once at small scale (5,916 files); the full-scale runs are in
+[docs/EVALUATION.md §8](https://github.com/mrwiora/filia-detect-train/blob/main/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
+of filia-detect-train (K1 to K7 there). KE and KF have not run.
 
 ### KA. Code checks (minutes, no data)
 
@@ -284,18 +287,24 @@ with `-I` when it reads downloaded data. KA and KB run anywhere in minutes; KC t
 |---|---|---|
 | KB1 | `$F features ~/testdata -o /tmp/f.jsonl && head -c 600 /tmp/f.jsonl` | one JSON line per file and per file inside it (with `inspect.open_archives`), including the ids of the rules that fire |
 | KB2 | Same files twice, and on another OS (CI runner or a Mac) | byte-identical lines (determinism gate) |
-| KB3 | Update `features/filia_features.py` to call `filia features` (it still says the command is missing), then train M3 on its output: `uv run --group cpu python -I -m train.m3_structure --data /tmp/f.jsonl --out /tmp/m3real` | trains on FILia's feature names, not the 13 hand-named demo features |
+| KB3 | Train M3 on FILia's own features for a corpus index: `uv run --group cpu python -I -m train.m3_structure --index $C/index.jsonl --filia $F --jobs 8 --features-out /tmp/m3real/features.jsonl --out /tmp/m3real` | trains on FILia's feature columns (schema 2, about 276 per line), not the 13 hand-named demo features; `m3_report.json` exists |
 
 ### KC. Release gates in the scripts (to fix before any real training)
 
 | # | Check | Expected |
 |---|---|---|
-| KC1 | Recall reported at the gate's false-alarm rate | the reports show recall at 1e-4 (10 per 100,000), not only 1e-3. Today they report 1e-3 only: record as open |
-| KC2 | Grouped splits | splits group by source file and family (only M6 does today) |
-| KC3 | Rules-alone baseline | every report has a column "caught by the model and by no rule" from the rule ids in the `filia features` lines |
+| KC1 | Recall reported at the gate's false-alarm rate | the M3 report shows recall at 1e-4 and 1e-3, and null with a reason when there are fewer than 10,000 clean files |
+| KC2 | Grouped splits | M3: leave-one-family-out for bad files, clean files in 5 folds by `group` (M1 still uses a random split: record as open) |
+| KC3 | Rules-alone baseline | the M3 report has the rules' recall, the uplift (model minus rules) and the files only the model catches, from the `severity` in the `filia features` lines |
 | KC4 | Time split | trained on attacks published before 2024, tested on 2024–2026; reported |
 
-### KD. Evaluation corpus and detection matrix (decides what stays; not built yet)
+### KD. Evaluation corpus and detection matrix (decides what stays)
+
+Built in filia-detect-train: `corpus/` (sources with licences, `fetch.py`), `gen/` (seeded,
+harmless bad samples), `eval/matrix.py` (the matrix below) and `eval/engines.py` (ClamAV and
+sandbox results as extra engines). Commands and the first small-scale result:
+[docs/EVALUATION.md](https://github.com/mrwiora/filia-detect-train/blob/main/docs/EVALUATION.md);
+the full-scale runs are its §8. The text below is the original specification.
 
 This is the most important missing piece. Every component of FILia (static rules, bitstream
 checks, YARA, sandbox, each model) is kept or dropped by these numbers.
@@ -331,7 +340,7 @@ each model), cell = highest severity found.
 | KD3 | Unique detections per component (found by it and by nothing else) | recorded; a component with none is a removal candidate (record, do not remove) |
 | KD4 | Sandbox only: findings on bad archives and PDFs that the static stages miss | recorded (the review expects few beyond link chains) |
 | KD5 | Each model vs. rules alone: recall at 1e-4 on left-out families and on the time split | ≥ 60 % names, ≥ 70 % structure (PLAN.md); otherwise the model does not ship |
-| KD6 | Optional: Aletheia vs. M6 on a cross-camera test | only if steganography stays in scope |
+| KD6 | Optional: Aletheia vs. M6 on a cross-camera test | steganography stays in scope as an optional model, off by default in scans (owner, 17 Dec 2026); run with `--engine stego=…` (EVALUATION.md §8) |
 
 ### KE. CPU inference (per model release)
 

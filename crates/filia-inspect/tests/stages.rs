@@ -488,3 +488,23 @@ fn damaged_archives_and_pdfs_never_break_the_checks() {
         }
     }
 }
+
+#[test]
+fn padding_after_a_jpeg_is_a_signal_not_a_panic() {
+    // some cameras pad their JPEGs with zeros or 0xFF after the end: more than
+    // 4 KiB of it is reported as trailing:padding (a debug build used to panic
+    // because the signal was missing from the vocabulary)
+    for fill in [0u8, 0xFF] {
+        let mut bytes = jpeg(b"\x12\x34\x56\x78");
+        bytes.extend(std::iter::repeat_n(fill, 8192));
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("camera.jpg");
+        std::fs::write(&p, &bytes).unwrap();
+        let (a, _) = inspect_path(&p, &Ruleset::bundled()).unwrap();
+        assert!(
+            a.signals.iter().any(|s| s.id == "trailing:padding"),
+            "fill {fill:#x}: {:?}",
+            a.signals
+        );
+    }
+}

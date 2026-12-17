@@ -320,8 +320,10 @@ export type Severity = "high" | "medium" | "low" | "info";
 export interface RuleCount {
   id: string; severity: Severity; title: string; description: string; references: string[]; ruleset: string; count: number;
 }
+// How far the inspected files were looked at (null in older results)
+export interface CoverageCounts { full: number; partial: number; name_only: number; none: number }
 export interface InspectionSummary {
-  rulesets: string[]; inspected: number; reused: number; total: number; files: number;
+  rulesets: string[]; inspected: number; reused: number; covered: CoverageCounts | null; total: number; files: number;
   by_severity: Record<Severity, number>; rules: RuleCount[];
 }
 export interface FindingRow {
