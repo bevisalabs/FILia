@@ -14,7 +14,11 @@ modifies, moves or deletes anything.
 
 Runs on Linux, macOS and Windows. It is built for scans of about 300k files / 1 TB at full read speed.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the key decisions,
+[TESTING.md](TESTING.md) for every test, [docs/ROADMAP.md](docs/ROADMAP.md) for the open points,
+and [AGENTS.md](AGENTS.md) for AI agents. These cover the two sister repositories as well:
+[FILia-detect](https://github.com/mrwiora/FILia-detect) (the detection rules) and
+[filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models and evaluation).
 
 ## Status
 
@@ -471,4 +475,9 @@ The tests generate realistic file trees in temporary directories
 
 ## License
 
-MIT or Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
+AGPL-3.0-or-later ([LICENSE](LICENSE)): the GNU Affero General Public License, version 3 or (at
+your option) any later version. Until 17 Dec 2026 FILia was MIT OR Apache-2.0. The project owner
+plans to offer FILia under other terms as well (dual licensing, for example for a hosted
+media-analysis service); contributions are therefore accepted only under the
+[contributor licence agreement](CLA.md) (a draft that still needs legal review), see
+[CONTRIBUTING.md](CONTRIBUTING.md).

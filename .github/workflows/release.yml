@@ -185,7 +185,7 @@ jobs:
         run: |
           name="filia-${{ needs.check.outputs.version }}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp README.md LICENSE-MIT LICENSE-APACHE docs/filia.example.toml "dist/$name/"
+          cp README.md LICENSE docs/filia.example.toml "dist/$name/"
           [[ "${{ matrix.target }}" == *linux* ]] && cp packaging/systemd/filia-scan@.service packaging/systemd/filia-scan@.timer "dist/$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/filia.exe" "dist/$name/"
@@ -251,7 +251,7 @@ jobs:
           filia --version | grep -qx "filia ${{ needs.check.outputs.version }}"
           test -f /usr/lib/systemd/user/filia-scan@.service
           test -f /usr/lib/systemd/user/filia-scan@.timer
-          test -f /usr/share/licenses/filia-bin/LICENSE-MIT
+          test -f /usr/share/licenses/filia-bin/LICENSE
           pacman -Ql filia-bin
           pacman -R --noconfirm filia-bin
       - uses: actions/upload-artifact@v7
