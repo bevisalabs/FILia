@@ -377,30 +377,82 @@ fn canonical_form_round_trips() {
     assert_eq!(again, c);
 }
 
+/// The configuration of a preset, as the built-in defaults with its keys.
+fn preset_config(p: Preset) -> Config {
+    let mut c = Config::default();
+    match p {
+        Preset::Duplicates => {}
+        Preset::Inspect => c.inspect.enabled = true,
+        Preset::Thorough => {
+            c.inspect.enabled = true;
+            c.inspect.scope = Scope::All;
+            c.inspect.open_archives = true;
+        }
+        Preset::Analysis => {
+            c.inspect.enabled = true;
+            c.inspect.scope = Scope::Content;
+            c.inspect.open_archives = true;
+            c.sandbox.enabled = true;
+            c.sandbox.select = SandboxSelect::InScope;
+            c.sandbox.max_time = 8 * 3600;
+            c.sandbox.engine = "docker".into();
+            c.sandbox.runtime = "kata".into();
+        }
+    }
+    c
+}
+
 #[test]
 fn templates_parse_and_differ_from_the_defaults_only_by_the_preset() {
-    let d = ok(&template(Preset::Duplicates));
-    assert_eq!(d, Config::default());
-    let i = ok(&template(Preset::Inspect));
-    let mut want = Config::default();
-    want.inspect.enabled = true;
-    assert_eq!(i, want);
-    let t = ok(&template(Preset::Thorough));
-    want.inspect.scope = Scope::All;
-    want.inspect.open_archives = true;
-    assert_eq!(t, want);
-    assert!(!template(Preset::Duplicates).contains("{{"));
-    assert_eq!(Preset::default(), Preset::Inspect);
+    for p in Preset::ALL {
+        let t = template(p);
+        assert_eq!(ok(&t), preset_config(p), "{p:?}");
+        assert!(!t.contains("{{"), "{p:?}");
+        assert!(t.contains(&format!("(profile {})", p.as_str())));
+        // the comments stay aligned
+        for l in t
+            .lines()
+            .filter(|l| l.starts_with("max_time") || l.starts_with("engine"))
+        {
+            assert_eq!(l.find('#'), Some(32), "{l}");
+        }
+    }
+    assert_eq!(Preset::default(), Preset::Analysis);
+}
+
+#[test]
+fn the_analysis_profile_is_the_one_of_the_review() {
+    let c = preset_config(Preset::Analysis);
+    let (i, s) = (&c.inspect, &c.sandbox);
+    assert!(i.enabled && i.open_archives && i.yara.enabled);
+    assert_eq!(i.scope, Scope::Content);
+    assert_eq!((i.time_limit, i.temp_limit), (300, 64 << 30));
+    assert!(s.enabled && !s.allow_shared_kernel);
+    assert_eq!(s.select, SandboxSelect::InScope);
+    assert_eq!(s.max_time, 8 * 3600);
+    assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("docker", "kata"));
+    assert_eq!(s.parallel, 0);
+    assert!(!c.serve.enabled);
+    // and the starter file of `config init` says the same
+    let text = starter(&Starter::default());
+    assert_eq!(ok(&text), c, "{text}");
 }
 
 #[test]
 fn the_starter_file_is_short_and_holds_the_answers() {
-    // the suggestions: the defaults and the inspection, nothing else
+    // the suggestions: the analysis profile, short
     let text = starter(&Starter::default());
-    assert!(text.lines().count() < 30, "{text}");
+    assert!(text.lines().count() < 45, "{text}");
+    assert_eq!(ok(&text), preset_config(Preset::Analysis));
+    for p in Preset::ALL {
+        let s = Starter {
+            preset: p,
+            ..Starter::default()
+        };
+        assert_eq!(ok(&starter(&s)), preset_config(p), "{p:?}");
+    }
     let mut want = Config::default();
     want.inspect.enabled = true;
-    assert_eq!(ok(&text), want);
     // every answer, and paths that need quoting
     let s = Starter {
         paths: vec![

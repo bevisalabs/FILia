@@ -98,18 +98,31 @@ fn unquote(s: &str) -> &str {
 }
 
 const CHOICES: &[(&str, &str, Preset)] = &[
-    ("1", "duplicates only (fastest)", Preset::Duplicates),
+    (
+        "1",
+        "duplicates only (fastest; the desktop duplicate finder)",
+        Preset::Duplicates,
+    ),
     (
         "2",
-        "duplicates, and hidden content in photos, videos, PDFs and archives (recommended)",
+        "duplicates, and hidden content in photos, videos, PDFs and archives (archives not unpacked)",
         Preset::Inspect,
     ),
     (
         "3",
-        "duplicates, and hidden content in every file, archives unpacked (slow; unpacking is the riskier part)",
+        "duplicates, and hidden content in every file, archives unpacked",
         Preset::Thorough,
     ),
+    (
+        "4",
+        "analysis machine: every file identified by content, archives unpacked, then archives, PDFs \
+         and media opened in a sandbox VM (Docker with Kata Containers) (recommended)",
+        Preset::Analysis,
+    ),
 ];
+
+/// The suggested answer of question 2.
+const RECOMMENDED: &str = "4";
 
 /// Asks the questions of `filia config init`, with their suggestions.
 pub fn ask(
@@ -174,19 +187,16 @@ pub fn ask(
         writeln!(out, "   {k}  {text}")?;
     }
     let preset = loop {
-        let Some(a) = line(input, out, "   Choice [2]: ")? else {
-            break Preset::Inspect;
+        let Some(a) = line(input, out, &format!("   Choice [{RECOMMENDED}]: "))? else {
+            break Preset::default();
         };
         let a = a.to_lowercase();
-        match a.as_str() {
-            "" => break Preset::Inspect,
-            "duplicates" => break Preset::Duplicates,
-            "inspect" => break Preset::Inspect,
-            "thorough" => break Preset::Thorough,
-            _ => match CHOICES.iter().find(|(k, _, _)| *k == a) {
-                Some((_, _, p)) => break *p,
-                None => writeln!(out, "   Please type 1, 2 or 3.")?,
-            },
+        if a.is_empty() {
+            break Preset::default();
+        }
+        match CHOICES.iter().find(|(k, _, p)| *k == a || p.as_str() == a) {
+            Some((_, _, p)) => break *p,
+            None => writeln!(out, "   Please type 1, 2, 3 or 4.")?,
         }
     };
     writeln!(out)?;
@@ -250,9 +260,23 @@ mod tests {
         for answers in ["\n\n\n\n", ""] {
             let (s, out) = run(answers, d.path(), None);
             assert_eq!(s.paths, vec![d.path().display().to_string()], "{out}");
-            assert_eq!(s.preset, Preset::Inspect);
+            assert_eq!(s.preset, Preset::Analysis);
             assert_eq!(s.output, "");
             assert!(!s.serve);
+        }
+    }
+
+    #[test]
+    fn the_recommended_choice_is_the_default_profile() {
+        let (_, _, p) = CHOICES.iter().find(|(k, _, _)| *k == RECOMMENDED).unwrap();
+        assert_eq!(*p, Preset::default());
+        assert_eq!(Preset::default(), Preset::Analysis);
+        // every profile can be chosen, by number or name
+        for p in Preset::ALL {
+            assert!(CHOICES.iter().any(|(_, _, c)| *c == p), "{p:?}");
+            let d = tempfile::tempdir().unwrap();
+            let (s, _) = run(&format!("\n{}\n", p.as_str()), d.path(), None);
+            assert_eq!(s.preset, p);
         }
     }
 
@@ -286,7 +310,7 @@ mod tests {
         assert_eq!(s.paths, ["~/a b", "~/c"]);
         assert!(out.contains("nowhere does not exist"), "{out}");
         assert!(out.contains("is a file, not a folder"), "{out}");
-        assert!(out.contains("Please type 1, 2 or 3"), "{out}");
+        assert!(out.contains("Please type 1, 2, 3 or 4"), "{out}");
         assert_eq!(s.preset, Preset::Thorough);
         assert_eq!(s.output, "result.filia");
         assert!(out.contains("Please answer y or n"), "{out}");

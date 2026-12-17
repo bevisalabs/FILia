@@ -756,8 +756,8 @@ fn config_init_writes_the_documented_example() {
         &["config", "init", "--preset", "thorough", "-o", "-"],
     );
     assert!(stdout(&o).contains("scope = \"all\""), "{}", stdout(&o));
-    // without a terminal: the short file with the suggestions, which are
-    // the defaults plus the inspection
+    // without a terminal: the short file with the suggestions: the analysis
+    // profile, and how to get the sandbox ready
     let o = in_dir(dir.path(), &["config", "init", "-o", "i.toml"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(
@@ -765,17 +765,22 @@ fn config_init_writes_the_documented_example() {
         "{}",
         stderr(&o)
     );
+    assert!(stderr(&o).contains("filia sandbox check"), "{}", stderr(&o));
     let shown = stdout(&in_dir(dir.path(), &["config", "show", "i.toml"]));
-    let want = stdout(&in_dir(
-        dir.path(),
-        &[
-            "config",
-            "show",
-            "--no-config",
-            "--set",
-            "inspect.enabled=true",
-        ],
-    ));
+    let mut args = vec!["config", "show", "--no-config"];
+    for set in [
+        "inspect.enabled=true",
+        "inspect.scope=content",
+        "inspect.open_archives=true",
+        "sandbox.enabled=true",
+        "sandbox.select=in-scope",
+        "sandbox.max_time=8h",
+        "sandbox.engine=docker",
+        "sandbox.runtime=kata",
+    ] {
+        args.extend(["--set", set]);
+    }
+    let want = stdout(&in_dir(dir.path(), &args));
     let body = |s: &str| -> String {
         s.lines()
             .filter(|l| !l.starts_with('#'))
@@ -834,7 +839,7 @@ fn config_init_asks_with_suggestions_enter_takes_them() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     std::fs::create_dir(h.join("Pictures")).unwrap();
-    // Enter everywhere: the picture folder, duplicates and inspection
+    // Enter everywhere: the picture folder and the analysis profile
     let o = init_answering(h, h, "\n\n\n\n");
     assert!(o.status.success(), "{}", stderr(&o));
     let e = stderr(&o);
@@ -847,6 +852,8 @@ fn config_init_asks_with_suggestions_enter_takes_them() {
     let text = std::fs::read_to_string(h.join("filia.toml")).unwrap();
     assert!(text.contains("paths = [\"~/Pictures\"]"), "{text}");
     assert!(text.contains("enabled = true "), "{text}");
+    assert!(text.contains("(profile analysis)"), "{text}");
+    assert!(text.contains("select = \"in-scope\""), "{text}");
     let o = filia()
         .current_dir(h)
         .env("HOME", h)

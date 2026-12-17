@@ -76,10 +76,11 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    One folder per line; an empty line when done.
    Folder [~/Pictures, ~/Videos]:
 2. What should FILia look for?
-   1  duplicates only (fastest)
-   2  duplicates, and hidden content in photos, videos, PDFs and archives (recommended)
-   3  duplicates, and hidden content in every file, archives unpacked (slow; unpacking is the riskier part)
-   Choice [2]:
+   1  duplicates only (fastest; the desktop duplicate finder)
+   2  duplicates, and hidden content in photos, videos, PDFs and archives (archives not unpacked)
+   3  duplicates, and hidden content in every file, archives unpacked
+   4  analysis machine: every file identified by content, archives unpacked, then archives, PDFs and media opened in a sandbox VM (Docker with Kata Containers) (recommended)
+   Choice [4]:
 3. Where should the result go? A name alone puts it next to the configuration file.
    File [filia-report.filia]:
 4. Show every scan live in the browser? `filia scan --serve` does it for one scan.
@@ -87,8 +88,40 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    Live page [y/N]
 
 Wrote filia.toml.
+The sandbox (phase 5) is on: once on this machine, `filia sandbox check` shows whether it can run (Docker with Kata Containers) and `filia sandbox build` makes its image. …
 Next: filia scan   (or filia scan --serve to follow it in the browser)
 ```
+
+The suggestion is the **`analysis` profile**: FILia is meant to run on a dedicated analysis
+machine, which can afford to read every file, unpack archives and open what is in scope with the
+real programs in a VM. It writes:
+
+```toml
+[inspect]
+enabled = true
+scope = "content"          # every file identified by content, whatever its extension
+open_archives = true
+time_limit = "5m"
+temp_limit = "64GiB"
+[inspect.yara]
+enabled = true
+[sandbox]
+enabled = true
+select = "in-scope"        # every archive, PDF and media file in scope; incomplete checks first
+max_time = "8h"            # what was not reached is listed in the result
+engine = "docker"
+runtime = "kata"           # Kata Containers, a VM per run; without it the sandbox does not run
+allow_shared_kernel = false
+parallel = 0               # min(CPUs / 2, memory / 3 GiB)
+[serve]
+enabled = false
+```
+
+On a desktop, choose `1` (`--preset duplicates`: the duplicate finder, as without a file), `2`
+or `3`. Without a configuration file `filia scan` keeps the conservative built-in defaults
+(duplicates only). Preparing an analysis machine in one step (`filia kit` / `filia setup`:
+engine, Kata Containers, the image) is planned; today it is `filia sandbox check` and
+`filia sandbox build`.
 
 The suggested folders are the current folder, or, when it is the home folder, the picture and
 video folders there. It writes a short `filia.toml` with these answers; every other setting keeps
@@ -122,7 +155,7 @@ filia scan ~/Pictures --set inspect.enabled=true -o photos.filia   # with the an
 
 ```sh
 filia config init                       # asks 4 questions, writes a short ./filia.toml
-filia config init ~/Pictures -o photos.toml          # no questions; --preset duplicates|inspect|thorough
+filia config init ~/Pictures -o photos.toml          # no questions; --preset analysis|duplicates|inspect|thorough
 filia config init --full -o all.toml    # every key, commented, with its default
 filia config check photos.toml          # every check that is possible without scanning
 filia config show photos.toml           # the effective configuration, and where it comes from
@@ -132,9 +165,10 @@ filia scan                              # uses ./filia.toml when there is one
 
 The file is TOML ([docs/filia.example.toml](docs/filia.example.toml) is what `filia config
 init --full` writes). It starts with `version = 1`; every other key is optional. The presets
-change only `[inspect]`: `duplicates` is FILia without a file, `inspect` (the suggestion) adds the
-checks of photos, videos, PDFs and archives without unpacking archives, `thorough` checks every
-file and unpacks archives.
+change `[inspect]` and `[sandbox]`: `analysis` (the suggestion, see above) reads every file
+identified by content, unpacks archives and runs the sandbox on what is in scope; `duplicates`
+is FILia without a file; `inspect` adds the checks of photos, videos, PDFs and archives without
+unpacking archives; `thorough` checks every file and unpacks archives.
 
 | Table | Keys (default) |
 |---|---|

@@ -407,12 +407,23 @@ rule format: [RULES.md](RULES.md).
 
 Every setting of a scan and of the inspection lives in one TOML file (`version = 1`), written by
 `filia config init`: in a terminal it asks four questions (folders, what to look for, the result
-file, the live page; Enter takes the suggestions, the `inspect` preset among them) and writes a
-short file with the answers; `--yes`, `--preset duplicates|inspect|thorough` or PATHS write it
+file, the live page; Enter takes the suggestions, the `analysis` profile among them) and writes a
+short file with the answers; `--yes`, `--preset analysis|duplicates|inspect|thorough` or PATHS write it
 without questions, and `--full` writes every key with its explanation (the same text as
 [filia.example.toml](filia.example.toml)). The command line keeps only what changes from one
 run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-q`, and
 `--set KEY=VALUE` for one-off changes of any key (value in TOML syntax; a bare word is a string).
+
+**Profiles.** `analysis` is the default of `config init` (asked and unasked), because FILia runs
+on a dedicated analysis machine: `inspect.scope = "content"` (stage 1 identifies every file by
+its first bytes; a known format is read whatever its extension), archives unpacked, YARA on,
+`[sandbox]` on with `select = "in-scope"`, `max_time = "8h"`, `engine = "docker"`,
+`runtime = "kata"` (Kata Containers or no run; `allow_shared_kernel = false`), `parallel = 0`.
+`duplicates` (the desktop duplicate finder), `inspect` and `thorough` stay. The built-in defaults
+of `filia scan` without a file stay conservative (duplicates only): results and hashes of
+existing scans stay comparable, and a desktop user who never ran `config init` gets no engine
+checks and no exit status 1 for a missing sandbox. `filia kit` / `filia setup` to prepare an
+analysis machine are planned.
 
 | Table | Keys |
 |---|---|
