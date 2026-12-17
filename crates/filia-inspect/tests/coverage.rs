@@ -316,12 +316,15 @@ fn scope_by_content_reads_only_the_head() {
     let rules = Ruleset::bundled();
     let t = Tree::new();
     let p = t.write("huge.log", b"2026-01-01 started\n");
-    // sparse: 64 GiB that take no space
+    // sparse on Unix: 64 GiB that take no space. NTFS reserves the space of
+    // a file extended with set_len, so Windows gets 2 GiB; the time check
+    // below is meant for the Unix case.
+    let size: u64 = if cfg!(windows) { 2 << 30 } else { 64 << 30 };
     std::fs::OpenOptions::new()
         .write(true)
         .open(&p)
         .unwrap()
-        .set_len(64 << 30)
+        .set_len(size)
         .unwrap();
     let start = std::time::Instant::now();
     let o = inspect(&p, &rules);
