@@ -1,11 +1,21 @@
 # Builds release binaries when a version tag (v1.2.3) is pushed, and publishes
-# them as a GitHub release with SHA-256 checksums.
+# them as a GitHub release with SHA-256 checksums. A release created by hand on
+# GitHub (which pushes the tag) gets the files added instead.
+#
+# To build an existing tag again (e.g. after a failed run), start this workflow
+# by hand in the Actions tab ("Run workflow") with that tag: it builds the
+# tag's code and adds the files to its release.
 #
 # Pushing a change to this file on a branch runs the same build as a dry run
 # (artifacts are kept on the workflow run, no release is created).
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to build and publish, e.g. v0.1.0"
+        required: true
   push:
     tags: ["v*"]
     # dry run when the pipeline itself changes (path filters do not apply to tags)
@@ -17,6 +27,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # the tag being released: a pushed tag, or the one given to "Run workflow"
+  RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
 
 jobs:
   check:
@@ -26,6 +38,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - id: version
         name: Tag matches the version in Cargo.toml
@@ -34,8 +48,8 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "filia-cli") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::tag $RELEASE_TAG does not match version $version in Cargo.toml"
             exit 1
           fi
       - uses: actions/setup-node@v5
@@ -67,6 +81,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -114,6 +130,8 @@ jobs:
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           pattern: "*-unknown-linux-musl"
@@ -162,7 +180,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: [check, build, arch]
     runs-on: ubuntu-latest
     permissions:
@@ -178,9 +196,15 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
-          flags=(--generate-notes --title "FILia $TAG" --verify-tag)
-          # v1.2.3-rc.1 and similar are pre-releases
-          [[ "$TAG" == *-* ]] && flags+=(--prerelease)
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+          # a release made by hand on GitHub (which also creates the tag) keeps its
+          # title and notes; the files are added to it, replacing older ones
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            flags=(--generate-notes --title "FILia $TAG" --verify-tag)
+            # v1.2.3-rc.1 and similar are pre-releases
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+          fi
