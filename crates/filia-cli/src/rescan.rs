@@ -10,7 +10,15 @@ use std::path::{Path, PathBuf};
 
 /// Held while a rescan runs; released when dropped (also when the process
 /// dies), so a manual and a scheduled run never write the same file.
-pub struct Lock(#[allow(dead_code)] File);
+pub struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // explicitly: a child process forked at this moment shares the descriptor
+        // until it execs, and closing ours alone would keep the lock held
+        let _ = self.0.unlock();
+    }
+}
 
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_os_string();
