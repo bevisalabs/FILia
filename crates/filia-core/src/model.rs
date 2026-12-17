@@ -557,7 +557,7 @@ pub struct SandboxPhase {
     pub select: String,
     /// The selection in words.
     pub selection: String,
-    /// `not-available` (no sandbox runner in this build: nothing was opened),
+    /// `not-available` (the sandbox cannot run here: nothing was opened),
     /// `done` or `failed`.
     pub status: String,
     /// What happened, for people.

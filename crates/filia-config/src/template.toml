@@ -75,9 +75,10 @@ enabled = false
 
 [sandbox]                       # phase 5, after the static scan (the `filia sandbox` add-on)
 # Open the selected files with the real programs (unzip, 7z, bsdtar, unrar,
-# poppler) in throw-away VMs or containers, offline, and report what opening
-# them tried to change, start or connect to. Not available in this build:
-# with enabled = true the scan lists the files it would send, and says so.
+# poppler; ffmpeg, ImageMagick, ExifTool, djpeg for photos, videos, audio) in
+# throw-away VMs or containers, offline, and report what opening them tried
+# to change, start or connect to. Files extracted from archives are opened
+# too, archives inside them again (3 levels). Needs `filia sandbox build` once.
 enabled = false
 # "suspicious": files with a static finding of at least min_severity, or of
 #               one of also_rules (needs inspect.enabled = true);
@@ -91,7 +92,7 @@ min_severity = "medium"         # "info", "low", "medium" or "high"
 # compressed files, files attached to PDFs).
 also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]
 max_files = 0                   # at most this many files, most severe first; 0 = no limit
-engine = "auto"                 # "auto" (podman, else docker), "podman" or "docker"
+engine = "auto"                 # "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
 runtime = "auto"                # "auto" (Kata Containers: a VM per run), "kata", "runsc", "runc", …
 allow_shared_kernel = false     # also run without a VM per run (gVisor or the host kernel)
 tools = []                      # programs to use; [] = the usual ones per file type

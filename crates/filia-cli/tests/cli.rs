@@ -1246,18 +1246,23 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
         stderr(&o)
     );
 
-    let o = scan_to(
-        lib.tree.root(),
-        &out,
-        &[
+    // no container engine: the selection is still recorded
+    let o = filia()
+        .env("FILIA_SANDBOX_ENGINE", "filia-no-such-engine")
+        .arg("scan")
+        .arg(lib.tree.root())
+        .arg("-o")
+        .arg(&out)
+        .args([
             "--set",
             "inspect.enabled=true",
             "--set",
             "sandbox.enabled=true",
             "--set",
             "sandbox.min_severity=high",
-        ],
-    );
+        ])
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
     let err = stderr(&o);
     assert!(

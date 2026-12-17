@@ -315,7 +315,8 @@ pub struct Sandbox {
     /// At most this many files go to the sandbox (the most severe first);
     /// 0 = no limit.
     pub max_files: u64,
-    /// `"auto"` (podman if installed, else docker), `"podman"` or `"docker"`.
+    /// `"auto"` (docker when Kata Containers is installed, since Kata does not
+    /// support Podman; else podman if it answers, else docker), `"podman"`, `"docker"`.
     pub engine: String,
     /// OCI runtime: `"auto"` (Kata Containers, a VM per run), or a name such
     /// as `"kata"`, `"runsc"` (gVisor), `"runc"`.

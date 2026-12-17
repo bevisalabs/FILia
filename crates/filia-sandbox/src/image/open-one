@@ -1,0 +1,34 @@
+#!/bin/sh
+# Opens one file ($1, at nesting level $2) with the programs for its type.
+# Absolute paths only: a PATH search would show up as failed starts. The
+# outputs go to /sandbox/out; failures of the programs are only noted.
+f=$1
+level=${2:-1}
+out=/sandbox/out
+type=$(/usr/bin/file -b --mime-type -- "$f")
+case $type in
+  image/jpeg)
+    /usr/bin/djpeg -outfile "$out/.decoded.ppm" "$f"
+    /usr/bin/identify -verbose -- "$f" >/dev/null
+    /usr/bin/exiftool -- "$f" >/dev/null
+    /usr/bin/ffmpeg -nostdin -v error -i "file:$f" -f null - ;;
+  image/*)
+    /usr/bin/identify -verbose -- "$f" >/dev/null
+    /usr/bin/exiftool -- "$f" >/dev/null
+    /usr/bin/ffmpeg -nostdin -v error -i "file:$f" -f null - ;;
+  video/* | audio/*)
+    /usr/bin/ffprobe -v error -show_format -show_streams "file:$f" >/dev/null
+    /usr/bin/ffmpeg -nostdin -v error -i "file:$f" -f null -
+    /usr/bin/exiftool -- "$f" >/dev/null ;;
+  application/pdf)
+    /usr/bin/pdftotext "$f" "$out/.text.txt" ;;
+  application/zip | application/x-7z-compressed | application/vnd.rar | \
+  application/x-rar | application/x-tar | application/gzip | application/x-bzip2 | \
+  application/x-xz | application/zstd)
+    if [ "$level" -lt 3 ]; then
+      d=$(/usr/bin/mktemp -d "$out/nested.XXXXXX") || exit 0
+      cd "$d" && /usr/bin/bsdtar -xf "$f"
+      /usr/bin/find "$d" -type f -exec /opt/filia/open-one {} $((level + 1)) \;
+    fi ;;
+esac
+exit 0

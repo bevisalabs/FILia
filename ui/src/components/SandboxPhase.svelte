@@ -6,7 +6,7 @@
   /** Phase 5 of the scan: which files were selected for the sandbox, and what became of them. */
   const { overview: o } = app();
   const p = o.sandbox!;
-  const STATUS: Record<string, string> = { "not-available": "not available in this build", done: "done", failed: "failed" };
+  const STATUS: Record<string, string> = { "not-available": "not available", done: "done", failed: "failed" };
 </script>
 
 <div class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900" data-testid="sandbox-phase" data-status={p.status}>

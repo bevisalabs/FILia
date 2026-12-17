@@ -1,0 +1,7 @@
+#!/bin/sh
+# Opens every file an earlier run extracted (the folder $1) with the
+# programs for its type. Each file goes to open-one; archives inside are
+# extracted again there, up to 3 levels deep. `find -exec` hands over each
+# name as one argument, so no name is ever split or read as code.
+[ -d "$1" ] || exit 0
+exec /usr/bin/find "$1" -type f -exec /opt/filia/open-one {} 1 \;
