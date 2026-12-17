@@ -844,13 +844,14 @@ fn config_is_discovered_in_the_current_folder() {
     // used automatically, and said so on stderr
     let o = in_dir(d, &["scan"]);
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(
-        stderr(&o).contains(&format!(
-            "Configuration: {}",
-            d.join("filia.toml").display()
-        )),
-        "{}",
-        stderr(&o)
+    // the path as the process sees its folder (macOS: /private/var/…)
+    let shown = stderr(&o)
+        .lines()
+        .find_map(|l| l.strip_prefix("Configuration: ").map(str::to_owned))
+        .unwrap_or_else(|| panic!("{}", stderr(&o)));
+    assert_eq!(
+        Path::new(&shown).canonicalize().unwrap(),
+        d.join("filia.toml").canonicalize().unwrap()
     );
     let r = read_report(&d.join("found.json"));
     assert_eq!(r["stats"]["files"], 2);

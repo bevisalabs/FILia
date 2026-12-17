@@ -19,6 +19,9 @@ const MAX_PAIR_FILES: u64 = 10_000;
 pub struct Store {
     conn: Connection,
     version: u32,
+    /// The private copy `conn` reads, for [`Store::open_snapshot`]. Declared
+    /// after `conn` so the connection is closed before the copy is deleted.
+    _snapshot: Option<tempfile::TempPath>,
 }
 
 const FILE_COLS: &str = "f.id, f.display, f.folder_id, f.size, f.mtime, f.full_md5, f.full_dup,
@@ -191,7 +194,33 @@ impl Store {
                 expected: SCHEMA_VERSION,
             });
         };
-        Ok(Self { conn, version })
+        Ok(Self {
+            conn,
+            version,
+            _snapshot: None,
+        })
+    }
+
+    /// Opens a private copy of `path`, deleted when the store is dropped.
+    /// The file at `path` is not kept open, so it can be replaced while the
+    /// copy is read: Windows refuses to rename a file over one that is open.
+    pub fn open_snapshot(path: &Path) -> Result<Self> {
+        let tmp = tempfile::Builder::new().prefix("filia-view-").tempfile()?;
+        let tmp = tmp.into_temp_path();
+        std::fs::copy(path, &tmp)?;
+        let mut store = Self::open(&tmp)?;
+        store._snapshot = Some(tmp);
+        Ok(store)
+    }
+
+    /// How `filia serve` opens a result file that a rescan may replace: on
+    /// Windows a private copy ([`Store::open_snapshot`]), elsewhere the file.
+    pub fn open_replaceable(path: &Path) -> Result<Self> {
+        if cfg!(windows) {
+            Self::open_snapshot(path)
+        } else {
+            Self::open(path)
+        }
     }
 
     /// Layout version of the opened file.

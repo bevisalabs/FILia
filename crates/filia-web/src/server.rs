@@ -122,7 +122,7 @@ impl SingleReport {
     /// Opens `path`; reopens it when it is replaced.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let identity = identity(path);
-        let store = Store::open(path)?;
+        let store = Store::open_replaceable(path)?;
         Ok(Self {
             path: Some(path.to_path_buf()),
             current: Mutex::new(Current {
@@ -144,7 +144,7 @@ impl SingleReport {
             let now = identity(path);
             if now.is_some()
                 && now != c.identity
-                && let Ok(store) = Store::open(path)
+                && let Ok(store) = Store::open_replaceable(path)
             {
                 c.store = Arc::new(Mutex::new(store));
                 c.identity = now;
