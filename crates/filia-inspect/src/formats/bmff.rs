@@ -1,7 +1,7 @@
 //! ISO base media file format (MP4, MOV, 3GP, HEIC, AVIF, CR3): the box tree,
 //! sizes against their containers, nesting, user data and XMP.
 
-use crate::analysis::{Analysis, RegionKind, trailing};
+use crate::analysis::{Analysis, MAX_REGION, RegionKind, trailing};
 use crate::source::{Bytes, be32, be64};
 use std::io;
 
@@ -142,7 +142,7 @@ fn boxes_in(
             };
             boxes_in(src, a, body + skip, pos + size, depth + 1, &here, boxes)?;
         } else if t == b"uuid" && size >= hl + 16 && src.read(body, 16)? == XMP_UUID {
-            let d = src.read(body + 16, (size - hl - 16) as usize)?;
+            let d = src.read(body + 16, ((size - hl - 16) as usize).min(MAX_REGION))?;
             a.region(RegionKind::Metadata, "XMP", body + 16, d);
         } else if text_box(t, path) && size - hl <= 1 << 20 {
             let d = src.read(body, (size - hl) as usize)?;

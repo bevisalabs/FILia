@@ -7,6 +7,14 @@ use filia_inspect::{Parallelism, Ruleset, Scope};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
+/// Default of `--time-limit`, in seconds.
+pub const DEFAULT_TIME_LIMIT: u64 = filia_inspect::source::DEFAULT_TIME_LIMIT.as_secs();
+
+/// Sets the time limit per file of the checks; 0: none.
+pub fn set_time_limit(secs: u64) {
+    filia_inspect::source::set_time_limit((secs > 0).then(|| std::time::Duration::from_secs(secs)));
+}
+
 fn severity(s: &str) -> Result<Severity, String> {
     Severity::parse(s).ok_or_else(|| format!("{s:?}: use info, low, medium or high"))
 }
@@ -19,10 +27,14 @@ pub struct InspectArgs {
     /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH")]
     rules: Vec<PathBuf>,
-    /// Check the content of every file, not only photos and videos (by
-    /// extension). File names are always checked.
+    /// Check the content of every file, not only photos, videos, PDFs and
+    /// archives (by extension). File names are always checked.
     #[arg(long)]
     all_files: bool,
+    /// Most seconds one file may take, with everything inside it (0: no
+    /// limit). A file that takes longer gets a finding.
+    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_TIME_LIMIT)]
+    time_limit: u64,
     /// Show only findings of at least this severity (info, low, medium, high).
     #[arg(long, default_value = "info", value_parser = severity)]
     min: Severity,
@@ -116,6 +128,7 @@ pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
 
 pub fn inspect(a: InspectArgs) -> Result<()> {
     let rules = load_rules(&a.rules)?;
+    set_time_limit(a.time_limit);
     let mut files = Vec::new();
     for p in &a.paths {
         if !p.exists() {
@@ -180,7 +193,7 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         if a.all_files {
             "all by name and content"
         } else {
-            "photos and videos by name and content, others by name"
+            "photos, videos, PDFs and archives by name and content, others by name"
         },
         rules.rules.len(),
         rules.names.join(", ")

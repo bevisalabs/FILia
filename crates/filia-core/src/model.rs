@@ -308,7 +308,7 @@ pub struct RuleInfo {
 pub struct Inspection {
     /// `name@version` of every ruleset used.
     pub rulesets: Vec<String>,
-    /// Files inspected: photos and videos by name and content, other files
+    /// Files inspected: photos, videos, PDFs and archives by name and content, other files
     /// by name only.
     pub inspected: u64,
     /// Of those, results taken over from the previous scan (rescans).

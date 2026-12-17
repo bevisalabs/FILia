@@ -398,12 +398,14 @@ and Playwright tests for the Watches page and browsing a watch's result.
 
 ### 6.4 Anomaly inspection add-on  [M6]
 
-Optional (`--inspect`). Crate `filia-inspect`: content type detection, read-only format walkers
-(JPEG, PNG, GIF, RIFF, ISO BMFF, TIFF) that produce *signals* and text *regions*, and a TOML rule
-engine that turns them into findings. The rules live in the repository FILia-detect, included as
+Optional (`--inspect`). Crate `filia-inspect`, in stages: content type detection (own signatures,
+the `file-format` crate as fallback), read-only walks through the whole file (JPEG including its
+scans, PNG, GIF, RIFF, ISO BMFF, TIFF, PDF) that open archives, compressed streams, attached files
+and appended data and check each of them the same way, producing *signals* and text *regions*,
+and a TOML rule engine that turns them into findings. The rules live in the repository FILia-detect, included as
 the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
-in parallel, with an 8 MiB read budget per file; on a rescan, unchanged files keep their findings
+in parallel, with no size limit but a time limit per file (`--time-limit`, default 300 s); on a rescan, unchanged files keep their findings
 if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
 `/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
 bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in

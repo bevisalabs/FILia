@@ -11,6 +11,16 @@ repository.workspace = true
 brush-parser.workspace = true
 filia-core.workspace = true
 rayon.workspace = true
+file-format.workspace = true
+zip.workspace = true
+sevenz-rust2.workspace = true
+tar.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+lzma-rust2.workspace = true
+ruzstd.workspace = true
+lopdf.workspace = true
+tempfile.workspace = true
 regex.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -20,7 +30,8 @@ unicode-security.workspace = true
 
 [dev-dependencies]
 filia-testkit.workspace = true
-tempfile.workspace = true
+# writing 7z archives in the tests
+sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [lints]
 workspace = true

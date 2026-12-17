@@ -67,11 +67,133 @@ const MAX_ITEMS: usize = 2000;
 pub struct Analysis {
     /// Detected type id (see [`detect::detect`]).
     pub detected: Option<&'static str>,
+    /// For content FILia's own table doesn't know: the format name from the
+    /// `file-format` crate (stage 1 fallback), e.g. "Windows Shortcut".
+    pub identified: Option<String>,
     /// Lower-case extension, without the dot.
     pub ext: String,
+    /// Size of the content in bytes (0 for names only).
+    pub size: u64,
     pub signals: Vec<Signal>,
     pub regions: Vec<Region>,
+    /// Files inside this one that are checked on their own: data appended
+    /// after the end of an image, set by the format walks and opened after them.
+    pub embedded: Vec<Embedded>,
+    /// For archives and compressed files: the files unpacked from it, and
+    /// their size in all.
+    pub members: u64,
+    pub unpacked: u64,
+    /// Bytes after the format's end (0 if none, or only padding).
+    pub trailing: u64,
 }
+
+/// A part of a file to be checked as a file of its own.
+#[derive(Debug, Clone)]
+pub struct Embedded {
+    /// Shown in findings, e.g. "data after the end of the JPEG image".
+    pub label: String,
+    pub start: u64,
+    pub len: u64,
+}
+
+/// A file inside the inspected one (a member of an archive, an embedded file
+/// of a PDF, data appended after an image), analysed on its own.
+pub struct Member {
+    /// The way in, outermost first: e.g. ["photos.tar.gz", "photos.tar", "a/b.jpg"]
+    /// is `a/b.jpg` inside `photos.tar` inside the inspected `photos.tar.gz`
+    /// (the inspected file itself is not part of it).
+    pub path: Vec<String>,
+    /// Offset of the member's first byte in the inspected file, if it is
+    /// stored there as it is (appended data); `None` if it was unpacked.
+    pub base: Option<u64>,
+    pub analysis: Analysis,
+    /// The entropy profile of its content, if asked for (`filia features`).
+    pub profile: Option<crate::features::Profile>,
+}
+
+impl Member {
+    /// The path as shown to the user: `photos.tar › a/b.jpg`.
+    pub fn display(&self) -> String {
+        self.path.join(" › ")
+    }
+}
+
+/// Where the analysis of a file and the files inside it goes.
+pub struct Ctx<'s> {
+    path: Vec<String>,
+    base: Option<u64>,
+    sink: &'s mut dyn FnMut(Member),
+    /// Compute the entropy profile of every member (for `filia features`).
+    pub profiles: bool,
+    /// Set by a compressed stream (gzip, …) for the file it unpacks: if that is
+    /// an archive (`.tar.gz`), it reports itself through the stream's finding.
+    pub(crate) stream_child: bool,
+    /// What that archive found, for the stream's finding.
+    pub(crate) child_summary: Option<String>,
+}
+
+impl<'s> Ctx<'s> {
+    pub fn new(sink: &'s mut dyn FnMut(Member)) -> Self {
+        Self {
+            path: Vec::new(),
+            base: Some(0),
+            sink,
+            profiles: false,
+            stream_child: false,
+            child_summary: None,
+        }
+    }
+
+    /// How many files deep the current one is (0: the inspected file).
+    pub fn depth(&self) -> usize {
+        self.path.len()
+    }
+
+    /// Analyses `src`, a file inside the current one called `label`, and hands
+    /// it to the sink. `at`: its offset in the current file if stored as it is.
+    pub fn member(
+        &mut self,
+        src: &mut dyn Bytes,
+        label: String,
+        name: &str,
+        at: Option<u64>,
+    ) -> io::Result<()> {
+        let saved = self.base;
+        self.base = match (self.base, at) {
+            (Some(b), Some(o)) => Some(b + o),
+            _ => None,
+        };
+        self.path.push(label);
+        let res = analyze_in(src, name, true, self).and_then(|m| {
+            let profile = if self.profiles {
+                Some(crate::features::entropy_profile(src)?)
+            } else {
+                None
+            };
+            Ok((m, profile))
+        });
+        let out = match res {
+            Ok((m, profile)) => {
+                let member = Member {
+                    path: self.path.clone(),
+                    base: self.base,
+                    analysis: m,
+                    profile,
+                };
+                (self.sink)(member);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        self.path.pop();
+        self.base = saved;
+        out
+    }
+}
+
+/// Files nested deeper than this (an archive in an archive in …) are not
+/// opened; the signal `unpack:depth` says so.
+pub const MAX_NESTING: usize = 16;
 
 impl Analysis {
     pub fn signal(
@@ -142,21 +264,79 @@ impl Analysis {
     }
 }
 
-/// Analyzes the bytes of a file named `name`.
-pub fn analyze(src: &mut dyn Bytes, name: &str) -> io::Result<Analysis> {
-    analyze_named(src, name, true)
+/// Analyzes the bytes of a file named `name`. Files inside it (archive
+/// members, embedded files, appended data) are analysed too and returned in
+/// the second value; use [`analyze_with`] to handle them one at a time.
+pub fn analyze(src: &mut dyn Bytes, name: &str) -> io::Result<(Analysis, Vec<Member>)> {
+    let mut members = Vec::new();
+    let a = analyze_with(src, name, true, &mut |m| members.push(m))?;
+    Ok((a, members))
 }
 
 /// Like [`analyze`]; `lossless` is false if the real name was not valid UTF-8
-/// and `name` is a lossy copy of it.
-pub fn analyze_named(src: &mut dyn Bytes, name: &str, lossless: bool) -> io::Result<Analysis> {
+/// and `name` is a lossy copy of it. Every file found inside goes to `sink`
+/// as soon as it is analysed, so archives of any size need little memory.
+pub fn analyze_with(
+    src: &mut dyn Bytes,
+    name: &str,
+    lossless: bool,
+    sink: &mut dyn FnMut(Member),
+) -> io::Result<Analysis> {
+    let _clock = source::start_clock();
+    let mut ctx = Ctx::new(sink);
+    analyze_in(src, name, lossless, &mut ctx)
+}
+
+/// Like [`analyze_with`], for `filia features`: also computes the entropy
+/// profile of the file and of every member.
+pub fn analyze_for_features(
+    src: &mut dyn Bytes,
+    name: &str,
+    lossless: bool,
+    sink: &mut dyn FnMut(Member),
+) -> io::Result<(Analysis, crate::features::Profile)> {
+    let _clock = source::start_clock();
+    let mut ctx = Ctx::new(sink);
+    ctx.profiles = true;
+    let a = analyze_in(src, name, lossless, &mut ctx)?;
+    let p = crate::features::entropy_profile(src)?;
+    Ok((a, p))
+}
+
+/// Analyses one file (the inspected one or one inside it) in `ctx`.
+pub fn analyze_in(
+    src: &mut dyn Bytes,
+    name: &str,
+    lossless: bool,
+    ctx: &mut Ctx<'_>,
+) -> io::Result<Analysis> {
     let mut a = analyze_name(name, lossless);
+    a.size = src.len();
+    if let Err(e) = walk(src, &mut a, ctx) {
+        match source::guard_reason(&e) {
+            Some(why) => a.signal("limit", format!("the check {why}"), None),
+            None => return Err(e),
+        }
+    }
+    embedded_checks(&mut a);
+    Ok(a)
+}
+
+/// Stage 1 (what is it) and 2 (follow its structure, open what is inside).
+fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Result<()> {
+    let in_stream = std::mem::take(&mut ctx.stream_child);
     let head = src.read(0, 4096)?;
     a.detected = detect::detect(&head);
-    type_checks(&mut a);
-    if a.detected
-        .is_some_and(|t| detect::class_of(t) == Class::Risky)
-    {
+    if a.detected.is_none() {
+        a.identified = detect::identify(&head).map(|(n, _)| n);
+    }
+    type_checks(a, &head);
+    // the content as text for the code rules; not for PDFs (their compressed
+    // streams would match by chance; the PDF walk adds the scripts instead)
+    // and archives (their files are checked one by one)
+    if a.detected.is_some_and(|t| {
+        detect::class_of(t) == Class::Risky && !detect::is_container(t) && t != "pdf"
+    }) {
         let content = src.read(0, MAX_REGION)?;
         a.region(
             RegionKind::Content,
@@ -165,27 +345,38 @@ pub fn analyze_named(src: &mut dyn Bytes, name: &str, lossless: bool) -> io::Res
             content,
         );
     }
-    let res = match a.detected {
-        Some("jpeg") => formats::jpeg::walk(src, &mut a),
-        Some("png") => formats::png::walk(src, &mut a),
-        Some("gif") => formats::gif::walk(src, &mut a),
-        Some("webp" | "avi" | "riff") => formats::riff::walk(src, &mut a),
-        Some("mp4" | "mov" | "3gp" | "heic" | "avif" | "cr3") => formats::bmff::walk(src, &mut a),
-        Some("tiff") => formats::tiff::walk_file(src, &mut a),
-        _ => Ok(()),
-    };
-    match res {
-        Err(e) if source::is_budget_error(&e) => {
-            a.signal(
-                "limit",
-                "stopped early: the checks would have read more than 8 MiB",
-                None,
-            );
-        }
-        other => other?,
+    match a.detected {
+        Some("jpeg") => formats::jpeg::walk(src, a)?,
+        Some("png") => formats::png::walk(src, a)?,
+        Some("gif") => formats::gif::walk(src, a)?,
+        Some("webp" | "avi" | "riff") => formats::riff::walk(src, a)?,
+        Some("mp4" | "mov" | "3gp" | "heic" | "avif" | "cr3") => formats::bmff::walk(src, a)?,
+        Some("tiff") => formats::tiff::walk_file(src, a)?,
+        Some("pdf") => formats::pdf::walk(src, a, ctx)?,
+        Some(t) if detect::is_container(t) => crate::containers::walk(t, src, a, ctx, in_stream)?,
+        _ => {}
     }
-    embedded_checks(&mut a);
-    Ok(a)
+    // files found inside by the walks above, e.g. a ZIP appended to a JPEG
+    for e in std::mem::take(&mut a.embedded) {
+        if ctx.depth() >= MAX_NESTING {
+            a.signal(
+                "unpack:depth",
+                format!(
+                    "{} not opened: files nested more than {MAX_NESTING} deep",
+                    e.label
+                ),
+                Some(e.start),
+            );
+            continue;
+        }
+        let mut w = source::Window {
+            inner: &mut *src,
+            start: e.start,
+            len: e.len,
+        };
+        ctx.member(&mut w, e.label, "", Some(e.start))?;
+    }
+    Ok(())
 }
 
 /// The facts about a file name alone, without reading the file: for files
@@ -200,22 +391,45 @@ pub fn analyze_name(name: &str, lossless: bool) -> Analysis {
     a
 }
 
-fn type_checks(a: &mut Analysis) {
+fn type_checks(a: &mut Analysis, head: &[u8]) {
     let ext_class = detect::ext_class(&a.ext);
     let Some(t) = a.detected else {
         if ext_class != Class::Other {
-            a.signal(
-                "unknown-type",
-                format!("not a known photo or video format, despite .{}", a.ext),
-                Some(0),
-            );
+            // stage 1 fallback: what the content is, if file-format knows it
+            match detect::identify(head) {
+                Some((name, kind @ ("executable" | "archive" | "document"))) => {
+                    let id = match kind {
+                        "executable" => "disguised:executable",
+                        "archive" => "disguised:archive",
+                        _ => "disguised:document",
+                    };
+                    a.signal(
+                        id,
+                        format!("the content is {name}, the name says .{}", a.ext),
+                        Some(0),
+                    );
+                }
+                Some((name, _)) => a.signal(
+                    "unknown-type",
+                    format!(
+                        "the content is {name}, not a photo or video format, despite .{}",
+                        a.ext
+                    ),
+                    Some(0),
+                ),
+                None => a.signal(
+                    "unknown-type",
+                    format!("not a known photo or video format, despite .{}", a.ext),
+                    Some(0),
+                ),
+            }
         }
         return;
     };
     let class = detect::class_of(t);
     if class == Class::Risky && ext_class != Class::Other {
         a.signal(
-            format!("disguised:{t}"),
+            format!("disguised:{}", detect::family(t)),
             format!("the content is {t}, the name says .{}", a.ext),
             Some(0),
         );
@@ -274,7 +488,7 @@ pub fn classify_trailing(b: &[u8]) -> &'static str {
     }
     match detect::detect(b) {
         Some("mp4" | "mov" | "3gp") => return "video",
-        Some("archive") => return "archive",
+        Some(t) if detect::is_container(t) => return "archive",
         Some("executable") => return "executable",
         Some("script" | "php" | "html" | "svg" | "mvg") => return "script",
         Some(t) if detect::class_of(t) == Class::Image => return "image",
@@ -313,11 +527,19 @@ pub fn trailing(src: &mut dyn Bytes, a: &mut Analysis, end: u64, what: &str) -> 
         format!("{n} bytes of {kind} data after the end of the {what}"),
         Some(end),
     );
-    a.region(
-        RegionKind::Trailing,
-        format!("data after the end of the {what}"),
-        end,
-        bytes,
-    );
+    a.trailing = n;
+    let label = format!("data after the end of the {what}");
+    // a file of its own (an archive, a document, another image): checked as one
+    if matches!(
+        kind,
+        "archive" | "document" | "image" | "video" | "executable"
+    ) {
+        a.embedded.push(Embedded {
+            label: label.clone(),
+            start: end,
+            len: n,
+        });
+    }
+    a.region(RegionKind::Trailing, label, end, bytes);
     Ok(())
 }

@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod bench;
+mod features;
 mod inspect;
 mod progress;
 mod watch;
@@ -35,10 +36,13 @@ enum Command {
     Watch(watch::WatchArgs),
     /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
     Manager(watch::ManagerArgs),
-    /// Add-on: check file names, and photos and videos by content, for anomalies, without a scan.
+    /// Add-on: check file names, and photos, videos, PDFs and archives by content, for anomalies, without a scan.
     Inspect(inspect::InspectArgs),
     /// Add-on: list the rules of the anomaly checks.
     Rules(inspect::RulesArgs),
+    /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
+    #[command(hide = true)]
+    Features(features::FeaturesArgs),
 }
 
 #[derive(clap::Args)]
@@ -54,10 +58,15 @@ struct ScanArgs {
     #[arg(long, requires = "update")]
     rehash: bool,
     /// Add-on: also check for anomalies: tricks in file names (shell commands,
-    /// Unicode, fake extensions) in every file, and disguised formats, appended
-    /// data, broken structures and code in metadata of photos and videos.
+    /// Unicode, fake extensions) in every file; disguised formats, appended
+    /// data, broken structures and code in metadata of photos and videos;
+    /// active content in PDFs; and the same in every file inside archives.
     #[arg(long)]
     inspect: bool,
+    /// With --inspect: most seconds one file may take, with everything inside
+    /// it (0: no limit). A file that takes longer gets a finding.
+    #[arg(long, value_name = "SECS", requires = "inspect", default_value_t = inspect::DEFAULT_TIME_LIMIT)]
+    time_limit: u64,
     /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
     #[arg(long, value_name = "PATH", requires = "inspect")]
     rules: Vec<PathBuf>,
@@ -163,6 +172,7 @@ fn main() -> Result<()> {
         Command::Manager(args) => watch::manager(args),
         Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
+        Command::Features(args) => features::run(args),
     }
 }
 
@@ -259,6 +269,7 @@ fn scan(a: ScanArgs) -> Result<()> {
     }
     .context("scan failed")?;
     if let Some(rules) = &rules {
+        inspect::set_time_limit(a.time_limit);
         let par = filia_inspect::Parallelism {
             threads: a.threads,
             split_rules: a.split_rules,

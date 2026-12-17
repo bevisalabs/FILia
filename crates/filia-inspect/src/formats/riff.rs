@@ -1,12 +1,14 @@
 //! RIFF (WebP, AVI): the declared size against the file, the chunk tree,
 //! WebP EXIF and XMP chunks.
 
-use crate::analysis::{Analysis, RegionKind, trailing};
+use crate::analysis::{Analysis, MAX_REGION, RegionKind, trailing};
 use crate::formats::tiff;
 use crate::source::{Bytes, le32};
 use std::io;
 
 const MAX_DEPTH: u32 = 16;
+/// EXIF blocks are parsed from memory; real ones are at most 64 KiB.
+const MAX_EXIF: usize = 16 << 20;
 
 pub fn walk(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
     let size = src.len();
@@ -83,13 +85,13 @@ fn list(
                 list(src, a, pos + 12, pos + 8 + len, depth + 1, chunks, cut)?
             }
             b"EXIF" => {
-                let d = src.read(pos + 8, len as usize)?;
+                let d = src.read(pos + 8, (len as usize).min(MAX_EXIF))?;
                 let t = d.strip_prefix(b"Exif\0\0").unwrap_or(&d);
                 let skipped = (d.len() - t.len()) as u64;
                 tiff::walk_buf(t, a, pos + 8 + skipped, "WebP EXIF");
             }
             b"XMP " => {
-                let d = src.read(pos + 8, len as usize)?;
+                let d = src.read(pos + 8, (len as usize).min(MAX_REGION))?;
                 a.region(RegionKind::Metadata, "XMP", pos + 8, d);
             }
             _ => {}

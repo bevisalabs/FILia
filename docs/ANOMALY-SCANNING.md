@@ -1,5 +1,10 @@
 # FILia – Anomaly scanning of photo and video files
 
+> **Since 0.1.5 the inspection works in five stages** (section 9): it also covers PDFs and
+> archives, follows every file through its whole length without a size limit, and checks the
+> files inside archives. Sections 1–8 describe how the add-on started; where they mention an
+> 8 MiB budget or "photos and videos only", section 9 applies.
+
 Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`filia scan --inspect`,
 `filia inspect`, `filia rules`, `watch add --inspect`, Findings page in the web UI). The rule
 rules live in the repository [FILia-detect](https://github.com/mrwiora/FILia-detect), included as
@@ -147,3 +152,48 @@ script in an MP4 comment, DjVu named `.jpg`, a file name ending in `|`.
 3. **Photos and videos first.**
 4. **No ClamAV** and no antivirus scanning: FILia reports anomalies; how to examine them further
    is decided later.
+
+## 9. Five stages (0.1.5)
+
+The plan of 17 December 2026 (decisions: reuse open-source projects, no size limit, never skip
+compressed data, models and the sandbox optional, fully offline). Scope: malicious media files
+(photos, videos) and PDF; Office formats are out, audio comes later.
+
+| Stage | What | Built from | State |
+|---|---|---|---|
+| 1 Identify | the real type from the content, whatever the name | FILia's own signatures (≈40 types, incl. the dangerous look-alikes), [`file-format`](https://crates.io/crates/file-format) (MIT/Apache, ≈200 types) as fallback; Magika (AI) optional later | done |
+| 2 Unpack and walk | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); bitstream checks of JPEG/PNG/H.264 data next |
+| 3 Rules | signals and text become explained findings | FILia-detect TOML rules; yara-x optional (later) | 17 new rules: FM-060…066 archives, FM-070…079 PDF |
+| 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia features` | features done, model later |
+| 5 Sandbox | opens a file with the real decoders under Linux isolation | Landlock/seccomp, gVisor | later, opt-in |
+
+**No size limit.** The 8 MiB read budget is gone. Walks read headers and windows and follow
+the structure to the end of the file: JPEG scans are walked to the real end of the image (so a
+ZIP appended behind 100 KiB of other data is found; the extra images of the Multi-Picture Format
+are recognised as part of the photo), GIF blocks to the trailer, TIFF directories wherever they
+are. Only time and memory are guarded: one structure may hold at most 64 MiB in memory at once,
+and a file, with everything inside it, may take `--time-limit` seconds (default 300). Either
+stop is a finding (FM-024), never a silent skip.
+
+**Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
+be looked at separately, and is opened: each file inside goes through stages 1–3 again, archives
+inside archives too (up to 16 levels, FM-065 beyond). Their findings carry the way in, e.g.
+`in backup.tar › x/poly.jpg › data after the end of the JPEG image › payload.jpg: …`. Members
+larger than 32 MiB are unpacked to a temporary file that is deleted right after its check.
+Encrypted members (FM-061), decompression bombs (more than 100× and 256 MiB, FM-062, still
+unpacked), paths that leave the target folder (FM-063, "Zip Slip") and damaged parts (FM-064)
+are findings. Data appended after an image is opened the same way when it is a file of its own
+(an archive, a document, another image or video).
+
+**PDF.** A keyword scan in the manner of pdfid runs through the whole file and through every
+compressed stream that holds PDF syntax (so object streams can't hide objects), with `#xx`
+escapes decoded; lopdf then extracts the script text (searched by the code rules) and attached
+files (checked as files of their own). Any JavaScript, launch, submit or import action, attached
+file, Flash or XFA form is reported (FM-070…074), escapes used to hide a keyword are high
+(FM-075), automatic actions and encryption are low or info.
+
+**`filia features`** (hidden command): one JSON line per file and per file inside it, with
+the facts of stages 1–2 as numbers (name statistics, every signal as a count, sizes, metadata
+and trailing data, members and unpack ratio, an entropy profile in 64 KiB windows through the
+whole file) and the rules that fire. FILia-detect-train builds its training data with it, so
+the models see exactly what FILia computes. `schema` is raised when a feature changes meaning.

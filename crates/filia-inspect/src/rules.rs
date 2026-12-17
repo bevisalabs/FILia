@@ -115,6 +115,28 @@ pub struct Hit {
     pub evidence: Option<Evidence>,
 }
 
+impl Hit {
+    /// This hit, found in `m` (a file inside the inspected one), as a hit on
+    /// the inspected file: the detail says where it is, and offsets point into
+    /// the inspected file where the member is stored there as it is.
+    pub fn inside(mut self, m: &crate::analysis::Member) -> Self {
+        let place = crate::visible(&m.display());
+        self.detail = format!("in {place}: {}", self.detail);
+        self.offset = match (m.base, self.offset) {
+            (Some(b), Some(o)) => Some(b + o),
+            _ => None,
+        };
+        if let Some(e) = &mut self.evidence {
+            e.location = format!("{place}: {}", e.location);
+            e.offset = match (m.base, e.offset) {
+                (Some(b), Some(o)) => Some(b + o),
+                _ => None,
+            };
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Ruleset {
     pub rules: Vec<Rule>,
