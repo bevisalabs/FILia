@@ -1,0 +1,63 @@
+#!/bin/sh
+# PID 1 of a FILia sandbox VM (prototype). The root file system is a
+# read-only disk; every write of the run lands on the scratch disk (vdc) as
+# the upper layer of an overlay, which the host reads after the VM is gone.
+# The host passes the run on the kernel command line (trusted: it builds
+# it). The program's output and the strace log leave on the console (hvc0);
+# the extraction folder leaves as a tar on the results disk (vdd).
+# Consoles: hvc0 control (FILIA: lines), hvc1 strace, hvc2 program output. Then the
+# VM powers off; nothing in it is ever used again.
+#
+# Disks: vda root (ro) · vdb the sample, raw bytes (ro) · vdc scratch (ext4,
+# made empty by the host) · vdd results (raw, a tar is written to it).
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mountpoint -q /dev || mount -t devtmpfs dev /dev
+# Three channels to the host, so the program can never write control lines:
+# hvc0 control (root only), hvc1 the trace, hvc2 the program's own output.
+chmod 0600 /dev/hvc0; chown 1000:1000 /dev/hvc1 /dev/hvc2; chmod 0600 /dev/hvc1 /dev/hvc2
+say() { echo "FILIA:$*" >/dev/hvc0; }
+say "boot $(cut -d' ' -f1 /proc/uptime)"
+die() { say "error $*"; echo o >/proc/sysrq-trigger; sleep 5; poweroff -f; }
+
+arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^filia\.$1=//p" | head -1; }
+LEN=$(arg len); TYPE=$(arg type); TOOL=$(arg tool); LIMIT=$(arg timeout)
+case $LEN in ''|*[!0-9]*) die "bad length";; esac
+case $TYPE in ''|*[!a-z0-9]*) die "bad type";; esac
+
+# The overlay: lower = the read-only root, upper = the scratch disk.
+mount -t ext4 -o nosuid,nodev /dev/vdc /sandbox/scratch || die "scratch"
+mkdir -p /sandbox/scratch/upper /sandbox/scratch/work
+mount -t overlay overlay -o lowerdir=/,upperdir=/sandbox/scratch/upper,workdir=/sandbox/scratch/work /sandbox/root || die "overlay"
+R=/sandbox/root
+mount -t proc proc $R/proc; mount -t sysfs sys $R/sys; mount --bind /dev $R/dev
+mount -t tmpfs -o nosuid,nodev,size=64m tmp $R/tmp
+
+# The sample: exactly LEN bytes from the raw disk, into the overlay.
+head -c "$LEN" /dev/vdb >"$R/sandbox/in/input.$TYPE" || die "copy in"
+chmod 0444 "$R/sandbox/in/input.$TYPE"
+say "ready $(cut -d' ' -f1 /proc/uptime)"
+
+# The program, as uid 1000 without privileges, under strace (run).
+case $TOOL in
+  bsdtar) set -- /usr/bin/bsdtar -xf "/sandbox/in/input.$TYPE" ;;
+  7z) set -- /usr/bin/7z x -y "/sandbox/in/input.$TYPE" ;;
+  unzip) set -- /usr/bin/unzip -o "/sandbox/in/input.$TYPE" ;;
+  unrar) set -- /usr/bin/unrar x -o+ "/sandbox/in/input.$TYPE" ;;
+  open) set -- /opt/filia/open-one "/sandbox/in/input.$TYPE" 1 ;;
+  probe) set -- /bin/sh -c 'cat /proc/version; ls -l /dev/kvm; ls /sys/class/net' ;;
+  *) die "unknown tool" ;;
+esac
+say "start $TOOL"
+FILIA_TIME_LIMIT=${LIMIT:-300} chroot --userspec=1000:1000 $R /usr/bin/env -i \
+  HOME=/home/sandbox PATH=/usr/bin:/bin FILIA_TIME_LIMIT=${LIMIT:-300} \
+  /opt/filia/run "$@" >/dev/hvc2 2>/dev/hvc1
+say "exit $?"
+
+# The extraction folder as tar onto the results disk; links are stored, not followed.
+(cd $R/sandbox && tar -cf /dev/vdd --format=posix out) || say "error results"
+sync
+say "done $(cut -d' ' -f1 /proc/uptime)"
+echo o >/proc/sysrq-trigger
+sleep 5
