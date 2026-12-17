@@ -30,6 +30,16 @@ pub struct FeaturesArgs {
     /// Most temporary disk space per file in GiB, as for `filia inspect`.
     #[arg(long, value_name = "GIB", default_value_t = crate::inspect::DEFAULT_TEMP_LIMIT_GIB)]
     temp_limit: u64,
+    /// Models and YARA rule sets to use instead of the installed ones: a
+    /// bundle from `filia models bundle` (used directly, nothing is
+    /// installed; every file is checked against FILia's manifest) or a model
+    /// folder.
+    #[arg(long, value_name = "TAR|DIR")]
+    models: Option<PathBuf>,
+    /// With --models: check the bundle against this manifest instead of the
+    /// one built into FILia (as for `filia models install --manifest`).
+    #[arg(long, value_name = "FILE", requires = "models")]
+    models_manifest: Option<PathBuf>,
     /// Open archives, compressed files and PDF attachments (off by default, as
     /// for `filia inspect`).
     #[arg(long)]
@@ -53,6 +63,7 @@ struct Line<'a> {
 }
 
 pub fn run(a: FeaturesArgs) -> Result<()> {
+    crate::inspect::set_models(a.models.clone(), a.models_manifest.clone());
     let rules = crate::inspect::load_rules(&a.rules)?;
     crate::inspect::set_time_limit(a.time_limit);
     crate::inspect::set_temp_limit(a.temp_limit);

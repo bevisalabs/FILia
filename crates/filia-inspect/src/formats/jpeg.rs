@@ -4,7 +4,7 @@
 //! are legitimate).
 
 use crate::analysis::{Analysis, RegionKind, trailing};
-use crate::formats::tiff;
+use crate::formats::{jpeg_scan, tiff};
 use crate::source::{Bytes, be16};
 use std::io;
 
@@ -12,6 +12,17 @@ const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const XMP_EXT: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
 pub fn walk(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
+    let mut st = jpeg_scan::State::default();
+    let r = walk_segments(src, a, &mut st);
+    st.report(a);
+    r
+}
+
+fn walk_segments(
+    src: &mut dyn Bytes,
+    a: &mut Analysis,
+    st: &mut jpeg_scan::State,
+) -> io::Result<()> {
     let size = src.len();
     let mut pos = 2u64;
     let mut steps = 0;
@@ -114,9 +125,15 @@ pub fn walk(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
                 let d = src.read(data_at, dlen.min(65_536))?;
                 a.region(RegionKind::Metadata, format!("APP{}", m - 0xE0), data_at, d);
             }
+            0xDB | 0xC4 | 0xDD | 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+                let d = src.read(data_at, dlen)?;
+                st.segment(m, &d, pos);
+            }
             0xDA => {
-                // the scan's entropy-coded data runs to the next marker
-                match next_marker(src, pos + 2 + len)? {
+                // the scan's entropy-coded data runs to the next marker; for
+                // sequential Huffman scans it is decoded on the way
+                let hdr = src.read(data_at, dlen)?;
+                match st.scan(src, &hdr, pos, pos + 2 + len)? {
                     Some(m) => {
                         pos = m;
                         continue;
@@ -130,42 +147,6 @@ pub fn walk(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
         }
         pos += 2 + len;
     }
-}
-
-/// The position of the next marker after entropy-coded data from `from`
-/// (skipping stuffed `FF 00`, restart markers and fill bytes), `None` at the
-/// end of the file. Reads the whole scan, a window at a time.
-fn next_marker(src: &mut dyn Bytes, from: u64) -> io::Result<Option<u64>> {
-    const W: usize = 1 << 20;
-    let size = src.len();
-    let mut pos = from;
-    while pos < size {
-        crate::source::check_time()?;
-        let buf = src.read(pos, W + 1)?;
-        if buf.is_empty() {
-            break;
-        }
-        let scan = if buf.len() > W { W } else { buf.len() };
-        let mut i = 0;
-        while i < scan {
-            match buf[i..scan].iter().position(|&b| b == 0xFF) {
-                None => break,
-                Some(k) => {
-                    let at = i + k;
-                    let Some(&next) = buf.get(at + 1) else {
-                        // FF as the very last byte of the file
-                        return Ok(None);
-                    };
-                    match next {
-                        0x00 | 0xD0..=0xD7 | 0xFF => i = at + 1,
-                        _ => return Ok(Some(pos + at as u64)),
-                    }
-                }
-            }
-        }
-        pos += scan as u64;
-    }
-    Ok(None)
 }
 
 /// Where the extra images of a Multi-Picture Format index end (phones and

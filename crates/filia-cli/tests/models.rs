@@ -168,6 +168,36 @@ fn bundle_install_and_use_a_yara_rule_set() {
         assert!(out.contains("yara:test-rules"), "{out}");
     }
 
+    // the bundle used directly, on a machine where nothing is installed
+    let empty = dir.path().join("nothing-installed");
+    let o = filia(&empty)
+        .arg("inspect")
+        .arg(&photos)
+        .arg("--models")
+        .arg(&tar)
+        .arg("--models-manifest")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    let out = ok(&o);
+    assert!(out.contains("(not installed)"), "{out}");
+    if cfg!(feature = "yara") {
+        assert_eq!(out.matches("FM-080").count(), 1, "{out}");
+    }
+    assert!(
+        !empty.exists(),
+        "nothing may be written to the model folder"
+    );
+    // ... and refused against FILia's own manifest, which does not list it
+    let o = filia(&empty)
+        .arg("inspect")
+        .arg(&photos)
+        .arg("--models")
+        .arg(&tar)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+
     // a changed file is not used
     std::fs::write(
         offline.join("test-rules/test.yar"),

@@ -2,6 +2,7 @@
 //! sizes against their containers, nesting, user data and XMP.
 
 use crate::analysis::{Analysis, MAX_REGION, RegionKind, trailing};
+use crate::formats::video_params;
 use crate::source::{Bytes, be32, be64};
 use std::io;
 
@@ -141,6 +142,8 @@ fn boxes_in(
                 0
             };
             boxes_in(src, a, body + skip, pos + size, depth + 1, &here, boxes)?;
+        } else if t == b"stsd" {
+            video_params::stsd(src, a, body, pos + size)?;
         } else if t == b"uuid" && size >= hl + 16 && src.read(body, 16)? == XMP_UUID {
             let d = src.read(body + 16, ((size - hl - 16) as usize).min(MAX_REGION))?;
             a.region(RegionKind::Metadata, "XMP", body + 16, d);

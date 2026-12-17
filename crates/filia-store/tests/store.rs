@@ -565,7 +565,13 @@ fn inspection_findings_round_trip_and_query() {
         "p/invoice.jpg",
         b"AT&TFORM\0\0\x01\0DJVU(metadata \"\\c${system('id')};\")",
     );
-    t.write("p/real-png.jpg", b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB`\x82");
+    // a complete 1x1 PNG
+    t.write(
+        "p/real-png.jpg",
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\x90\x77\x53\xde\
+          \0\0\0\x0cIDAT\x78\xda\x63\x60\x60\x60\0\0\0\x04\0\x01\xc8\xea\xeb\xf9\
+          \0\0\0\0IEND\xaeB`\x82",
+    );
     t.write("p/notes.txt", b"only its name is checked");
     let mut r = scan(&t);
     filia_inspect::inspect_report(
