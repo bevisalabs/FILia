@@ -124,6 +124,61 @@ export interface Overview {
   inspection: InspectionSummary | null;
   top_groups: GroupRow[];
   top_pairs: PairRow[];
+  /** Phase 5, the sandbox, when it was enabled. */
+  sandbox: SandboxView | null;
+}
+
+/** Phase 5 of a scan: the files selected for the sandbox. */
+export interface SandboxView {
+  select: string;
+  selection: string;
+  /** "not-available" (no runner in this build), "done" or "failed". */
+  status: string;
+  message: string;
+  matched: number;
+  total: number;
+  files: { file_id: number; path: string; reason: string }[];
+}
+
+/** A scan running under `filia scan --serve` (`/api/live`). */
+export interface LiveStatus {
+  state: "scanning" | "sandbox" | "writing" | "done" | "failed";
+  error: string | null;
+  started_unix_ms: number;
+  elapsed_ms: number;
+  output: string;
+  roots: string[];
+  config: string;
+  step: number;
+  steps: number;
+  overall: number;
+  phases: LivePhase[];
+  found_files: number;
+  found_bytes: number;
+  read_bytes: number;
+  inspected_files: number;
+  duplicates: {
+    full_groups: number; partial_groups: number; hardlink_groups: number; reclaimable_bytes: number; folder_pairs: number;
+    top: { size: number; copies: number; reclaimable_bytes: number; paths: string[] }[];
+  } | null;
+  findings: { total: number; by_severity: Record<Severity, number>; items: { path: string; rule: string; severity: Severity; detail: string }[] };
+  sandbox: { status: string; message: string; selected: number } | null;
+}
+
+export interface LivePhase {
+  key: string;
+  label: string;
+  state: "pending" | "running" | "done" | "skipped";
+  done: number;
+  total: number;
+  bytes: number;
+  total_bytes: number;
+  elapsed_ms: number;
+  fraction: number | null;
+  rate: number | null;
+  rate_unit: "B/s" | "files/s";
+  eta_secs: number | null;
+  note: string | null;
 }
 
 export interface ConfigSource {
@@ -141,6 +196,7 @@ export interface ConfigView {
     scan?: { paths?: string[]; exclude?: string[]; exclude_from?: string[]; ignore_files?: boolean; follow_symlinks?: boolean; min_size?: number; prefix_size?: number };
     output?: { file?: string; keep?: number; json_pretty?: boolean };
     inspect?: { enabled?: boolean; scope?: string; rules?: string[]; time_limit?: number; open_archives?: boolean };
+    sandbox?: { enabled?: boolean; select?: string; min_severity?: string; also_rules?: string[]; max_files?: number; runtime?: string };
     performance?: { threads?: number; split_rules?: boolean };
   } | null;
   sha256: string;

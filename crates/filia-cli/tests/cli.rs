@@ -1141,3 +1141,104 @@ fn config_show_lists_the_sandbox_and_serve_tables() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("sandbox.tools"), "{}", stderr(&o));
 }
+
+#[test]
+fn scan_serve_refuses_json_and_other_addresses() {
+    let lib = generate_library(63, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let o = scan_to(lib.tree.root(), &dir.path().join("r.json"), &["--serve"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("--serve needs a .filia result file"),
+        "{}",
+        stderr(&o)
+    );
+    let o = scan_to(
+        lib.tree.root(),
+        &dir.path().join("r.filia"),
+        &["--serve", "--set", "serve.bind=\"0.0.0.0\""],
+    );
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("not a loopback address"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!dir.path().join("r.filia").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_serve_shows_the_scan_then_serves_the_result_until_interrupted() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let lib = generate_library(64, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.filia");
+    let mut child = filia()
+        .arg("scan")
+        .arg(lib.tree.root())
+        .arg("-o")
+        .arg(&db)
+        .args(["--serve", "-q", "--set", "serve.open=false"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut next = || lines.next().expect("scan exited early").unwrap();
+    // the URL with its token, at the start, also with -q
+    let url = loop {
+        if let Some(u) = next().strip_prefix("Open: ") {
+            break u.to_string();
+        }
+    };
+    // then the result, served until Ctrl+C
+    loop {
+        if next().starts_with("Scan done. Serving the result at ") {
+            break;
+        }
+    }
+    assert!(db.exists());
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    assert!(host.starts_with("127.0.0.1:"));
+    let request = |path: &str, cookie: Option<&str>| -> String {
+        let mut s = std::net::TcpStream::connect(host).unwrap();
+        let cookie = cookie
+            .map(|c| format!("Cookie: {c}\r\n"))
+            .unwrap_or_default();
+        write!(
+            s,
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{cookie}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let login = request(path, None);
+    assert!(login.starts_with("HTTP/1.1 303"), "{login}");
+    let cookie = login
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_string();
+    assert!(request("api/live", None).starts_with("HTTP/1.1 401"));
+    let live = request("api/live", Some(&cookie));
+    assert!(live.starts_with("HTTP/1.1 200"), "{live}");
+    assert!(live.contains("\"state\":\"done\""), "{live}");
+    let api = request("api/overview", Some(&cookie));
+    assert!(api.starts_with("HTTP/1.1 200"), "{api}");
+    assert!(api.contains("\"stats\""));
+
+    // Ctrl+C ends it cleanly
+    let kill = Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(lines.any(|l| l.is_ok_and(|l| l == "Stopped.")));
+}

@@ -13,6 +13,7 @@
 
 use crate::evidence::{self, EvidenceQuery, FileWindow, FindingEvidence, StoredBytes};
 use crate::hexdiff::{self, BlockDiff, BlockQuery, HexDiff, HexQuery, HexSide};
+use crate::live::Live;
 use crate::page::{INDEX_HTML, server_csp};
 use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -153,8 +154,15 @@ impl SingleReport {
     }
 }
 
+/// What the server shows: one result file, or a scan that is running and
+/// then its result (`filia scan --serve`).
+enum Source {
+    Report(SingleReport),
+    Live(Live),
+}
+
 struct AppState {
-    report: SingleReport,
+    source: Source,
     token: String,
     /// Accepted `Host` header values.
     hosts: Vec<String>,
@@ -186,10 +194,40 @@ fn allowed_hosts(addr: SocketAddr) -> Vec<String> {
     v
 }
 
+impl AppState {
+    /// The result file, if there is one yet.
+    fn store(&self) -> Option<SharedStore> {
+        match &self.source {
+            Source::Report(r) => Some(r.store()),
+            Source::Live(l) => l.result().map(SingleReport::store),
+        }
+    }
+}
+
+/// The answer while a scan runs and nothing is written yet.
+fn not_yet() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the scan is still running: the result is shown when it is written",
+    )
+        .into_response()
+}
+
 impl Server {
     /// Opens the result file and binds the listener.
     pub async fn bind(report: &Path, opts: &ServeOptions) -> Result<Self, Error> {
         let reports = SingleReport::open(report)?;
+        Self::bind_source(Source::Report(reports), opts).await
+    }
+
+    /// Binds the listener for the live page of a running scan
+    /// (`filia scan --serve`); once [`Live::finish`] is called it shows the
+    /// result like [`Server::bind`].
+    pub async fn bind_live(live: Live, opts: &ServeOptions) -> Result<Self, Error> {
+        Self::bind_source(Source::Live(live), opts).await
+    }
+
+    async fn bind_source(source: Source, opts: &ServeOptions) -> Result<Self, Error> {
         let addr = SocketAddr::new(opts.bind, opts.port);
         let listener = tokio::net::TcpListener::bind(addr)
             .await
@@ -199,7 +237,7 @@ impl Server {
             Some(t) => t.clone(),
             None => random_token()?,
         };
-        let router = router_with(reports, token.clone(), allowed_hosts(addr));
+        let router = app(source, token.clone(), allowed_hosts(addr));
         Ok(Self {
             listener,
             router,
@@ -236,12 +274,22 @@ pub fn router(store: Store, token: String, hosts: Vec<String>) -> Router {
 
 /// The application for a result file that may be reopened; public for tests.
 pub fn router_with(report: SingleReport, token: String, hosts: Vec<String>) -> Router {
+    app(Source::Report(report), token, hosts)
+}
+
+/// The application for a running scan (`filia scan --serve`); public for tests.
+pub fn router_live(live: Live, token: String, hosts: Vec<String>) -> Router {
+    app(Source::Live(live), token, hosts)
+}
+
+fn app(source: Source, token: String, hosts: Vec<String>) -> Router {
     let state = Arc::new(AppState {
-        report,
+        source,
         token,
         hosts,
     });
     let api = Router::new()
+        .route("/live", get(live))
         .route("/overview", get(overview))
         .route("/groups", get(groups))
         .route("/groups/{id}", get(group))
@@ -307,7 +355,7 @@ async fn require_session(State(st): State<Arc<AppState>>, req: Request, next: Ne
         Some(t) if same(t, &st.token) => next.run(req).await,
         _ => (
             StatusCode::UNAUTHORIZED,
-            "session required: open the URL printed by `filia serve`",
+            "session required: open the URL printed by `filia serve` or `filia scan --serve`",
         )
             .into_response(),
     }
@@ -368,7 +416,9 @@ where
     T: serde::Serialize + Send + 'static,
     F: FnOnce(&Store) -> filia_store::Result<Option<T>> + Send + 'static,
 {
-    let store = st.report.store();
+    let Some(store) = st.store() else {
+        return not_yet();
+    };
     let res = tokio::task::spawn_blocking(move || {
         let store = store.lock().unwrap_or_else(|p| p.into_inner());
         f(&store)
@@ -386,6 +436,15 @@ where
 }
 
 type St = State<Arc<AppState>>;
+
+/// The running scan (`filia scan --serve`); `null` for `filia serve`,
+/// where no scan runs.
+async fn live(State(st): St) -> Response {
+    match &st.source {
+        Source::Live(l) => Json(Some(l.status())).into_response(),
+        Source::Report(_) => Json(None::<crate::live::LiveStatus>).into_response(),
+    }
+}
 
 async fn overview(State(st): St) -> Response {
     query(st, |s| s.overview().map(Some)).await
@@ -497,7 +556,9 @@ fn respond<T: serde::Serialize>(
 
 /// Which blocks of two files of the report differ (reads both files).
 async fn blockdiff(State(st): St, Query(q): Query<BlockQuery>) -> Response {
-    let store = st.report.store();
+    let Some(store) = st.store() else {
+        return not_yet();
+    };
     let block = q.block.unwrap_or(65_536);
     if !block.is_power_of_two() || !(4096..=1 << 30).contains(&block) {
         return (
@@ -535,7 +596,9 @@ async fn blockdiff(State(st): St, Query(q): Query<BlockQuery>) -> Response {
 
 /// Reads bytes of two files listed in the report (never any other path).
 async fn hexdiff(State(st): St, Query(q): Query<HexQuery>) -> Response {
-    let store = st.report.store();
+    let Some(store) = st.store() else {
+        return not_yet();
+    };
     let res =
         tokio::task::spawn_blocking(move || -> Result<Option<HexDiff>, (StatusCode, String)> {
             let (la, lb) = {
@@ -621,7 +684,9 @@ async fn finding_evidence(
     UrlPath(id): UrlPath<u64>,
     Query(q): Query<EvidenceQuery>,
 ) -> Response {
-    let store = st.report.store();
+    let Some(store) = st.store() else {
+        return not_yet();
+    };
     respond(
         tokio::task::spawn_blocking(move || -> Result<Option<FindingEvidence>, Fail> {
             let (found, location) = {

@@ -1,7 +1,7 @@
 import type {
   BlockDiff, BlockQuery, ChangeQuery, EvidenceQuery, FindingEvidence, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
-  Snapshot, VariantView,
+  LiveStatus, Snapshot, VariantView,
 } from "./types";
 
 /** Where the UI gets its data: the local `filia serve` API, or a snapshot
@@ -44,6 +44,11 @@ async function apiGet<T>(path: string, params: Record<string, string | number | 
   const res = await fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } });
   if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
   return (await res.json()) as T;
+}
+
+/** The scan running under `filia scan --serve`; null for `filia serve` (no scan runs there). */
+export function liveStatus(): Promise<LiveStatus | null> {
+  return apiGet<LiveStatus | null>("live");
 }
 
 export class ApiSource implements DataSource {

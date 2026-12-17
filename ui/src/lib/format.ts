@@ -65,3 +65,11 @@ export function seconds(s: number): string {
   if (s % 60 === 0) return `${s / 60} min`;
   return `${s} s`;
 }
+
+/** Seconds as a clock: "0:05", "1:42", "1:02:03" (as in the terminal). */
+export function clock(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const mm = Math.floor(s / 60) % 60, ss = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${pad(mm)}:${pad(ss)}` : `${Math.floor(s / 60)}:${pad(ss)}`;
+}

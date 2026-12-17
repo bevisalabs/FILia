@@ -73,6 +73,14 @@ struct ScanArgs {
     /// With --update or --rescan: still classify changes, but read every file again.
     #[arg(long)]
     rehash: bool,
+    /// Also show the scan in the browser while it runs: a local, read-only
+    /// page with the progress and what was found so far, then the result.
+    /// The URL (with its session token) is printed at the start. After the
+    /// scan, FILia keeps serving the result until Ctrl+C. Listens on
+    /// `serve.bind`/`serve.port` (127.0.0.1, any free port); `serve.enabled =
+    /// true` in the configuration does the same. Needs a .filia result file.
+    #[arg(long)]
+    serve: bool,
     /// Overwrite an existing result file.
     #[arg(long)]
     force: bool,
@@ -172,6 +180,87 @@ fn now_ns() -> Option<i64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_nanos()).ok())
+}
+
+/// The progress of a scan goes to the terminal and, with --serve, to the page.
+struct Tee<'a> {
+    bars: &'a progress::Bars,
+    live: Option<&'a filia_web::Live>,
+}
+
+impl filia_core::Progress for Tee<'_> {
+    fn event(&self, e: filia_core::Event) {
+        self.bars.event(e);
+        if let Some(l) = self.live {
+            l.event(e);
+        }
+    }
+    fn finding(&self, path: &Path, f: &filia_core::Finding) {
+        if let Some(l) = self.live {
+            l.finding(path, f);
+        }
+    }
+}
+
+/// The web server of `scan --serve`, running on its own threads while the
+/// scan runs on this one.
+struct LiveServer {
+    rt: tokio::runtime::Runtime,
+    live: filia_web::Live,
+    url: String,
+    stop: tokio::sync::oneshot::Sender<()>,
+    done: tokio::task::JoinHandle<Result<(), filia_web::server::Error>>,
+}
+
+impl LiveServer {
+    fn start(c: &filia_config::Config, info: filia_web::LiveInfo) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let live = filia_web::Live::new(info);
+        let opts = filia_web::ServeOptions {
+            bind: c.serve.bind,
+            port: c.serve.port,
+            token: None,
+        };
+        let server = rt
+            .block_on(filia_web::Server::bind_live(live.clone(), &opts))
+            .context("cannot start the live page (serve.bind, serve.port)")?;
+        let url = server.login_url();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let done = rt.spawn(server.run(async {
+            let _ = stopped.await;
+        }));
+        // with -q too: the URL is what --serve is for
+        eprintln!("Live scan page (local, read-only); the result follows when the scan is done:");
+        eprintln!("Open: {url}");
+        if c.serve.open {
+            open_browser(&url);
+        }
+        Ok(Self {
+            rt,
+            live,
+            url,
+            stop,
+            done,
+        })
+    }
+
+    /// Serves the result until Ctrl+C.
+    fn serve_until_interrupted(self) -> Result<()> {
+        eprintln!(
+            "Scan done. Serving the result at {} (read-only). Press Ctrl+C to stop.",
+            self.url
+        );
+        self.rt.block_on(async {
+            tokio::signal::ctrl_c().await.ok();
+        });
+        let _ = self.stop.send(());
+        self.rt.block_on(self.done)??;
+        eprintln!("Stopped.");
+        Ok(())
+    }
 }
 
 fn scan(a: ScanArgs) -> Result<()> {
@@ -300,36 +389,85 @@ fn scan(a: ScanArgs) -> Result<()> {
         .enabled
         .then(|| inspect::load_rules(&c.inspect.rules))
         .transpose()?;
+    let serve = a.serve || c.serve.enabled;
+    if serve && (to_stdout || is_json(&output)) {
+        bail!(
+            "--serve needs a .filia result file to show at the end, not {}",
+            output.display()
+        );
+    }
+    let server = serve
+        .then(|| {
+            LiveServer::start(
+                c,
+                filia_web::LiveInfo {
+                    output: output.clone(),
+                    roots: c.scan.paths.clone(),
+                    inspect: c.inspect.enabled,
+                    sandbox: c.sandbox.enabled,
+                    config: eff.describe(),
+                },
+            )
+        })
+        .transpose()?;
+    let live = server.as_ref().map(|s| &s.live);
     let bars = progress::Bars::new(a.quiet, c.inspect.enabled);
-    let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
-    let mut report = match &previous {
-        Some(prev) => filia_core::rescan_with(&c.scan.paths, &opts, prev, &hasher, &scorer, &bars),
-        None => filia_core::scan_with(&c.scan.paths, &opts, &hasher, &scorer, &bars),
-    }
-    .context("scan failed")?;
-    if let Some(rules) = &rules {
-        config::apply_inspect_settings(c);
-        filia_inspect::inspect_report_scoped(
-            &mut report,
-            rules,
-            previous.as_ref(),
-            &bars,
-            config::parallelism(c),
-            config::scope(c),
-        )
-        .context("cannot start the inspection threads")?;
-    }
-    // phase 5: the sandbox, after the static scan
-    if c.sandbox.enabled {
-        let runner = phase5::runner(&c.sandbox);
-        phase5::run(&mut report, &c.sandbox, runner.as_deref());
-    }
+    let tee = Tee { bars: &bars, live };
+    let run = || -> Result<ScanReport> {
+        let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
+        let mut report = match &previous {
+            Some(prev) => {
+                filia_core::rescan_with(&c.scan.paths, &opts, prev, &hasher, &scorer, &tee)
+            }
+            None => filia_core::scan_with(&c.scan.paths, &opts, &hasher, &scorer, &tee),
+        }
+        .context("scan failed")?;
+        if let Some(l) = live {
+            l.duplicates(&report);
+        }
+        if let Some(rules) = &rules {
+            config::apply_inspect_settings(c);
+            filia_inspect::inspect_report_scoped(
+                &mut report,
+                rules,
+                previous.as_ref(),
+                &tee,
+                config::parallelism(c),
+                config::scope(c),
+            )
+            .context("cannot start the inspection threads")?;
+        }
+        // phase 5: the sandbox, after the static scan
+        if c.sandbox.enabled {
+            if let Some(l) = live {
+                l.sandbox_started();
+            }
+            let runner = phase5::runner(&c.sandbox);
+            phase5::run(&mut report, &c.sandbox, runner.as_deref());
+            if let (Some(l), Some(p)) = (live, &report.sandbox) {
+                l.sandbox_finished(&p.status, &p.message, p.files.len() as u64);
+            }
+        }
+        Ok(report)
+    };
+    let mut report = match run() {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(l) = live {
+                l.fail(&format!("{e:#}"));
+            }
+            return Err(e);
+        }
+    };
     let previous_started = previous.as_ref().and_then(|p| p.started_ns);
     drop(previous);
     bars.finish();
     report.finished_ns = now_ns();
     let rulesets = rules.as_ref().map(|r| r.names.clone()).unwrap_or_default();
     report.config = Some(eff.record(&rulesets));
+    if let Some(l) = live {
+        l.writing();
+    }
 
     let pretty = c.output.json_pretty;
     if to_stdout {
@@ -347,6 +485,12 @@ fn scan(a: ScanArgs) -> Result<()> {
     drop(lock);
     if !a.quiet {
         print_summary(&report, (!to_stdout).then_some(&output));
+    }
+    if let Some(s) = server {
+        s.live
+            .finish(&output)
+            .with_context(|| format!("cannot open {} for the page", output.display()))?;
+        s.serve_until_interrupted()?;
     }
     Ok(())
 }

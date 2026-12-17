@@ -651,3 +651,93 @@ async fn finding_evidence_shows_the_bytes_behind_a_finding() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn live_scan_page_then_its_result() {
+    use filia_core::Progress;
+    let f = fixture();
+    let live = filia_web::Live::new(filia_web::LiveInfo {
+        output: f.path.clone(),
+        roots: vec!["/data".into()],
+        inspect: true,
+        sandbox: false,
+        config: "built-in defaults".into(),
+    });
+    let app = filia_web::server::router_live(live.clone(), TOKEN.into(), vec![HOST.into()]);
+    // the same session and Host rules as `filia serve`
+    let (s, _, _) = send(&app, "GET", "/api/live", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = send(
+        &app,
+        "GET",
+        "/api/live",
+        Some("evil.example:80"),
+        Some(&session()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    live.event(filia_core::Event::PhaseStarted {
+        phase: filia_core::Phase::Walk,
+        total: 0,
+        total_bytes: 0,
+    });
+    live.event(filia_core::Event::Advanced {
+        phase: filia_core::Phase::Walk,
+        bytes: 123,
+    });
+    let (s, _, body) = send(&app, "GET", "/api/live", Some(HOST), Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["state"], "scanning");
+    assert_eq!(v["found_files"], 1);
+    assert_eq!(v["found_bytes"], 123);
+    assert_eq!(v["roots"][0], "/data");
+    assert_eq!(v["phases"][0]["state"], "running");
+    assert_eq!(v["phases"].as_array().unwrap().len(), 5);
+    assert!(v["duplicates"].is_null());
+    // nothing written yet: the result queries wait for it
+    for uri in ["/api/overview", "/api/groups", "/api/findings"] {
+        let (s, _, _) = send(&app, "GET", uri, Some(HOST), Some(&session())).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+    }
+
+    let report = Store::open(&f.path).unwrap().load_report().unwrap();
+    live.duplicates(&report);
+    live.finding(
+        std::path::Path::new("/data/a.gif"),
+        &filia_core::Finding {
+            file: 0,
+            rule: "FM-011".into(),
+            severity: filia_core::Severity::High,
+            detail: "php".into(),
+            offset: None,
+            evidence: None,
+        },
+    );
+    let (_, _, body) = send(&app, "GET", "/api/live", Some(HOST), Some(&session())).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["duplicates"]["full_groups"], report.stats.full_groups);
+    assert!(!v["duplicates"]["top"].as_array().unwrap().is_empty());
+    assert_eq!(v["findings"]["total"], 1);
+    assert_eq!(v["findings"]["by_severity"]["high"], 1);
+    assert_eq!(v["findings"]["items"][0]["path"], "/data/a.gif");
+
+    live.writing();
+    live.finish(&f.path).unwrap();
+    let (_, _, body) = send(&app, "GET", "/api/live", Some(HOST), Some(&session())).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["state"], "done");
+    assert_eq!(v["overall"], 1.0);
+    let (s, _, body) = send(&app, "GET", "/api/overview", Some(HOST), Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body.contains("\"stats\""));
+}
+
+#[tokio::test]
+async fn serve_has_no_live_scan() {
+    let f = fixture();
+    let (s, _, body) = send(&app(&f), "GET", "/api/live", Some(HOST), Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body, "null");
+}

@@ -2,6 +2,7 @@
 //!
 //! * [`server`]: a local HTTP server (axum) answering the UI's queries from the
 //!   SQLite result file. Loopback only, session token, Host check, strict CSP.
+//! * [`live`]: the live progress page of `filia scan --serve`, then its result.
 //! * [`export`]: a single self-contained HTML file (UI + data), for offline
 //!   viewing from `file://` without any server.
 //!
@@ -11,8 +12,10 @@
 pub mod evidence;
 pub mod export;
 pub mod hexdiff;
+pub mod live;
 mod page;
 pub mod server;
 
 pub use export::export_html;
+pub use live::{Live, LiveInfo, LiveStatus};
 pub use server::{ServeOptions, Server, SharedStore, SingleReport, random_token};

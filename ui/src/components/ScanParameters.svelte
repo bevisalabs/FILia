@@ -10,6 +10,7 @@
   const scan = v?.scan ?? {};
   const ins = v?.inspect ?? {};
   const perf = v?.performance ?? {};
+  const sb = v?.sandbox ?? {};
   const took = o.started_ns !== null && o.finished_ns !== null ? o.finished_ns - o.started_ns : null;
   const rulesets = (o.inspection?.rulesets ?? []).filter((r) => !r.startsWith("setting:"));
   const source = !c ? "" : c.source.kind === "file" ? `file ${c.source.path ?? ""}`
@@ -31,6 +32,7 @@
       ["rules", "Extra rules", list(ins.rules) ?? "none (bundled rules only)"],
       ["rulesets", "Rulesets", list(rulesets) ?? "–"],
     ] as [string, string, string | string[]][] : []),
+    ["sandbox", "Sandbox (phase 5)", sb.enabled ? `on · ${o.sandbox?.selection ?? sb.select ?? ""}` : "off"],
     ["threads", "Threads", perf.threads ? num(perf.threads) : "number of CPUs"],
   ];
 </script>
