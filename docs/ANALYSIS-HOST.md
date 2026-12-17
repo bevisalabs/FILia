@@ -180,9 +180,22 @@ numbers: relative only, bare metal will be faster.
 |---|---|---|---|---|---|
 | q35 (PCI, SeaBIOS) | 5.3 s | 7.07 s | | | |
 | **microvm** (`pit=off,pic=off`) | **0.9 s** | **2.34 s** | 0.53 s | **0.29 s** | 0.25 s |
+| **microvm, fully hardened** (scope, own host uid per VM, both seccomp filters, narrowed view) | 1.2 s | **3.01 s** | | **0.38 s** | 0.27 s |
 | for comparison: Docker/runc container (build machine, SANDBOX.md) | – | 0.43 s | 0.21 s | | |
 
 Findings on the way:
+
+* The hardening costs about 0.7 s per run one at a time (systemd scope, user namespace, filter
+  generation) and little in parallel; the filter can be generated once per batch.
+* A running hardened QEMU, seen from outside: host uid of its own (100008 for slot 9), no
+  capabilities, `NoNewPrivs`, two seccomp filters, no io_uring handle, memory 1.5 GiB with no
+  swap, 64 tasks, one CPU; its root holds only `dev lib lib64 proc tmp usr vm`, and listing
+  `/usr/bin` is refused. It still carries the caller's supplementary groups (only own and
+  subordinate ids can be mapped, so `kvm` cannot be kept alone): run FILia as a user that is in
+  group `kvm` only.
+* A session started before the user joined group `kvm` (a terminal multiplexer server started
+  earlier, for example) cannot open `/dev/kvm`; `host-check.sh` says so. `newgrp kvm` is no way
+  out: it makes `kvm` the primary group, which `newuidmap` refuses.
 
 * `microvm` must keep its option ROMs (`x-option-roms=off` stops `-kernel` from loading);
   `pit=off,pic=off` works with the Ubuntu kernel.
@@ -200,7 +213,7 @@ the setup script.
 
 | Point | Plan |
 |---|---|
-| the hardened run with KVM is verified only up to QEMU opening `/dev/kvm` (the test session lacked group `kvm`) | repeat the section 6 runs with `UIDSLOT` in a new login session; record the result here |
+| the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
 | the scratch disk is not read yet | a user-space ext4 reader (`ext4-view`, read-only, no unsafe) in a confined process: every file written outside the extraction folder becomes FM-101 |
 | the strace log comes from inside and can be forged | an eBPF sensor as root in the guest with sequenced events and a heartbeat on its own channel |
 | no network card: network attempts are seen only in the guest's trace | a network card that leads to a sink VM in a sealed namespace, packets recorded on both ends (research report, step 6) |
