@@ -296,7 +296,8 @@ unrar, poppler, ffmpeg, ImageMagick, ExifTool or djpeg inside a throw-away conta
 podman, no network, no capabilities, an unprivileged user), then opens the files it extracted
 the same way, and reports what opening them tried to do: change files outside the target folder
 or the canary files in a fake home folder, make links out of it, start programs, open network
-connections, crash. A scan runs it as phase 5 (below). Details: [docs/SANDBOX.md](docs/SANDBOX.md).
+connections, crash. A scan runs it as phase 5 (below). Linux only: on macOS and Windows FILia
+finds duplicates and runs the static checks, and the sandbox says it needs Linux. Details: [docs/SANDBOX.md](docs/SANDBOX.md).
 
 ```sh
 filia sandbox check && filia sandbox build    # once; the build is the only step that needs the network

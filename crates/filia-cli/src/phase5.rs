@@ -51,6 +51,7 @@ impl Runner for Unavailable {
 }
 
 /// The sandbox add-on (`filia-sandbox`), set up from `[sandbox]`.
+#[cfg(target_os = "linux")]
 pub fn runner(settings: &Sandbox) -> Option<Box<dyn Runner>> {
     Some(match crate::sandbox::AddOn::from_config(settings) {
         Ok(a) => Box::new(a),
@@ -58,12 +59,23 @@ pub fn runner(settings: &Sandbox) -> Option<Box<dyn Runner>> {
     })
 }
 
+/// Outside Linux: the selection is recorded, nothing is opened.
+#[cfg(not(target_os = "linux"))]
+pub fn runner(_settings: &Sandbox) -> Option<Box<dyn Runner>> {
+    Some(Box::new(Unavailable(
+        crate::sandbox::LINUX_ONLY.to_string(),
+    )))
+}
+
+/// Name of the sandbox's rule set (`filia_sandbox::RULESET`).
+const SANDBOX_RULESET: &str = "filia-sandbox";
+
 /// Findings of the sandbox itself, which never make a file suspicious.
 fn from_sandbox(f: &Finding, report: &ScanReport) -> bool {
     report.inspection.as_ref().is_some_and(|i| {
         i.rules
             .iter()
-            .any(|r| r.id == f.rule && r.ruleset.starts_with(filia_sandbox::RULESET))
+            .any(|r| r.id == f.rule && r.ruleset.starts_with(SANDBOX_RULESET))
     })
 }
 

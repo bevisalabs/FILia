@@ -18,8 +18,6 @@ filia-config.workspace = true
 filia-core.workspace = true
 filia-inspect.workspace = true
 filia-models.workspace = true
-filia-sandbox.workspace = true
-ctrlc.workspace = true
 filia-store.workspace = true
 filia-web.workspace = true
 serde.workspace = true
@@ -46,3 +44,8 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+# the sandbox (deep analysis) is Linux-only
+[target.'cfg(target_os = "linux")'.dependencies]
+filia-sandbox.workspace = true
+ctrlc.workspace = true
