@@ -1,7 +1,14 @@
 # FILia – Anomaly scanning of photo and video files
 
-Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`filia scan --inspect`,
-`filia inspect`, `filia rules`, `watch add --inspect`, Findings page in the web UI). The rule
+> **Since 0.1.5 the inspection works in five stages** (section 9): it also covers PDFs and
+> archives, follows every file through its whole length without a size limit, and checks the
+> files inside archives. Sections 1–8 describe how the add-on started; where they mention an
+> 8 MiB budget or "photos and videos only", section 9 applies.
+
+Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`inspect.enabled = true`
+in the scan configuration, `filia inspect`, `filia rules`, `filia bench`, Findings page in the web UI;
+since 0.2 every setting below is a key of the `[inspect]` table, see
+[ARCHITECTURE.md §6.5](ARCHITECTURE.md#65-scan-configuration-files--02)). The rule
 rules live in the repository [FILia-detect](https://github.com/mrwiora/FILia-detect), included as
 the submodule `detect/` and built into the binary ([RULES.md](RULES.md)). The duplicate scan, rescans, the web UI and the
 byte comparison stay as they are. Sections 1–5 are the original evaluation; section 6 lists what
@@ -41,7 +48,8 @@ inventory:
 
 ## 3. Recommended approach: three layers, all read-only, opt-in
 
-`filia scan … --inspect quick|full [--rules DIR]…` (and the same setting per watch).
+`filia scan … --inspect quick|full [--rules DIR]…` (the original proposal; as built, the
+settings are the `[inspect]` keys of the scan configuration).
 
 **Layer 1 – built-in format checks (Rust, no rules needed).** FILia knows the structure of the
 formats that matter and checks what real cameras and phones produce:
@@ -93,7 +101,7 @@ attacks target.
   detail), the CLI prints a summary like the read issues, the web UI gets a **Findings** page
   (neon style, filters by severity/check/type; **show bytes** on a finding shows what the rule
   matched: the text, e.g. a script, with the match highlighted, its hex dump, and the file on
-  disk around it, in `filia serve` and `filia manager`). An
+  disk around it, in `filia serve`). An
   option `--fail-on high` returns a non-zero exit code, for use in scripts.
 
 ## 5. Safety of the scanner itself
@@ -107,14 +115,15 @@ Rust engine; rules run in its own limits (timeouts per file).
 
 | Part | State |
 |---|---|
-| Opt-in add-on | nothing runs unless `--inspect` (scan, watch) or `filia inspect` is used |
+| Opt-in add-on | nothing runs unless `inspect.enabled = true` (scan) or `filia inspect` is used |
 | Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; type detection for further formats incl. Matroska, BMP, JPEG XL |
 | Legitimate trailers | Google/Samsung motion photos, Samsung `SEFT`, zero padding |
-| Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `--rules PATH` loads a newer checkout or own rules |
+| Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `inspect.rules = ["PATH"]` loads a newer checkout or own rules |
 | Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
 | File names (0.1.3) | the name of every file, with bash parsing and Unicode checks; ruleset `filia-names` with 61 rules in 8 categories in FILia-detect ([RULES.md](RULES.md#file-names-filia-names)) |
-| Parallel runs (0.1.4) | files on `--threads N` workers (also for `scan --inspect`), `--split-rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia inspect --benchmark` times every setting, checks they agree and recommends one |
+| Parallel runs (0.1.4) | files on `performance.threads` workers (also in a scan), `performance.split_rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia bench` times every setting, checks they agree and recommends one |
+| Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`, or `"all"`: every file by content, also in a scan), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`; the sandbox is `[sandbox]`, phase 5 of a scan (selection recorded, runner pending: ARCHITECTURE 6.7); findings are reused on a rescan only with the same rulesets and settings |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
 
 **Own rule format instead of YARA-X.** YARA-X would add wasmtime and a large build to FILia, and
@@ -147,3 +156,74 @@ script in an MP4 comment, DjVu named `.jpg`, a file name ending in `|`.
 3. **Photos and videos first.**
 4. **No ClamAV** and no antivirus scanning: FILia reports anomalies; how to examine them further
    is decided later.
+
+## 9. Five stages (0.1.5)
+
+The plan of 17 December 2026 (decisions: reuse open-source projects, no size limit, never skip
+compressed data, models and the sandbox optional, fully offline). Scope: malicious media files
+(photos, videos) and PDF; Office formats are out, audio comes later.
+
+| Stage | What | Built from | State |
+|---|---|---|---|
+| 1 Identify | the real type from the content, whatever the name | FILia's own signatures (≈40 types, incl. the dangerous look-alikes), [`file-format`](https://crates.io/crates/file-format) (MIT/Apache, ≈200 types) as fallback; Magika (AI) optional later | done |
+| 2 Unpack and walk (opening archives: opt-in until the sandbox) | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); bitstream checks of JPEG/PNG/H.264 data next |
+| 3 Rules | signals and text become explained findings | FILia-detect TOML rules; [yara-x](https://github.com/VirusTotal/yara-x) (BSD-3) for YARA rule sets the user installs | 18 new rules: FM-060…066 archives, FM-070…079 PDF, FM-080 YARA |
+| 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia features` | features done, model later |
+| 5 Sandbox | opens a file with the real decoders under Linux isolation | Landlock/seccomp, gVisor | later, opt-in |
+
+**No size limit.** The 8 MiB read budget is gone. Walks read headers and windows and follow
+the structure to the end of the file: JPEG scans are walked to the real end of the image (so a
+ZIP appended behind 100 KiB of other data is found; the extra images of the Multi-Picture Format
+are recognised as part of the photo), GIF blocks to the trailer, TIFF directories wherever they
+are. Only time and memory are guarded: one structure may hold at most 64 MiB in memory at once,
+and a file, with everything inside it, may take `inspect.time_limit` (default 300 seconds) and
+write `inspect.temp_limit` of unpacked data to temporary files (default `"64GiB"`). Each stop is
+a finding (FM-024) that says which guard stopped it, never a silent skip. PDFs up to 64 MiB are
+also parsed by lopdf; larger ones get the keyword and stream scan through the whole file and a
+finding that scripts and attachments were not extracted.
+
+**Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
+be looked at separately. Whatever was not opened gets a medium finding (FM-066): an archive while
+opening is off, RAR, and a PDF that was not fully checked. A check stopped at a guard (FM-024) and
+an encrypted PDF (FM-078) are medium too, so `--fail-on medium` catches every incomplete check,
+and the default selection of phase 5 (`sandbox.min_severity = "medium"`) sends these files to the
+sandbox. The signal `unpack:opened` records that an archive was opened. Opening archives and PDF attachments is **off by default**
+(`inspect.open_archives = true` turns it on; decision of 17 Dec 2026): ZIP, 7z and RAR unpackers are favourite
+exploit targets, so opening should run in the stage 5 sandbox first. The unpacking libraries are
+memory-safe Rust and panics are caught, but that is not a sandbox. When it is on, each archive is
+opened: each file inside goes through stages 1–3 again, archives
+inside archives too (up to 16 levels, FM-065 beyond). Their findings carry the way in, e.g.
+`in backup.tar › x/poly.jpg › data after the end of the JPEG image › payload.jpg: …`. Members
+larger than 32 MiB are unpacked to a temporary file that is deleted right after its check. The
+folders on a member's path are checked as names too, and names that are not valid UTF-8 are
+reported. Old tar archives without the `ustar` mark are recognised by their header checksum.
+Encrypted members (FM-061), decompression bombs (more than 100× and 256 MiB, FM-062, still
+unpacked), paths that leave the target folder (FM-063, "Zip Slip") and damaged parts (FM-064)
+are findings. Data appended after an image is opened the same way when it is a file of its own
+(an archive, a document, another image or video).
+
+**PDF.** A keyword scan in the manner of pdfid runs through the whole file and through every
+compressed stream that holds PDF syntax (so object streams can't hide objects), with `#xx`
+escapes decoded; lopdf then extracts the script text (searched by the code rules) and attached
+files (checked as files of their own), and checks every parsed dictionary for the same
+keywords, so an action in an object stream with any filter lopdf decodes is found too. Scripts
+are searched whole, in overlapping parts of 1 MiB. Any JavaScript, launch, submit or import action, attached
+file, Flash or XFA form is reported (FM-070…074), escapes used to hide a keyword are high
+(FM-075), automatic actions and encryption are low or info.
+
+**`filia features`** (hidden command): one JSON line per file and per file inside it, with
+the facts of stages 1–2 as numbers (name statistics, every signal as a count, sizes, metadata
+and trailing data, members and unpack ratio, an entropy profile in 64 KiB windows through the
+whole file) and the rules that fire. FILia-detect-train builds its training data with it, so
+the models see exactly what FILia computes. `schema` is raised when a feature changes meaning.
+
+**Third-party models and rule sets.** FILia bundles none (their licences stay with the user)
+and downloads nothing while it scans. `filia models bundle` runs on a machine with internet
+access: it shows each entry's licence and records the acceptance, downloads from the original
+source only, checks the pinned SHA-256 and writes a tar. `filia models install` on the scanning
+machine checks every file again and records what it installed (`installed.toml`); scans only use
+files that still match it. The list is `crates/filia-models/models.toml`, compiled in, and is
+maintained with the licence review in FILia-detect-train. Role `yara-rules`: YARA rule sets
+(`.yar`, or a ZIP of them) compiled by yara-x at start and run on every file and every file
+inside it (scanned from disk when it is one, otherwise in memory); each matching rule is
+FM-080 (medium), naming the rule and the rule set. Magika (stage 1) will come the same way.

@@ -1,11 +1,9 @@
 <script lang="ts">
   export interface NavItem { key: string; label: string; href: string }
-  let { nav, active, mode, crumb = null, crumbHref = null }: {
+  let { nav, active, mode }: {
     nav: NavItem[];
     active: string;
     mode: string;
-    crumb?: string | null;
-    crumbHref?: string | null;
   } = $props();
 
   // dark unless "light" was chosen
@@ -19,13 +17,9 @@
 
 <header class="sticky top-0 z-10 border-b border-zinc-200 bg-white/85 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/85">
   <div class="mx-auto flex max-w-7xl items-center gap-4 px-4 py-3">
-    <a href={crumbHref ?? "#/"} class="flex items-center gap-2 text-lg font-bold tracking-wide">
+    <a href="#/" class="flex items-center gap-2 text-lg font-bold tracking-wide">
       <svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="12" height="26" rx="2" fill="none" stroke="var(--n-accent)" stroke-width="2"></rect><rect x="15" y="1" width="12" height="26" rx="2" fill="none" stroke="var(--n-accent)" stroke-width="2" opacity="0.5"></rect><path d="M5 9h4M5 14h4M19 9h4M19 14h4" stroke="var(--n-accent)" stroke-width="2"></path></svg>
       FILia</a>
-    {#if crumb}
-      <span class="text-zinc-400" aria-hidden="true">/</span>
-      <span class="max-w-48 truncate font-medium" data-testid="crumb">{crumb}</span>
-    {/if}
     <nav class="flex flex-wrap gap-1" aria-label="Main">
       {#each nav as n (n.key)}
         <a

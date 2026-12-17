@@ -128,10 +128,12 @@ fn webp(extra: &[u8]) -> Vec<u8> {
 /// Rule ids that fire on `bytes` named `name`.
 fn rules_for(name: &str, bytes: &[u8]) -> BTreeSet<String> {
     let rules = Ruleset::bundled();
-    let a = analyze(&mut SliceBytes(bytes), name).unwrap();
-    rules
-        .evaluate(&a)
-        .into_iter()
+    let (a, members) = analyze(&mut SliceBytes(bytes), name).unwrap();
+    let mut hits = rules.evaluate(&a);
+    for m in &members {
+        hits.extend(rules.evaluate(&m.analysis));
+    }
+    hits.into_iter()
         .map(|h| rules.rules[h.rule].info.id.clone())
         .collect()
 }
@@ -169,23 +171,25 @@ fn disguised_formats() {
     assert_eq!(rules_for("cat.jpg", mvg), set(&["FM-002"]));
     let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"x\"/></svg>";
     assert_eq!(rules_for("logo.png", svg), set(&["FM-002"]));
+    // a PDF stub: disguised, and too broken to parse
     assert_eq!(
         rules_for("img.gif", b"%PDF-1.7\n1 0 obj\n<<>>"),
-        set(&["FM-003"])
+        set(&["FM-003", "FM-079"])
     );
     assert_eq!(
         rules_for("video.mp4", b"MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff"),
         set(&["FM-004"])
     );
+    // an archive named .jpeg: disguised, an archive, and not opened (off by default)
     assert_eq!(
         rules_for("photo.jpeg", b"PK\x03\x04\x14\0\0\0"),
-        set(&["FM-005"])
+        set(&["FM-005", "FM-060", "FM-066"])
     );
     // a real PNG named .jpg: harmless, but worth knowing
     assert_eq!(rules_for("holiday.jpg", &png(b"")), set(&["FM-006"]));
     assert_eq!(rules_for("noise.jpg", &[0x42u8; 300]), set(&["FM-007"]));
     // outside the photo/video world the same content is not "disguised"
-    assert_eq!(rules_for("manual.pdf", b"%PDF-1.7\n"), set(&[]));
+    assert_eq!(rules_for("manual.pdf", b"%PDF-1.7\n"), set(&["FM-079"]));
 }
 
 #[test]
@@ -198,7 +202,11 @@ fn appended_payloads() {
     );
     let mut zip = jpeg(&[]);
     zip.extend_from_slice(b"PK\x03\x04\x14\0\0\0\x08\0secret.txt");
-    assert_eq!(rules_for("x.jpg", &zip), set(&["FM-012"]));
+    // the appended archive gets its own finding, and one that it was not opened
+    assert_eq!(
+        rules_for("x.jpg", &zip),
+        set(&["FM-012", "FM-060", "FM-066"])
+    );
     let mut exe = png(b"");
     exe.extend_from_slice(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
     assert_eq!(rules_for("x.png", &exe), set(&["FM-010"]));
@@ -350,9 +358,40 @@ fn mutated_files_never_break_the_checks() {
                     b.push(0);
                 }
             }
-            let a = analyze(&mut SliceBytes(&b), name)
+            let (a, members) = analyze(&mut SliceBytes(&b), name)
                 .unwrap_or_else(|e| panic!("{name} round {round}: {e}"));
             let _ = rules.evaluate(&a);
+            for m in &members {
+                let _ = rules.evaluate(&m.analysis);
+            }
         }
     }
+}
+
+/// Opening archives is off by default (it should run in a sandbox first):
+/// the archive is reported, the files inside are not looked at.
+#[test]
+fn archives_are_not_opened_by_default() {
+    assert!(!filia_inspect::containers::open());
+    let djvu = b"AT&TFORM\0\0\x01\0DJVUINFO\0\0\0\x0a\0\x01\0\x01\x18\0\x2c\x01\x16\x01ANTa\0\0\0\x20(metadata \"\\c${system('id')};\")";
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.start_file("scan.jpg", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut w, djvu).unwrap();
+    let z = w.finish().unwrap().into_inner();
+    let rules = Ruleset::bundled();
+    let (a, members) = analyze(&mut SliceBytes(&z), "a.zip").unwrap();
+    assert!(members.is_empty());
+    let hits = rules.evaluate(&a);
+    let ids: Vec<&str> = hits
+        .iter()
+        .map(|h| rules.rules[h.rule].info.id.as_str())
+        .collect();
+    // the archive, and (medium) that what is inside was not checked
+    assert_eq!(ids, ["FM-060", "FM-066"]);
+    assert!(
+        hits[1].detail.contains("inspect.open_archives = true"),
+        "{}",
+        hits[1].detail
+    );
 }

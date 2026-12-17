@@ -115,6 +115,28 @@ pub struct Hit {
     pub evidence: Option<Evidence>,
 }
 
+impl Hit {
+    /// This hit, found in `m` (a file inside the inspected one), as a hit on
+    /// the inspected file: the detail says where it is, and offsets point into
+    /// the inspected file where the member is stored there as it is.
+    pub fn inside(mut self, m: &crate::analysis::Member) -> Self {
+        let place = crate::visible(&m.display());
+        self.detail = format!("in {place}: {}", self.detail);
+        self.offset = match (m.base, self.offset) {
+            (Some(b), Some(o)) => Some(b + o),
+            _ => None,
+        };
+        if let Some(e) = &mut self.evidence {
+            e.location = format!("{place}: {}", e.location);
+            e.offset = match (m.base, e.offset) {
+                (Some(b), Some(o)) => Some(b + o),
+                _ => None,
+            };
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Ruleset {
     pub rules: Vec<Rule>,
@@ -122,6 +144,8 @@ pub struct Ruleset {
     pub names: Vec<String>,
     /// Things worth telling the user, e.g. that a checkout replaced a bundled ruleset.
     pub notes: Vec<String>,
+    /// Optional YARA rule sets the user installed (`filia models`).
+    pub yara: Option<std::sync::Arc<crate::yara::Yara>>,
 }
 
 /// One ruleset as parsed, before it joins the others.
@@ -206,6 +230,7 @@ impl Ruleset {
             rules: Vec::new(),
             names: Vec::new(),
             notes,
+            yara: None,
         };
         for s in sets {
             for r in &s.rules {
@@ -220,6 +245,14 @@ impl Ruleset {
             set.rules.extend(s.rules);
         }
         Ok(set)
+    }
+
+    /// Adds YARA rule sets: they run on every inspected file, and their names
+    /// join [`names`](Self::names), so a rescan re-checks files when they change.
+    pub fn attach_yara(&mut self, y: crate::yara::Yara) {
+        self.names.extend(y.names.iter().cloned());
+        self.notes.extend(y.notes.iter().cloned());
+        self.yara = Some(std::sync::Arc::new(y));
     }
 
     /// The rules that fire on an analysed file, in rule order.
@@ -254,7 +287,11 @@ impl Rule {
     /// The hit of rule number `i` on `a`, if it fires.
     fn evaluate(&self, i: usize, a: &Analysis) -> Option<Hit> {
         let r = self;
-        if !r.types.is_empty() && !a.detected.is_some_and(|t| r.types.iter().any(|x| x == t)) {
+        if !r.types.is_empty()
+            && !a
+                .detected
+                .is_some_and(|t| r.types.iter().any(|x| type_matches(x, t)))
+        {
             return None;
         }
         let mut detail = Vec::new();
@@ -604,4 +641,10 @@ pub fn load_dirs<P: AsRef<Path>>(dirs: &[P]) -> Result<Ruleset, RuleError> {
             .map(|d| d.as_ref().to_path_buf())
             .collect::<Vec<_>>(),
     )
+}
+
+/// Whether a rule's `types` entry matches a detected type. `archive` (the only
+/// archive type before 0.1.5) still matches every archive and compressed file.
+fn type_matches(rule_type: &str, detected: &str) -> bool {
+    rule_type == detected || (rule_type == "archive" && crate::detect::is_container(detected))
 }

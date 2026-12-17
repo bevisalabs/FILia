@@ -9,7 +9,14 @@ pub struct Overview {
     pub tool_version: String,
     pub hasher: String,
     pub prefix_size: u64,
+    /// When the result was written (Unix seconds).
     pub created_unix: u64,
+    /// When the scan started and finished (with the inspection), nanoseconds
+    /// since the Unix epoch; `None` where an older FILia did not record it.
+    pub started_ns: Option<i64>,
+    pub finished_ns: Option<i64>,
+    /// The configuration of the scan; `None` for results of FILia 0.1.
+    pub config: Option<ConfigView>,
     pub roots: Vec<String>,
     /// Exclude patterns of the scan.
     pub exclude: Vec<String>,
@@ -24,6 +31,45 @@ pub struct Overview {
     pub top_groups: Vec<GroupRow>,
     /// Folder pairs with the most files in common.
     pub top_pairs: Vec<PairRow>,
+    /// Phase 5, the sandbox, when it was enabled.
+    pub sandbox: Option<SandboxView>,
+}
+
+/// Phase 5 of the scan: the files selected for the sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxView {
+    pub select: String,
+    pub selection: String,
+    /// `not-available`, `done` or `failed`.
+    pub status: String,
+    pub message: String,
+    pub matched: u64,
+    /// All selected files (the first [`SandboxView::MAX_FILES`]).
+    pub total: u64,
+    pub files: Vec<SandboxFileRow>,
+}
+
+impl SandboxView {
+    pub const MAX_FILES: usize = 1000;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxFileRow {
+    pub file_id: u64,
+    pub path: String,
+    pub reason: String,
+}
+
+/// The configuration a result was made with.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConfigView {
+    /// As stored: resolved TOML.
+    pub toml: String,
+    /// The same as JSON, for display.
+    pub values: serde_json::Value,
+    pub sha256: String,
+    pub inspect_sha256: String,
+    pub source: filia_core::ConfigSource,
 }
 
 /// Counts of a rescan; the lists are queried with [`ChangeQuery`].

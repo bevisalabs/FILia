@@ -30,6 +30,14 @@ jobs:
         run: cargo test --release -p filia-core --test generated_library randomized
         env:
           FILIA_FUZZ_SEEDS: "300"
+      - name: Check the systemd units
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          d=$(mktemp -d)
+          sed 's|/usr/bin/filia|/bin/true|' packaging/systemd/filia-scan@.service > "$d/filia-scan@ci.service"
+          cp packaging/systemd/filia-scan@.timer "$d/filia-scan@ci.timer"
+          systemd-analyze verify "$d/filia-scan@ci.service" "$d/filia-scan@ci.timer"
 
   sandbox:
     # the archive sandbox against a real container engine (Docker on the runner)

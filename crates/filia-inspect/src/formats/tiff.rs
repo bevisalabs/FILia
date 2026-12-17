@@ -1,24 +1,22 @@
 //! TIFF structures: standalone TIFF and RAW files, and the EXIF block inside
 //! JPEG, PNG and WebP. Text tags become regions; offsets are checked.
 
-use crate::analysis::{Analysis, RegionKind};
-use crate::source::Bytes;
+use crate::analysis::{Analysis, MAX_REGION, RegionKind};
+use crate::source::{Bytes, SliceBytes};
 use std::collections::HashSet;
 use std::io;
 
-const HEAD: u64 = 1 << 20;
-
-/// A standalone TIFF or RAW file: its first MiB is parsed.
+/// A standalone TIFF or RAW file: its directories are followed wherever they
+/// are in the file.
 pub fn walk_file(src: &mut dyn Bytes, a: &mut Analysis) -> io::Result<()> {
-    let size = src.len();
-    let buf = src.read(0, HEAD.min(size) as usize)?;
-    parse(&buf, a, 0, "TIFF", size);
-    Ok(())
+    parse(src, a, 0, "TIFF")
 }
 
 /// A TIFF structure in memory (EXIF), `base` = its offset in the file.
 pub fn walk_buf(buf: &[u8], a: &mut Analysis, base: u64, label: &str) {
-    parse(buf, a, base, label, buf.len() as u64);
+    // reading from memory fails only on the time guard, which the next read
+    // from the file reports
+    let _ = parse(&mut SliceBytes(buf), a, base, label);
 }
 
 fn tag_name(t: u16) -> Option<&'static str> {
@@ -48,15 +46,16 @@ fn tag_name(t: u16) -> Option<&'static str> {
     })
 }
 
-/// `limit` is the size of the whole thing the offsets may point into: an offset
-/// beyond it is an anomaly; one within it but outside `b` is just not read.
-fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
-    let le = match b.get(0..2) {
+/// Offsets beyond the data (`src.len()`) are anomalies.
+fn parse(src: &mut dyn Bytes, a: &mut Analysis, base: u64, label: &str) -> io::Result<()> {
+    let limit = src.len();
+    let head = src.read(0, 8)?;
+    let le = match head.get(0..2) {
         Some(b"II") => true,
         Some(b"MM") => false,
-        _ => return,
+        _ => return Ok(()),
     };
-    let u16_at = |i: usize| {
+    let u16_of = |b: &[u8], i: usize| {
         b.get(i..i + 2).map(|x| {
             if le {
                 u16::from_le_bytes([x[0], x[1]])
@@ -65,7 +64,7 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             }
         })
     };
-    let u32_at = |i: usize| {
+    let u32_of = |b: &[u8], i: usize| {
         b.get(i..i + 4).map(|x| {
             let x = [x[0], x[1], x[2], x[3]];
             if le {
@@ -75,7 +74,9 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             }
         })
     };
-    let Some(first) = u32_at(4) else { return };
+    let Some(first) = u32_of(&head, 4) else {
+        return Ok(());
+    };
     let mut queue = vec![u64::from(first)];
     let mut seen = HashSet::new();
     let mut entries_total = 0;
@@ -91,8 +92,8 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             );
             continue;
         }
-        let i = ifd as usize;
-        let Some(n) = u16_at(i) else { continue };
+        let nb = src.read(ifd, 2)?;
+        let Some(n) = u16_of(&nb, 0) else { continue };
         if n > 1000 {
             a.signal(
                 "bounds",
@@ -101,15 +102,19 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             );
             continue;
         }
+        let dir = src.read(ifd + 2, n as usize * 12 + 4)?;
         for k in 0..n as usize {
             entries_total += 1;
             if entries_total > 5000 {
-                return;
+                return Ok(());
             }
-            let e = i + 2 + k * 12;
-            let (Some(tag), Some(typ), Some(count), Some(val)) =
-                (u16_at(e), u16_at(e + 2), u32_at(e + 4), u32_at(e + 8))
-            else {
+            let e = k * 12;
+            let (Some(tag), Some(typ), Some(count), Some(val)) = (
+                u16_of(&dir, e),
+                u16_of(&dir, e + 2),
+                u32_of(&dir, e + 4),
+                u32_of(&dir, e + 8),
+            ) else {
                 break;
             };
             let unit: u64 = match typ {
@@ -121,7 +126,7 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             };
             let total = unit * u64::from(count);
             let at = if total <= 4 {
-                e as u64 + 8
+                ifd + 2 + e as u64 + 8
             } else {
                 u64::from(val)
             };
@@ -140,34 +145,32 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             if !matches!(typ, 1 | 2 | 7) {
                 continue;
             }
-            let s = at as usize;
-            let len = (total as usize).min(1 << 20);
-            if let Some(v) = b.get(s..s + len.min(b.len().saturating_sub(s))) {
-                let utf16 = name.starts_with("XP");
-                let v: Vec<u8> = if utf16 {
-                    // UTF-16LE
-                    v.chunks(2)
-                        .filter_map(|c| {
-                            if c.len() == 2 && c[1] == 0 {
-                                Some(c[0])
-                            } else {
-                                None
-                            }
-                        })
-                        .collect()
-                } else {
-                    v.to_vec()
-                };
-                let location = format!("{label} {name}");
-                if utf16 {
-                    a.region_decoded(RegionKind::Metadata, location, base + at, v);
-                } else {
-                    a.region(RegionKind::Metadata, location, base + at, v);
-                }
+            let v = src.read(at, (total as usize).min(MAX_REGION))?;
+            let utf16 = name.starts_with("XP");
+            let v: Vec<u8> = if utf16 {
+                // UTF-16LE
+                v.chunks(2)
+                    .filter_map(|c| {
+                        if c.len() == 2 && c[1] == 0 {
+                            Some(c[0])
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            } else {
+                v
+            };
+            let location = format!("{label} {name}");
+            if utf16 {
+                a.region_decoded(RegionKind::Metadata, location, base + at, v);
+            } else {
+                a.region(RegionKind::Metadata, location, base + at, v);
             }
         }
-        if let Some(next) = u32_at(i + 2 + n as usize * 12) {
+        if let Some(next) = u32_of(&dir, n as usize * 12) {
             queue.push(u64::from(next));
         }
     }
+    Ok(())
 }

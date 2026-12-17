@@ -39,6 +39,8 @@ pub use tools::{Kind, Tool};
 const DOCKERFILE: &str = include_str!("image/Dockerfile");
 const RUN: &str = include_str!("image/run");
 const LAUNCH: &str = include_str!("image/launch");
+const CONTENTS: &str = include_str!("image/contents");
+const OPEN_ONE: &str = include_str!("image/open-one");
 
 /// The uid of the sandbox user in the image.
 const SANDBOX_UID: u64 = 1000;
@@ -210,11 +212,86 @@ impl Engine {
         self.output(&["rm", "-f", id]).map(|_| ())
     }
 
-    fn podman(&self) -> bool {
+    pub fn podman(&self) -> bool {
         Path::new(&self.program)
             .file_name()
             .is_some_and(|n| n.to_string_lossy().contains("podman"))
     }
+}
+
+/// A program on PATH (the engine runs on this machine, so its shims are here too).
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// Whether the containerd shim of Kata Containers is installed.
+pub fn kata_installed() -> bool {
+    on_path("containerd-shim-kata-v2")
+}
+
+/// Whether a runtime name means Kata Containers (a VM per run).
+pub fn is_kata(runtime: &str) -> bool {
+    runtime.contains("kata")
+}
+
+/// The strongest runtime available: a VM per run (Kata Containers), then
+/// gVisor; registered runtimes by name, shims found on PATH by their
+/// containerd runtime type (which Docker accepts without registration).
+/// Kata is only offered with Docker: it does not support Podman.
+pub fn default_runtime(engine: &Engine, registered: &[String]) -> Option<String> {
+    let has = |n: &str| registered.iter().any(|r| r == n);
+    if !engine.podman() {
+        for n in ["kata", "kata-runtime", "kata-qemu", "kata-clh", "kata-fc"] {
+            if has(n) {
+                return Some(n.to_string());
+            }
+        }
+        if kata_installed() {
+            return Some("io.containerd.kata.v2".into());
+        }
+    }
+    for n in ["runsc", "gvisor"] {
+        if has(n) {
+            return Some(n.to_string());
+        }
+    }
+    if on_path("runsc") && engine.podman() {
+        return Some("runsc".into());
+    }
+    on_path("containerd-shim-runsc-v1").then(|| "io.containerd.runsc.v1".into())
+}
+
+/// The engine and runtime to use, from the settings (`None` or `"auto"` =
+/// choose). With Kata Containers installed, `auto` picks Docker, since Kata
+/// does not support Podman; a Kata runtime with Podman is refused.
+pub fn choose(engine: Option<&str>, runtime: Option<&str>) -> Result<(Engine, Status), String> {
+    let engine = engine.filter(|e| *e != "auto");
+    let runtime = runtime.filter(|r| *r != "auto");
+    let wants_kata = runtime.is_some_and(is_kata) || (runtime.is_none() && kata_installed());
+    let mut e = match engine {
+        Some(p) => Engine::find(Some(p)),
+        None if wants_kata && installed("docker") => Engine::find(Some("docker")),
+        None => Engine::find(None),
+    }
+    .ok_or_else(|| match engine {
+        Some(p) => {
+            format!("no container engine found ({p} does not run): install docker or podman")
+        }
+        None => "no container engine found: install docker (with Kata Containers) or podman".into(),
+    })?;
+    let status = check(Some(&e));
+    e.runtime = match runtime {
+        Some("default") => None,
+        Some(r) => Some(r.to_string()),
+        None => default_runtime(&e, &status.runtimes),
+    };
+    if e.podman() && e.runtime.as_deref().is_some_and(is_kata) {
+        return Err(
+            "Kata Containers does not support Podman: use engine docker (or nerdctl)".into(),
+        );
+    }
+    Ok((e, status))
 }
 
 /// What this system offers, for `filia sandbox check`.
@@ -306,6 +383,8 @@ pub fn build_image(engine: &Engine) -> io::Result<String> {
     std::fs::write(dir.path().join("Dockerfile"), DOCKERFILE)?;
     std::fs::write(dir.path().join("run"), RUN)?;
     std::fs::write(dir.path().join("launch"), LAUNCH)?;
+    std::fs::write(dir.path().join("contents"), CONTENTS)?;
+    std::fs::write(dir.path().join("open-one"), OPEN_ONE)?;
     let tag = image_tag();
     let status = engine
         .cmd()
@@ -347,6 +426,9 @@ pub struct Options {
     /// Bytes the run may write into the container before it is stopped
     /// (checked every 2 s, from outside); `None` = no limit.
     pub disk: Option<u64>,
+    /// Open the files extracted from an archive or PDF too, with the
+    /// programs for their types, archives inside them again (3 levels).
+    pub contents: bool,
 }
 
 impl Options {
@@ -359,6 +441,7 @@ impl Options {
             memory: Some("2g".into()),
             pids: 256,
             disk: Some(20 << 30),
+            contents: true,
         }
     }
 }
@@ -368,7 +451,7 @@ impl Options {
 pub struct Finding {
     /// Signal name, e.g. `sandbox:canary`.
     pub signal: String,
-    /// Proposed rule ID (FM-080 to FM-090; to be added to FILia-detect).
+    /// Proposed rule ID (FM-100 to FM-110; to be added to FILia-detect).
     pub rule: String,
     pub severity: Severity,
     /// The program that was running.
@@ -546,12 +629,29 @@ pub fn open(path: &Path, opts: &Options) -> io::Result<Report> {
         runs: Vec::new(),
         findings: Vec::new(),
     };
-    for tool in &tools {
-        let (run, findings) = execute(prepare(path, kind, tool, opts)?, opts)?;
-        report.runs.push(run);
-        report.findings.extend(findings);
+    let first = first_extractor(&tools);
+    for (i, tool) in tools.iter().enumerate() {
+        let mut p = prepare(path, kind, tool, opts)?;
+        if opts.contents && Some(i) == first {
+            p = p.with_contents();
+        }
+        let done = execute(p, opts)?;
+        report.runs.extend(done.runs);
+        report.findings.extend(done.findings);
+        if let Some(e) = done.errors.first() {
+            return Err(io::Error::other(e.clone()));
+        }
     }
     Ok(report)
+}
+
+/// The program run whose extracted files are opened again: the first one
+/// that extracts (the others extract the same files).
+pub fn first_extractor(tools: &[Tool]) -> Option<usize> {
+    const EXTRACTORS: [&str; 5] = ["unzip", "7z", "unrar", "bsdtar", "pdfdetach"];
+    tools
+        .iter()
+        .position(|t| EXTRACTORS.contains(&t.name.as_str()))
 }
 
 /// A container that is created and holds the file, ready to start: the
@@ -561,14 +661,85 @@ pub struct Prepared {
     command: Vec<String>,
     tool: Tool,
     before: Vec<diff::Change>,
+    /// After the run, open what it extracted ([`tools::contents`]).
+    contents: bool,
+}
+
+impl Prepared {
+    /// Also open the files this run extracts, in a container of their own.
+    pub fn with_contents(mut self) -> Self {
+        self.contents = true;
+        self
+    }
 }
 
 /// Creates the container for one program run and copies the file in.
 pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Result<Prepared> {
-    let e = &opts.engine;
     let input = format!("/sandbox/in/{}", kind.file_name());
     let command = tool.command(&input);
+    let container = create(&command, opts)?;
+    // 2. copy the file in, as a tar stream owned by the sandbox user; one
+    // open handle, so that its size and content belong together
+    let file = regular_file(path)?;
+    let size = file.metadata()?.len();
+    let name = kind.file_name();
+    copy_in(&container, false, move |out| {
+        let mut file = file;
+        tar::write_one(out, name, size, SANDBOX_UID, &mut file)
+    })?;
+    let before = diff::parse(&opts.engine.output(&["diff", &container.id])?);
+    Ok(Prepared {
+        container,
+        command,
+        tool: tool.clone(),
+        before,
+        contents: false,
+    })
+}
 
+/// A run of [`tools::contents`] on what the run in `from` extracted: its
+/// extraction folder is streamed from one container into a new one (as
+/// tar, through this process, never onto the host's disk).
+fn prepare_contents(from: &Container, opts: &Options) -> io::Result<Prepared> {
+    let tool = tools::contents();
+    let command = tool.command("/sandbox/in/out");
+    let container = create(&command, opts)?;
+    let mut src = opts
+        .engine
+        .cmd()
+        .args(["cp", &format!("{}:{}", from.id, trace::OUT), "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdout = src
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("no stdout"))?;
+    let copied = copy_in(&container, true, move |out| {
+        io::copy(&mut stdout, out).map(|_| ())
+    });
+    if copied.is_err() {
+        let _ = src.kill();
+    }
+    let st = src.wait()?;
+    copied?;
+    if !st.success() {
+        return Err(io::Error::other("copying the extracted files out failed"));
+    }
+    let before = diff::parse(&opts.engine.output(&["diff", &container.id])?);
+    Ok(Prepared {
+        container,
+        command,
+        tool,
+        before,
+        contents: false,
+    })
+}
+
+/// Creates a container that will run `command` under `/opt/filia/run`.
+fn create(command: &[String], opts: &Options) -> io::Result<Container> {
+    let e = &opts.engine;
     // 1. create
     let mut args: Vec<String> = [
         "create",
@@ -605,15 +776,27 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
     if id.is_empty() {
         return Err(io::Error::other("the engine returned no container id"));
     }
-    let container = Container::new(e.clone(), id);
+    Ok(Container::new(e.clone(), id))
+}
 
-    // 2. copy the file in, as a tar stream owned by the sandbox user; one
-    // open handle, so that its size and content belong together
-    let file = regular_file(path)?;
-    let size = file.metadata()?.len();
-    let mut cp = e
+/// Streams a tar archive, written by `produce`, into `/sandbox/in` of the
+/// container; `archive` keeps the owners in it (files extracted by the
+/// sandbox user stay readable for it). No size limit: a copy only counts as
+/// hanging when it stops moving.
+fn copy_in<F>(container: &Container, archive: bool, produce: F) -> io::Result<()>
+where
+    F: FnOnce(&mut dyn Write) -> io::Result<()> + Send + 'static,
+{
+    let mut args = vec!["cp"];
+    if archive {
+        args.push("-a");
+    }
+    let dest = format!("{}:/sandbox/in", container.id);
+    args.extend(["-", &dest]);
+    let mut cp = container
+        .engine
         .cmd()
-        .args(["cp", "-", &format!("{}:/sandbox/in", container.id)])
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -630,9 +813,7 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
         }
         String::from_utf8_lossy(&keep).trim().to_string()
     });
-    // no size limit: a copy only counts as hanging when it stops moving
     let moved = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let name = kind.file_name();
     let writer = {
         let moved = moved.clone();
         std::thread::spawn(move || -> io::Result<()> {
@@ -640,8 +821,7 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
                 inner: stdin,
                 moved,
             };
-            let mut file = file;
-            tar::write_one(&mut out, name, size, SANDBOX_UID, &mut file)
+            produce(&mut out)
         })
     };
     let mut last = (0u64, Instant::now());
@@ -661,41 +841,65 @@ pub fn prepare(path: &Path, kind: Kind, tool: &Tool, opts: &Options) -> io::Resu
     };
     let written = writer
         .join()
-        .map_err(|_| io::Error::other("copying the file failed"))?;
+        .map_err(|_| io::Error::other("copying into the container failed"))?;
     let err = err_reader.join().unwrap_or_default();
     match status {
-        None => {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "copying the file into the container stalled for {} s",
-                    ENGINE_WAIT.as_secs()
-                ),
-            ));
-        }
-        Some(st) if !st.success() => {
-            return Err(io::Error::other(format!(
-                "copying the file into the container failed: {err}"
-            )));
-        }
-        Some(_) => written?,
+        None => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "copying into the container stalled for {} s",
+                ENGINE_WAIT.as_secs()
+            ),
+        )),
+        Some(st) if !st.success() => Err(io::Error::other(format!(
+            "copying into the container failed: {err}"
+        ))),
+        Some(_) => written,
     }
-    let before = diff::parse(&e.output(&["diff", &container.id])?);
-    Ok(Prepared {
-        container,
-        command,
-        tool: tool.clone(),
-        before,
-    })
 }
 
 /// Starts a prepared run, waits for it under the limits, and judges it.
-pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
+/// Returns its run, and with [`Prepared::with_contents`] also the run that
+/// opened what it extracted.
+pub fn execute(p: Prepared, opts: &Options) -> io::Result<Executed> {
+    let (run, mut findings, next) = execute_one(p, opts)?;
+    let mut done = Executed {
+        runs: vec![run],
+        findings: Vec::new(),
+        errors: Vec::new(),
+    };
+    done.findings.append(&mut findings);
+    match next.map(|p| p.and_then(|p| execute_one(p, opts))) {
+        Some(Ok((run, mut f, _))) => {
+            done.runs.push(run);
+            done.findings.append(&mut f);
+        }
+        Some(Err(e)) => done
+            .errors
+            .push(format!("opening the extracted files: {e}")),
+        None => {}
+    }
+    Ok(done)
+}
+
+/// What [`execute`] saw.
+#[derive(Debug, Default)]
+pub struct Executed {
+    pub runs: Vec<Run>,
+    pub findings: Vec<Finding>,
+    /// A later stage (opening the extracted files) that could not run.
+    pub errors: Vec<String>,
+}
+
+type One = (Run, Vec<Finding>, Option<io::Result<Prepared>>);
+
+fn execute_one(p: Prepared, opts: &Options) -> io::Result<One> {
     let Prepared {
         container,
         command,
         tool,
         before,
+        contents,
     } = p;
     let tool = &tool;
     let e = &opts.engine;
@@ -904,6 +1108,8 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
         }
         found?
     };
+    // the extracted files go on to a container of their own
+    let next = (contents && changes.extracted > 0).then(|| prepare_contents(&container, opts));
     container.remove()?;
 
     let mut findings = judge(
@@ -918,7 +1124,7 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
     findings.extend(judge_links(&tool.name, &escapes, &trace));
     if disk_limit {
         findings.push(finding(
-            "FM-087",
+            "FM-107",
             "sandbox:disk-limit",
             Severity::Medium,
             &tool.name,
@@ -942,7 +1148,7 @@ pub fn execute(p: Prepared, opts: &Options) -> io::Result<(Run, Vec<Finding>)> {
         syscalls: trace.lines,
         output,
     };
-    Ok((run, findings))
+    Ok((run, findings, next))
 }
 
 fn finding(
@@ -991,7 +1197,7 @@ pub fn judge(
     let show = |c: &diff::Change| format!("{} {}", c.verb(), c.path);
     if !changes.home.is_empty() {
         f.push(finding(
-            "FM-080",
+            "FM-100",
             "sandbox:canary",
             Severity::High,
             tool,
@@ -1004,7 +1210,7 @@ pub fn judge(
     }
     if !changes.outside.is_empty() {
         f.push(finding(
-            "FM-081",
+            "FM-101",
             "sandbox:write-outside",
             Severity::High,
             tool,
@@ -1032,7 +1238,7 @@ pub fn judge(
     if !attempts.is_empty() {
         let a = attempts[0];
         f.push(finding(
-            "FM-082",
+            "FM-102",
             "sandbox:write-attempt",
             Severity::High,
             tool,
@@ -1062,7 +1268,7 @@ pub fn judge(
             }
         }
         f.push(finding(
-            "FM-084",
+            "FM-104",
             "sandbox:exec",
             Severity::High,
             tool,
@@ -1085,7 +1291,7 @@ pub fn judge(
             }
         }
         f.push(finding(
-            "FM-090",
+            "FM-110",
             "sandbox:escape-call",
             Severity::High,
             tool,
@@ -1108,7 +1314,7 @@ pub fn judge(
             }
         }
         f.push(finding(
-            "FM-085",
+            "FM-105",
             "sandbox:net",
             Severity::High,
             tool,
@@ -1143,7 +1349,7 @@ pub fn judge(
     }
     if !crashes.is_empty() {
         f.push(finding(
-            "FM-086",
+            "FM-106",
             "sandbox:crash",
             Severity::Medium,
             tool,
@@ -1162,7 +1368,7 @@ pub fn judge(
     }
     if timed_out {
         f.push(finding(
-            "FM-087",
+            "FM-107",
             "sandbox:timeout",
             Severity::Medium,
             tool,
@@ -1175,7 +1381,7 @@ pub fn judge(
     }
     if out_of_memory {
         f.push(finding(
-            "FM-087",
+            "FM-107",
             "sandbox:oom",
             Severity::Medium,
             tool,
@@ -1188,7 +1394,7 @@ pub fn judge(
     }
     if let Some(code @ (126 | 127)) = exit_code {
         f.push(finding(
-            "FM-088",
+            "FM-108",
             "sandbox:not-run",
             Severity::Medium,
             tool,
@@ -1197,7 +1403,7 @@ pub fn judge(
         ));
     } else if trace.lines == 0 && !timed_out {
         f.push(finding(
-            "FM-088",
+            "FM-108",
             "sandbox:no-trace",
             Severity::Medium,
             tool,
@@ -1207,7 +1413,7 @@ pub fn judge(
     }
     if !changes.temp.is_empty() {
         f.push(finding(
-            "FM-089",
+            "FM-109",
             "sandbox:temp-files",
             Severity::Info,
             tool,
@@ -1222,7 +1428,7 @@ pub fn judge(
         *c != 0 && *c != 126 && *c != 127 && !timed_out && !out_of_memory && main_signal.is_none()
     }) {
         f.push(finding(
-            "FM-089",
+            "FM-109",
             "sandbox:tool-error",
             Severity::Info,
             tool,
@@ -1267,7 +1473,7 @@ pub fn judge_links(
         let count = evidence.len() as u64 + more;
         let first = evidence[0].clone();
         f.push(finding(
-            "FM-083",
+            "FM-103",
             "sandbox:link-out",
             Severity::High,
             tool,
@@ -1278,7 +1484,7 @@ pub fn judge_links(
     if !tried.is_empty() {
         let first = tried[0].clone();
         f.push(finding(
-            "FM-083",
+            "FM-103",
             "sandbox:link-out-attempt",
             Severity::Medium,
             tool,
@@ -1318,57 +1524,57 @@ pub fn ruleset() -> String {
 /// Title and description of each sandbox rule (IDs proposed for FILia-detect).
 pub const RULES: &[(&str, &str, &str)] = &[
     (
-        "FM-080",
+        "FM-100",
         "Opening the file changed the home folder",
         "A canary file in the sandbox's home folder (shell profiles, SSH keys, autostart and Startup folders) was added, changed or deleted while a program opened the file.",
     ),
     (
-        "FM-081",
+        "FM-101",
         "Opening the file changed files outside the target folder",
         "The container's file system, seen from outside, changed outside the extraction folder: path traversal or a planted file.",
     ),
     (
-        "FM-082",
+        "FM-102",
         "Opening the file tried to write outside the target folder",
         "A program tried to create, change or delete files outside the extraction folder, also when the attempt was refused.",
     ),
     (
-        "FM-083",
+        "FM-103",
         "A link pointing out of the target folder",
         "A symbolic or hard link left in, or made in, the extraction folder ends outside it (or loops): the next step that writes through it lands elsewhere.",
     ),
     (
-        "FM-084",
+        "FM-104",
         "Opening the file started other programs",
         "An archive or document program started, or tried to start, another program.",
     ),
     (
-        "FM-085",
+        "FM-105",
         "Opening the file used the network",
         "A program opened network sockets or tried to connect, although the sandbox has no network.",
     ),
     (
-        "FM-086",
+        "FM-106",
         "A program crashed on the file",
         "A program was killed by a signal such as SIGSEGV or SIGABRT: data made to break it, or an exploit that failed here.",
     ),
     (
-        "FM-087",
+        "FM-107",
         "A program was stopped at a limit",
         "The time, memory or disk limit of the sandbox stopped a program: a bomb, or an endless loop.",
     ),
     (
-        "FM-088",
+        "FM-108",
         "The sandbox could not check the file",
         "A program could not be started, or no system-call log came back: the file was not checked by it.",
     ),
     (
-        "FM-089",
+        "FM-109",
         "Notes from the sandbox",
         "Files left in temporary folders, or a program ended with an error status.",
     ),
     (
-        "FM-090",
+        "FM-110",
         "A system call that only an escape attempt needs",
         "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs.",
     ),

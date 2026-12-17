@@ -14,7 +14,7 @@
 //! for a boot. Reusing one VM for several files is never done here: a file
 //! that took over a VM could falsify the verdicts on the files after it.
 
-use crate::{Finding, Kind, Options, Prepared, Report, Run, tools};
+use crate::{Kind, Options, Prepared, Report, tools};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ struct Done {
     job: usize,
     tools: usize,
     kind: Kind,
-    result: Result<(Run, Vec<Finding>), String>,
+    result: Result<crate::Executed, String>,
 }
 
 /// Opens every file in `paths` (each with the programs for its type, or
@@ -92,12 +92,17 @@ pub fn run_all(
                     } else {
                         opts.tools.clone()
                     };
-                    for tool in &list {
+                    let first = crate::first_extractor(&list);
+                    for (i, tool) in list.iter().enumerate() {
+                        let mut prepared = crate::prepare(path, kind, tool, opts);
+                        if opts.contents && Some(i) == first {
+                            prepared = prepared.map(crate::Prepared::with_contents);
+                        }
                         let item = Item {
                             job,
                             tools: list.len(),
                             kind,
-                            prepared: crate::prepare(path, kind, tool, opts),
+                            prepared,
                             tool: tool.name.clone(),
                         };
                         if tx.send(item).is_err() {
@@ -151,7 +156,7 @@ pub fn run_all(
             });
             entry.0 += 1;
             match d.result {
-                Ok((run, findings)) => {
+                Ok(done) => {
                     let r = entry.1.report.get_or_insert_with(|| Report {
                         file: paths[d.job].clone(),
                         kind: d.kind.name().into(),
@@ -161,8 +166,9 @@ pub fn run_all(
                         runs: Vec::new(),
                         findings: Vec::new(),
                     });
-                    r.runs.push(run);
-                    r.findings.extend(findings);
+                    r.runs.extend(done.runs);
+                    r.findings.extend(done.findings);
+                    entry.1.errors.extend(done.errors);
                 }
                 Err(e) => entry.1.errors.push(e),
             }

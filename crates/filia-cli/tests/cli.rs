@@ -137,7 +137,15 @@ fn stdout_output_and_options() {
     let o = filia()
         .arg("scan")
         .arg(t.root())
-        .args(["-o", "-", "-q", "--min-size", "1KiB", "--threads", "2"])
+        .args([
+            "-o",
+            "-",
+            "-q",
+            "--set",
+            "scan.min_size=1KiB",
+            "--set",
+            "performance.threads=2",
+        ])
         .output()
         .unwrap();
     assert!(o.status.success());
@@ -167,13 +175,25 @@ fn invalid_input_fails_cleanly() {
     let t = Tree::new();
     let o = scan_to(&t.path("missing"), &t.path("r.json"), &[]);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("not accessible"));
+    assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
     assert!(!t.path("r.json").exists(), "no report on failure");
 
-    let o = scan_to(t.root(), &t.path("r.json"), &["--prefix-size", "lots"]);
+    let o = scan_to(
+        t.root(),
+        &t.path("r.json"),
+        &["--set", "scan.prefix_size=lots"],
+    );
     assert!(!o.status.success());
-    let o = scan_to(t.root(), &t.path("r.json"), &["--prefix-size", "0"]);
+    assert!(stderr(&o).contains("scan.prefix_size"), "{}", stderr(&o));
+    let o = scan_to(
+        t.root(),
+        &t.path("r.json"),
+        &["--set", "scan.prefix_size=0"],
+    );
     assert!(!o.status.success());
+    // the old flags are gone
+    let o = scan_to(t.root(), &t.path("r.json"), &["--min-size", "1"]);
+    assert_eq!(o.status.code(), Some(2));
 }
 
 #[test]
@@ -201,9 +221,12 @@ fn filia_result_file_exports_to_identical_json_and_to_html() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    // two separate scans: only their start times differ
+    // two separate scans: only their times and output files differ
     let without_start = |mut v: serde_json::Value| {
         v["started_ns"] = serde_json::Value::Null;
+        v["finished_ns"] = serde_json::Value::Null;
+        assert_eq!(v["config"]["sha256"].as_str().map(str::len), Some(64));
+        v["config"]["toml"] = serde_json::Value::Null;
         v
     };
     assert_eq!(
@@ -307,20 +330,24 @@ fn stderr(o: &Output) -> String {
 }
 
 #[test]
-fn update_rescans_with_the_previous_folders_and_excludes() {
+fn update_rescans_with_the_previous_configuration() {
     let lib = generate_library(31, 1);
     let t = &lib.tree;
     t.age_all(std::time::Duration::from_secs(3600));
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.filia");
-    let o = scan_to(t.root(), &first, &["-q", "--exclude", "*.log"]);
+    let o = scan_to(
+        t.root(),
+        &first,
+        &["-q", "--set", r#"scan.exclude=["*.log"]"#],
+    );
     assert!(o.status.success(), "{}", stderr(&o));
 
     t.rename("Downloads/setup (1).exe", "Downloads/setup-renamed.exe");
     t.remove("Desktop/todo.txt");
     t.write("Desktop/new.txt", b"new");
 
-    // no paths: same roots and exclude patterns as the previous scan
+    // no configuration: the one stored in the previous result (folders, excludes)
     let second = dir.path().join("second.json");
     let o = filia()
         .args(["scan", "--update"])
@@ -399,6 +426,16 @@ fn update_refuses_json_baselines_and_rehash_needs_update() {
         .unwrap();
     assert!(!o.status.success());
     assert!(stderr(&o).contains("--update"), "{}", stderr(&o));
+    let o = filia()
+        .args(["scan", "--rescan", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("needs a .filia result"),
+        "{}",
+        stderr(&o)
+    );
 }
 
 #[test]
@@ -414,8 +451,8 @@ fn exclude_from_file_and_invalid_patterns() {
     let o = filia()
         .arg("scan")
         .arg(t.root())
-        .arg("--exclude-from")
-        .arg(&list)
+        .arg("--set")
+        .arg(format!("scan.exclude_from=[{:?}]", list.to_str().unwrap()))
         .arg("-o")
         .arg(&out)
         .output()
@@ -432,182 +469,10 @@ fn exclude_from_file_and_invalid_patterns() {
     let o = scan_to(
         t.root(),
         &dir.path().join("bad.json"),
-        &["--exclude", "a[b"],
+        &["--set", "scan.exclude=[\"a[b\"]"],
     );
     assert!(!o.status.success());
     assert!(stderr(&o).contains("a[b"), "{}", stderr(&o));
-}
-
-fn watch_cmd(home: &Path, args: &[&str]) -> Output {
-    filia()
-        .arg("watch")
-        .args(args)
-        .arg("--home")
-        .arg(home)
-        .output()
-        .unwrap()
-}
-
-#[test]
-fn watches_are_added_listed_run_and_removed() {
-    let lib = generate_library(51, 1);
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let root = lib.tree.root().to_str().unwrap();
-
-    let o = watch_cmd(&home, &["add", "lib", root, "--every", "6h", "-x", "*.log"]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    let toml = std::fs::read_to_string(home.join("watches/lib.toml")).unwrap();
-    assert!(
-        toml.contains("every = \"6h\"") && toml.contains("\"*.log\""),
-        "{toml}"
-    );
-    let o = watch_cmd(&home, &["add", "lib", root]);
-    assert!(!o.status.success(), "no silent replacement");
-    assert!(stderr(&o).contains("--force"));
-    let o = watch_cmd(&home, &["add", "bad name", root]);
-    assert!(!o.status.success());
-    let o = watch_cmd(&home, &["add", "x", root, "--every", "5s"]);
-    assert!(
-        stderr(&o).contains("shorter than one minute"),
-        "{}",
-        stderr(&o)
-    );
-
-    let o = watch_cmd(&home, &["list"]);
-    let out = String::from_utf8_lossy(&o.stdout);
-    assert!(
-        out.contains("lib  (every 6h)") && out.contains("not scanned yet"),
-        "{out}"
-    );
-
-    let o = watch_cmd(&home, &["run", "lib", "-q"]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert!(stderr(&o).contains("identical groups"), "{}", stderr(&o));
-    let o = watch_cmd(&home, &["run", "--all", "-q"]);
-    assert!(
-        stderr(&o).contains("changes: 0 new"),
-        "second run is a rescan: {}",
-        stderr(&o)
-    );
-
-    let out = String::from_utf8_lossy(&watch_cmd(&home, &["list"]).stdout).into_owned();
-    assert!(
-        out.contains("last scan:") && out.contains("result: "),
-        "{out}"
-    );
-    let result = out
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("result: "))
-        .unwrap();
-    // the result is a normal result file
-    let json = dir.path().join("r.json");
-    let o = filia()
-        .args(["export", result, "--json"])
-        .arg(&json)
-        .output()
-        .unwrap();
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert!(read_report(&json)["stats"]["files"].as_u64().unwrap() > 10);
-
-    let o = watch_cmd(&home, &["remove", "lib"]);
-    assert!(o.status.success());
-    assert!(home.join("results/lib").exists(), "results are kept");
-    let o = watch_cmd(&home, &["run", "lib"]);
-    assert!(!o.status.success());
-    assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
-}
-
-#[test]
-fn manager_scans_due_watches_and_serves_them_read_only() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let lib = generate_library(52, 1);
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let o = watch_cmd(
-        &home,
-        &[
-            "add",
-            "lib",
-            lib.tree.root().to_str().unwrap(),
-            "--every",
-            "1h",
-        ],
-    );
-    assert!(o.status.success(), "{}", stderr(&o));
-
-    let mut child = filia()
-        .args([
-            "manager",
-            "--port",
-            "0",
-            "--no-open",
-            "--poll",
-            "1",
-            "--home",
-        ])
-        .arg(&home)
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let url = loop {
-        let l = lines.next().expect("manager exited early").unwrap();
-        if let Some(u) = l.strip_prefix("Open: ") {
-            break u.to_string();
-        }
-    };
-    // keep draining the log so the manager never blocks on a full pipe
-    std::thread::spawn(move || for _ in lines {});
-    let rest = url.strip_prefix("http://").unwrap();
-    let (host, path) = rest.split_once('/').unwrap();
-    let host = host.to_string();
-    let request = |path: &str, cookie: Option<&str>| -> String {
-        let mut s = std::net::TcpStream::connect(&host).unwrap();
-        let cookie = cookie
-            .map(|c| format!("Cookie: {c}\r\n"))
-            .unwrap_or_default();
-        write!(
-            s,
-            "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{cookie}Connection: close\r\n\r\n"
-        )
-        .unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).unwrap();
-        out
-    };
-    let login = request(path, None);
-    let cookie = login
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap()
-        .to_string();
-    assert!(request("api/manager", None).starts_with("HTTP/1.1 401"));
-
-    // the first scan is due at once
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        let st = request("api/manager", Some(&cookie));
-        if st.contains("\"has_report\":true") {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "no scan: {st}");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    let ov = request("api/overview?w=lib", Some(&cookie));
-    assert!(
-        ov.starts_with("HTTP/1.1 200") && ov.contains("\"full_groups\""),
-        "{ov}"
-    );
-    assert!(request("api/overview?w=nope", Some(&cookie)).starts_with("HTTP/1.1 404"));
-    assert!(request("api/overview", Some(&cookie)).starts_with("HTTP/1.1 404"));
-
-    // the token is kept: the same URL works after a restart
-    let token = std::fs::read_to_string(home.join("manager.token")).unwrap();
-    assert!(url.ends_with(token.trim()));
-    child.kill().unwrap();
-    let _ = child.wait();
 }
 
 const DJVU_JPG: &[u8] = b"AT&TFORM\0\0\x01\0DJVUINFO\0\0\0\x0a(metadata \"\\c${system('id')};\")";
@@ -636,7 +501,7 @@ fn inspect_and_rules_commands() {
     let o = filia()
         .arg("inspect")
         .arg(t.path("Photos/ok.txt"))
-        .args(["--all-files", "--fail-on", "low"])
+        .args(["--set", "inspect.scope=all", "--fail-on", "low"])
         .output()
         .unwrap();
     assert!(o.status.success(), "a text file is no anomaly");
@@ -658,11 +523,34 @@ fn inspect_and_rules_commands() {
             assert!(o.status.success(), "{}", stderr(&o));
             String::from_utf8_lossy(&o.stdout).into_owned()
         };
-        let one = run(&["--threads", "1"]);
+        let one = run(&["--set", "performance.threads=1"]);
         assert!(one.matches("FM-001").count() == 40, "{one}");
-        assert_eq!(run(&["--threads", "7", "--split-rules"]), one);
+        assert_eq!(
+            run(&[
+                "--set",
+                "performance.threads=7",
+                "--set",
+                "performance.split_rules=true"
+            ]),
+            one
+        );
+        let json = run(&["--json"]);
+        assert_eq!(
+            json.lines().filter(|l| l.contains("FM-001")).count(),
+            40,
+            "{json}"
+        );
+        let line: Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+        assert!(line["findings"].is_array(), "{line}");
         // the benchmark checks every setting against the first pass
-        let b = run(&["--benchmark", "--rounds", "1"]);
+        let o = filia()
+            .arg("bench")
+            .arg(t2.root())
+            .args(["--rounds", "1"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let b = String::from_utf8_lossy(&o.stdout).into_owned();
         assert!(
             b.contains("Benchmark: 80 files") && b.contains("Recommended"),
             "{b}"
@@ -670,7 +558,7 @@ fn inspect_and_rules_commands() {
         assert!(b.contains("All ") && b.contains("found the same"), "{b}");
     }
 
-    let o = filia().arg("rules").output().unwrap();
+    let o = filia().args(["rules", "list"]).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(
         out.contains("filia-media@") && out.contains("FM-050"),
@@ -680,9 +568,11 @@ fn inspect_and_rules_commands() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("bad.toml"), "[ruleset]\nname='x'\n").unwrap();
     let o = filia()
-        .arg("rules")
-        .arg("--rules")
-        .arg(dir.path())
+        .args(["rules", "list", "--set"])
+        .arg(format!(
+            "inspect.rules=[{:?}]",
+            dir.path().to_str().unwrap()
+        ))
         .output()
         .unwrap();
     assert!(!o.status.success());
@@ -695,10 +585,14 @@ fn scan_with_the_inspection_add_on() {
     lib.tree.write("Downloads/invoice.jpg", DJVU_JPG);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("r.json");
-    // without --inspect: no inspection at all
+    // without inspect.enabled: no inspection at all
     assert!(scan_to(lib.tree.root(), &out, &["-q"]).status.success());
     assert!(read_report(&out).get("inspection").is_none());
-    let o = scan_to(lib.tree.root(), &out, &["--inspect", "--force"]);
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &["--set", "inspect.enabled=true", "--force"],
+    );
     assert!(o.status.success(), "{}", stderr(&o));
     let err = stderr(&o);
     assert!(
@@ -715,26 +609,749 @@ fn scan_with_the_inspection_add_on() {
             .iter()
             .any(|f| f["rule"] == "FM-001")
     );
-    // --rules needs --inspect
-    let o = scan_to(lib.tree.root(), &out, &["--rules", "x", "--force"]);
+    // missing extra rules stop the scan before it starts
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &["--set", "inspect.rules=[\"/no/such/rules\"]", "--force"],
+    );
     assert!(!o.status.success());
+    assert!(stderr(&o).contains("inspect.rules"), "{}", stderr(&o));
+}
+
+/// A tar file (ustar) with one file.
+fn tar_with(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[148..156].copy_from_slice(b"        ");
+    h[156] = b'0';
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut t = h.to_vec();
+    t.extend_from_slice(data);
+    t.resize(t.len().div_ceil(512) * 512 + 1024, 0);
+    t
 }
 
 #[test]
-fn watches_can_inspect() {
-    let t = Tree::new();
-    t.write("p/invoice.jpg", DJVU_JPG);
+fn temp_limit_is_a_configuration_key_and_features_streams_members_first() {
+    let lib = generate_library(63, 1);
+    lib.tree
+        .write("Downloads/photos.tar", &tar_with("a/invoice.jpg", DJVU_JPG));
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let o = watch_cmd(
-        &home,
-        &["add", "w", t.root().to_str().unwrap(), "--inspect"],
+    let out = dir.path().join("r.json");
+    // no flag any more: the configuration key
+    let o = scan_to(lib.tree.root(), &out, &["--temp-limit", "2"]);
+    assert!(!o.status.success());
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &[
+            "-q",
+            "--set",
+            "inspect.enabled=true",
+            "--set",
+            "inspect.open_archives=true",
+            "--set",
+            "inspect.temp_limit=\"2GiB\"",
+        ],
     );
     assert!(o.status.success(), "{}", stderr(&o));
-    let toml = std::fs::read_to_string(home.join("watches/w.toml")).unwrap();
-    assert!(toml.contains("inspect = true"), "{toml}");
-    let o = watch_cmd(&home, &["run", "w", "-q"]);
+    let r = read_report(&out);
+    let sets = r["inspection"]["rulesets"].to_string();
+    assert!(sets.contains("setting:temp-limit=2048MiB"), "{sets}");
+    assert!(
+        r["config"]["toml"]
+            .as_str()
+            .unwrap()
+            .contains("temp_limit = 2147483648"),
+        "{}",
+        r["config"]["toml"]
+    );
+    // the finding inside the archive says where it is
+    assert!(
+        r["inspection"]["findings"]
+            .to_string()
+            .contains("invoice.jpg")
+    );
+    // a bare number is bytes: refused as surely meant otherwise
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &["--force", "--set", "inspect.temp_limit=64"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("inspect.temp_limit"), "{}", stderr(&o));
+
+    // features: the lines of the files inside come before the file's own
+    let o = filia()
+        .args([
+            "features",
+            "--no-config",
+            "--set",
+            "inspect.open_archives=true",
+        ])
+        .arg(lib.tree.path("Downloads/photos.tar"))
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
-    let hist = std::fs::read_to_string(home.join("results/w/history.jsonl")).unwrap();
-    assert!(hist.contains("\"findings\":2"), "{hist}");
+    let lines: Vec<Value> = stdout(&o)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{}", stdout(&o));
+    assert_eq!(lines[0]["inside"][0], "a/invoice.jpg");
+    assert_eq!(lines[1]["inside"].as_array().unwrap().len(), 0);
+    // and fails when anything could not be read
+    let o = filia()
+        .args(["features", "--no-config"])
+        .arg(lib.tree.path("Downloads/photos.tar"))
+        .arg(lib.tree.path("no-such-file"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}
+
+// ---------------------------------------------------------------------------
+// scan configuration files
+
+fn in_dir(dir: &Path, args: &[&str]) -> Output {
+    filia().current_dir(dir).args(args).output().unwrap()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn config_init_writes_the_documented_example() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = in_dir(dir.path(), &["config", "init"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let written = std::fs::read_to_string(dir.path().join("filia.toml")).unwrap();
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/filia.example.toml");
+    assert_eq!(
+        written,
+        std::fs::read_to_string(docs).unwrap(),
+        "docs/filia.example.toml is `filia config init`"
+    );
+    // never silently replaced
+    let o = in_dir(dir.path(), &["config", "init", "--preset", "thorough"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--force"), "{}", stderr(&o));
+    let o = in_dir(
+        dir.path(),
+        &["config", "init", "--preset", "thorough", "-o", "-"],
+    );
+    assert!(stdout(&o).contains("scope = \"all\""), "{}", stdout(&o));
+    // a preset is the defaults plus its differences
+    let o = in_dir(
+        dir.path(),
+        &["config", "init", "--preset", "inspect", "-o", "i.toml"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let shown = stdout(&in_dir(dir.path(), &["config", "show", "i.toml"]));
+    let want = stdout(&in_dir(
+        dir.path(),
+        &[
+            "config",
+            "show",
+            "--no-config",
+            "--set",
+            "inspect.enabled=true",
+        ],
+    ));
+    let body = |s: &str| -> String {
+        s.lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(body(&shown), body(&want));
+}
+
+#[test]
+fn config_check_reports_problems_with_file_line_and_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("bad.toml"), "version = 1\n[scan]\nexlude = []\n").unwrap();
+    let o = in_dir(d, &["config", "check", "bad.toml"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o)
+            .contains("bad.toml:3:1: unknown key `scan.exlude` (did you mean `scan.exclude`?)"),
+        "{}",
+        stderr(&o)
+    );
+    std::fs::write(
+        d.join("bad2.toml"),
+        "version = 1\n[scan]\npaths = [\"nowhere\"]\nexclude = [\"a[b\"]\n[inspect]\ntime_limit = \"5 minutes\"\n",
+    )
+    .unwrap();
+    let o = in_dir(d, &["config", "check", "bad2.toml"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("bad2.toml:6:"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("inspect.time_limit"), "{}", stderr(&o));
+    std::fs::write(
+        d.join("bad3.toml"),
+        "version = 1\n[scan]\npaths = [\"nowhere\"]\nexclude = [\"a[b\"]\n[inspect.magika]\nenabled = true\n",
+    )
+    .unwrap();
+    let o = in_dir(d, &["config", "check", "bad3.toml"]);
+    assert_eq!(o.status.code(), Some(1));
+    let e = stderr(&o);
+    // every problem at once
+    assert!(e.contains("nowhere does not exist"), "{e}");
+    assert!(e.contains("scan.exclude:"), "{e}");
+    assert!(e.contains("inspect.magika.enabled is not available"), "{e}");
+    std::fs::write(d.join("v2.toml"), "version = 2\n").unwrap();
+    let o = in_dir(d, &["config", "check", "v2.toml"]);
+    assert!(stderr(&o).contains("needs a newer FILia"), "{}", stderr(&o));
+    // no file named and none here
+    let o = in_dir(d, &["config", "check"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("filia config init"), "{}", stderr(&o));
+    std::fs::write(d.join("filia.toml"), "version = 1\n").unwrap();
+    let o = in_dir(d, &["config", "check"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("OK"));
+}
+
+#[test]
+fn config_is_discovered_in_the_current_folder() {
+    let t = Tree::new();
+    t.write("lib/a.txt", b"same");
+    t.write("lib/b.txt", b"same");
+    t.write("lib/c.tmp", b"same");
+    let dir = tempfile::tempdir().unwrap();
+    // the folder as the process sees it (macOS: /private/var/…); Windows
+    // would add a \\?\ prefix, and its temp folder has no symlinks
+    let d = &if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        dir.path().canonicalize().unwrap()
+    };
+    let lib = t.path("lib");
+    std::fs::write(
+        d.join("filia.toml"),
+        format!(
+            "version = 1\n[scan]\npaths = [{:?}]\nexclude = [\"*.tmp\"]\n[output]\nfile = \"found.json\"\n",
+            lib.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    // used automatically, and said so on stderr
+    let o = in_dir(d, &["scan"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // the path as the process sees its folder (macOS: /private/var/…)
+    let shown = stderr(&o)
+        .lines()
+        .find_map(|l| l.strip_prefix("Configuration: ").map(str::to_owned))
+        .unwrap_or_else(|| panic!("{}", stderr(&o)));
+    assert_eq!(
+        Path::new(&shown).canonicalize().unwrap(),
+        d.join("filia.toml").canonicalize().unwrap()
+    );
+    let r = read_report(&d.join("found.json"));
+    assert_eq!(r["stats"]["files"], 2);
+    assert_eq!(r["config"]["source"]["kind"], "file");
+    assert_eq!(r["config"]["sha256"].as_str().unwrap().len(), 64);
+    assert!(r["config"]["toml"].as_str().unwrap().contains("*.tmp"));
+    // -q: silent
+    let o = in_dir(d, &["scan", "-q", "--force"]);
+    assert!(o.status.success() && o.stderr.is_empty(), "{}", stderr(&o));
+    // config show says where it comes from
+    let o = in_dir(d, &["config", "show"]);
+    assert!(
+        stdout(&o).contains(&format!("# Source: {}", d.join("filia.toml").display())),
+        "{}",
+        stdout(&o)
+    );
+    let o = in_dir(d, &["config", "show", "--no-config"]);
+    assert!(
+        stdout(&o).contains("# Source: built-in defaults"),
+        "{}",
+        stdout(&o)
+    );
+    // --no-config ignores it: no paths, so nothing to scan
+    let o = in_dir(d, &["scan", "--no-config"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no folders to scan"), "{}", stderr(&o));
+    // -c wins over the discovered file
+    std::fs::write(
+        d.join("other.toml"),
+        "version = 1\n[output]\nfile = \"other.json\"\n",
+    )
+    .unwrap();
+    let o = in_dir(
+        d,
+        &["scan", "-c", "other.toml", lib.to_str().unwrap(), "-q"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(read_report(&d.join("other.json"))["stats"]["files"], 3);
+}
+
+#[test]
+fn precedence_defaults_file_set_and_arguments() {
+    let t = Tree::new();
+    t.write("one/a.bin", &[1u8; 3000]);
+    t.write("one/b.bin", &[1u8; 3000]);
+    t.write("one/small.bin", b"x");
+    t.write("two/c.bin", &[2u8; 3000]);
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(
+        d.join("c.toml"),
+        format!(
+            "version = 1\n[scan]\npaths = [{:?}]\nmin_size = \"2KiB\"\n[output]\nfile = \"from-file.json\"\n",
+            t.path("one").to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let show = |extra: &[&str]| {
+        let mut args = vec!["config", "show", "c.toml"];
+        args.extend_from_slice(extra);
+        stdout(&in_dir(d, &args))
+    };
+    // file over defaults
+    assert!(show(&[]).contains("min_size = 2048"));
+    assert!(show(&[]).contains("prefix_size = 51200"));
+    // --set over the file
+    assert!(show(&["--set", "scan.min_size=0"]).contains("min_size = 0"));
+    // paths and -o over both
+    let o = in_dir(
+        d,
+        &[
+            "scan",
+            "-c",
+            "c.toml",
+            "--set",
+            "scan.min_size=0",
+            "-o",
+            "cli.json",
+            "-q",
+            t.path("two").to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!d.join("from-file.json").exists());
+    let r = read_report(&d.join("cli.json"));
+    assert_eq!(r["stats"]["files"], 1, "PATHS replace scan.paths");
+    let toml = r["config"]["toml"].as_str().unwrap();
+    assert!(toml.contains("min_size = 0"), "{toml}");
+    assert_eq!(
+        r["config"]["source"]["overrides"],
+        serde_json::json!(["scan.min_size=0"])
+    );
+    // the file alone
+    let o = in_dir(d, &["scan", "-c", "c.toml", "-q"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(read_report(&d.join("from-file.json"))["stats"]["files"], 2);
+}
+
+#[test]
+fn update_repeats_the_stored_configuration_and_show_from_round_trips() {
+    let t = Tree::new();
+    t.write("p/invoice.jpg", DJVU_JPG);
+    t.write("p/copy.jpg", DJVU_JPG);
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let first = d.join("first.filia");
+    let o = scan_to(
+        t.root(),
+        &first,
+        &[
+            "-q",
+            "--no-config",
+            "--set",
+            "inspect.enabled=true",
+            "--set",
+            "scan.min_size=1",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+
+    // no -c, no paths: everything as before, inspection included
+    let second = d.join("second.json");
+    let o = filia()
+        .current_dir(d)
+        .args(["scan", "--update"])
+        .arg(&first)
+        .arg("-o")
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Configuration: the configuration stored in"),
+        "{}",
+        stderr(&o)
+    );
+    let r = read_report(&second);
+    assert!(r["inspection"].is_object(), "inspection repeated");
+    assert_eq!(
+        r["inspection"]["reused"], 2,
+        "unchanged files keep their findings"
+    );
+    assert_eq!(r["config"]["source"]["kind"], "result");
+    let r1 = filia()
+        .args(["export"])
+        .arg(&first)
+        .arg("--json")
+        .arg(d.join("first.json"))
+        .output()
+        .unwrap();
+    assert!(r1.status.success());
+    let r1 = read_report(&d.join("first.json"));
+    assert_eq!(r["config"]["sha256"], r1["config"]["sha256"]);
+    assert!(r1["finished_ns"].as_i64() >= r1["started_ns"].as_i64());
+
+    // changing open_archives re-inspects the unchanged files
+    let third = d.join("third.json");
+    let o = filia()
+        .current_dir(d)
+        .args(["scan", "--set", "inspect.open_archives=true", "--update"])
+        .arg(&first)
+        .arg("-o")
+        .arg(&third)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("settings changed since"),
+        "{}",
+        stderr(&o)
+    );
+    let r3 = read_report(&third);
+    assert_eq!(r3["inspection"]["reused"], 0);
+    assert_ne!(r3["config"]["sha256"], r1["config"]["sha256"]);
+
+    // config show --from reproduces the scan
+    let o = in_dir(d, &["config", "show", "--from", first.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    std::fs::write(d.join("again.toml"), stdout(&o)).unwrap();
+    let again = d.join("again.json");
+    let o = filia()
+        .current_dir(d)
+        .args(["scan", "-q", "-c", "again.toml", "-o"])
+        .arg(&again)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        read_report(&again)["config"]["sha256"],
+        r1["config"]["sha256"]
+    );
+}
+
+#[test]
+fn rescan_replaces_in_place_keeps_copies_and_locks() {
+    let t = Tree::new();
+    t.write("a/x.txt", b"same");
+    t.write("b/x.txt", b"same");
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(
+        d.join("filia.toml"),
+        format!(
+            "version = 1\n[scan]\npaths = [{:?}]\n[output]\nfile = \"r.filia\"\nkeep = 3\n",
+            t.root().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    // the first run is a full scan
+    let o = in_dir(d, &["scan", "--rescan", "-q"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(d.join("r.filia").exists());
+    for i in 0..4 {
+        t.write(format!("a/new{i}.txt"), b"new");
+        let o = in_dir(d, &["scan", "--rescan"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stderr(&o).contains("1 new"), "{}", stderr(&o));
+    }
+    let mut names: Vec<String> = std::fs::read_dir(d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".filia"))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 3, "current + 2 copies: {names:?}");
+    assert!(names.contains(&"r.filia".to_string()));
+    assert!(!d.join("r.filia-partial").exists());
+
+    // a second run while one holds the lock: busy
+    let lock = std::fs::File::create(d.join("r.filia.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let o = in_dir(d, &["scan", "--rescan", "-q"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("busy"), "{}", stderr(&o));
+    drop(lock);
+    let o = in_dir(d, &["scan", "--rescan", "-q"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+// ---------------------------------------------------------------------------
+// phase 5 (sandbox) and the live page of `scan --serve`
+
+#[test]
+fn scan_with_the_sandbox_phase_records_the_selection() {
+    let lib = generate_library(62, 1);
+    lib.tree.write("Downloads/invoice.jpg", DJVU_JPG);
+    lib.tree.write(
+        "Downloads/bundle.zip",
+        b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("r.json");
+
+    // "suspicious" needs the static findings
+    let o = scan_to(lib.tree.root(), &out, &["--set", "sandbox.enabled=true"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("needs the static findings"),
+        "{}",
+        stderr(&o)
+    );
+
+    // no container engine: the selection is still recorded
+    let o = filia()
+        .env("FILIA_SANDBOX_ENGINE", "filia-no-such-engine")
+        .arg("scan")
+        .arg(lib.tree.root())
+        .arg("-o")
+        .arg(&out)
+        .args([
+            "--set",
+            "inspect.enabled=true",
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "sandbox.min_severity=high",
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("Sandbox (phase 5): 2 files selected (suspicious"),
+        "{err}"
+    );
+    assert!(err.contains("nothing was opened"), "{err}");
+    let r = read_report(&out);
+    let p = &r["sandbox"];
+    assert_eq!(p["status"], "not-available");
+    assert_eq!(p["select"], "suspicious");
+    let files = p["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{p}");
+    // the most severe first
+    assert_eq!(files[0]["reason"], "FM-001 (high)");
+    // an archive that was not opened (FM-066, medium; matched by also_rules "FM-06*")
+    assert_eq!(files[1]["reason"], "FM-066 (medium)");
+    let path = |f: &Value| r["files"][f["file"].as_u64().unwrap() as usize]["path"].clone();
+    assert!(path(&files[0]).as_str().unwrap().ends_with("invoice.jpg"));
+    // the settings are recorded with the result
+    let toml = r["config"]["toml"].as_str().unwrap();
+    assert!(toml.contains("[sandbox]\nenabled = true"), "{toml}");
+
+    // every file, without the inspection; at most max_files
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &[
+            "--force",
+            "-q",
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "sandbox.select=all",
+            "--set",
+            "sandbox.max_files=3",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let r = read_report(&out);
+    assert_eq!(r["sandbox"]["files"].as_array().unwrap().len(), 3);
+    assert!(r["sandbox"]["matched"].as_u64().unwrap() > 3);
+
+    // off: no phase 5
+    let o = scan_to(lib.tree.root(), &out, &["--force", "-q"]);
+    assert!(o.status.success());
+    assert!(read_report(&out).get("sandbox").is_none());
+
+    // in a .filia file too
+    let db = dir.path().join("r.filia");
+    let o = scan_to(
+        lib.tree.root(),
+        &db,
+        &[
+            "-q",
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "sandbox.select=containers",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let json = dir.path().join("back.json");
+    assert!(
+        filia()
+            .args(["export"])
+            .arg(&db)
+            .arg("--json")
+            .arg(&json)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let p = &read_report(&json)["sandbox"];
+    assert_eq!(p["select"], "containers");
+    let reasons: Vec<&str> = p["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["reason"].as_str().unwrap())
+        .collect();
+    assert!(reasons.contains(&"zip archive"), "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .all(|r| ["zip archive", "PDF", "gzip file", "tar archive"].contains(r)),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn config_show_lists_the_sandbox_and_serve_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = in_dir(
+        dir.path(),
+        &["config", "show", "--set", "sandbox.select=all"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    for want in [
+        "[sandbox]",
+        "select = \"all\"",
+        "min_severity = \"medium\"",
+        "runtime = \"auto\"",
+        "[serve]",
+        "bind = \"127.0.0.1\"",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    let o = in_dir(
+        dir.path(),
+        &["config", "show", "--set", "sandbox.tools=[\"winrar\"]"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("sandbox.tools"), "{}", stderr(&o));
+}
+
+#[test]
+fn scan_serve_refuses_json_and_other_addresses() {
+    let lib = generate_library(63, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let o = scan_to(lib.tree.root(), &dir.path().join("r.json"), &["--serve"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("--serve needs a .filia result file"),
+        "{}",
+        stderr(&o)
+    );
+    let o = scan_to(
+        lib.tree.root(),
+        &dir.path().join("r.filia"),
+        &["--serve", "--set", "serve.bind=\"0.0.0.0\""],
+    );
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("not a loopback address"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!dir.path().join("r.filia").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_serve_shows_the_scan_then_serves_the_result_until_interrupted() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let lib = generate_library(64, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.filia");
+    let mut child = filia()
+        .arg("scan")
+        .arg(lib.tree.root())
+        .arg("-o")
+        .arg(&db)
+        .args(["--serve", "-q", "--set", "serve.open=false"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut next = || lines.next().expect("scan exited early").unwrap();
+    // the URL with its token, at the start, also with -q
+    let url = loop {
+        if let Some(u) = next().strip_prefix("Open: ") {
+            break u.to_string();
+        }
+    };
+    // then the result, served until Ctrl+C
+    loop {
+        if next().starts_with("Scan done. Serving the result at ") {
+            break;
+        }
+    }
+    assert!(db.exists());
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    assert!(host.starts_with("127.0.0.1:"));
+    let request = |path: &str, cookie: Option<&str>| -> String {
+        let mut s = std::net::TcpStream::connect(host).unwrap();
+        let cookie = cookie
+            .map(|c| format!("Cookie: {c}\r\n"))
+            .unwrap_or_default();
+        write!(
+            s,
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{cookie}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let login = request(path, None);
+    assert!(login.starts_with("HTTP/1.1 303"), "{login}");
+    let cookie = login
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_string();
+    assert!(request("api/live", None).starts_with("HTTP/1.1 401"));
+    let live = request("api/live", Some(&cookie));
+    assert!(live.starts_with("HTTP/1.1 200"), "{live}");
+    assert!(live.contains("\"state\":\"done\""), "{live}");
+    let api = request("api/overview", Some(&cookie));
+    assert!(api.starts_with("HTTP/1.1 200"), "{api}");
+    assert!(api.contains("\"stats\""));
+
+    // Ctrl+C ends it cleanly
+    let kill = Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(lines.any(|l| l.is_ok_and(|l| l == "Stopped.")));
 }

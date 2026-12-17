@@ -1,7 +1,9 @@
-# FILia – Sandbox: opening archives with the real programs
+# FILia – Sandbox: opening archives and media with the real programs
 
-Status: **add-on, off unless used** (`filia sandbox`). Nothing else in FILia calls it.
-Linux containers only, run by podman or docker (on macOS and Windows through their Linux VM).
+Status: **add-on, off unless used**: `filia sandbox`, or phase 5 of a scan (`[sandbox] enabled`).
+Linux containers only, run by docker or podman (on macOS and Windows through their Linux VM).
+With Kata Containers (a VM per run) the engine is Docker: Kata does not support Podman, so
+`engine = "auto"` picks Docker when Kata is installed, and Kata with Podman is refused.
 
 ZIP, 7z and RAR programs are favourite targets: WinRAR CVE-2023-38831, CVE-2025-6218 and
 CVE-2025-8088 (exploited), 7-Zip CVE-2025-11001/11002 (symlinks leave the target folder),
@@ -22,7 +24,7 @@ smaller scale, offline and on the user's machine:
 | no internet; network attempts still recorded | `--network=none`; `socket`/`connect` calls recorded |
 | API/syscall hooks (Frida, Sysmon) | `strace -f` inside the container |
 | files dropped | the engine's own `diff` of the container (outside view) + canary files |
-| signatures, MITRE mapping | findings FM-080 … FM-089 |
+| signatures, MITRE mapping | findings FM-100 … FM-110 |
 
 A container shares the host kernel, unlike a VM. `open` therefore picks the strongest runtime the
 engine offers: Kata Containers (a registered `kata*` runtime, or the shim
@@ -88,7 +90,8 @@ Run model:
 
 1. `filia scan --inspect` (static stages, archives opened by FILia's own pure-Rust code) writes
    the result. Archive opening there goes on by default once the sandbox approach is settled.
-2. Optionally afterwards: `filia sandbox run result.filia --select suspicious|containers|all`
+2. Optionally, as phase 5 of the same scan (`[sandbox] enabled = true`, same selection settings),
+   or afterwards: `filia sandbox run result.filia --select suspicious|containers|all`
    (`--min medium` decides what "suspicious" means; `--dry-run` only lists the selection). Each
    selected file is streamed once from where the scan found it into its container (the image
    and the containers live on the engine's storage: put that on NVMe or RAM). Runs go
@@ -181,27 +184,44 @@ enforces inside the container (`timeout -s KILL`, 60 s after `--timeout`), and
 `filia sandbox clean` removes what is left. Only regular files are opened: a FIFO or a device is
 refused before it is opened, since opening one can block for ever.
 
-Programs by type: ZIP → unzip, 7z, bsdtar · 7z → 7z, bsdtar · RAR → unrar, bsdtar ·
-tar/gzip/bzip2/xz/zstd → bsdtar, 7z · PDF → pdfdetach, pdftotext · other → 7z, bsdtar.
+Programs by type (by content, not name): ZIP → unzip, 7z, bsdtar · 7z → 7z, bsdtar · RAR →
+unrar, bsdtar · tar/gzip/bzip2/xz/zstd → bsdtar, 7z · PDF → pdfdetach, pdftotext · JPEG → djpeg,
+ImageMagick (`identify -verbose`, decodes the whole image), ExifTool, ffmpeg · other images (PNG,
+GIF, WebP, TIFF, BMP, HEIF/AVIF, ICO) → ImageMagick, ExifTool, ffmpeg · video and audio →
+ffprobe, ffmpeg (decodes every stream), ExifTool · other → 7z, bsdtar. ffmpeg, ImageMagick and
+ExifTool are the decoders behind most viewers and thumbnailers, and long-standing exploit targets
+(ImageTragick, CVE-2021-22204 in ExifTool, many ffmpeg demuxer bugs).
+
+**Files inside archives.** After the first program that extracts (unzip, 7z, unrar, bsdtar or
+pdfdetach), what it extracted is streamed as tar from its container into a new one (through
+FILia's memory, never onto the host's disk), and `contents` opens every file there with the
+programs for its type (by `file --mime-type`); archives inside are extracted and opened again, up
+to 3 levels. A photo inside a RAR is decoded, and a link out of the folder in a tar inside a ZIP
+is reported (as `contents`). `Options::contents` turns this off for library users.
+
+unrar is RARLAB's freeware unRAR (C++), from Ubuntu's `unrar` package (multiverse, source
+`unrar-nonfree`, 7.00 in Ubuntu 24.04). Its licence allows use and redistribution but not using
+the code to recreate the RAR compression algorithm; it is installed by the user's own
+`filia sandbox build`, never bundled with FILia.
 
 ## Findings
 
-Rule IDs are proposals until the rules are added to FILia-detect.
+Rule IDs FM-100 … FM-119 (category `sandbox`), after the FILia-detect ranges (FM-080 … 089 YARA, FM-090 … 099 bitstream). They are built into this add-on (rule set `filia-sandbox`) until they move to FILia-detect.
 
 | Rule | Signal | Severity | Seen by |
 |---|---|---|---|
-| FM-080 | `sandbox:canary` – the home folder changed | high | diff |
-| FM-081 | `sandbox:write-outside` – files changed outside the target folder | high | diff |
-| FM-082 | `sandbox:write-attempt` – a write outside the target folder, also refused ones | high | strace |
-| FM-083 | `sandbox:link-out` – a symbolic or hard link pointing out of the target folder (or a loop) | high | links followed from outside, strace |
-| FM-083 | `sandbox:link-out-attempt` – such a link was tried and the call failed | medium | strace |
-| FM-084 | `sandbox:exec` – the program started, or tried to start, other programs | high | strace |
-| FM-085 | `sandbox:net` – network sockets or connection attempts | high | strace |
-| FM-086 | `sandbox:crash` – the program crashed (SIGSEGV, SIGABRT …) | medium | strace, exit status |
-| FM-087 | `sandbox:timeout`, `sandbox:oom`, `sandbox:disk-limit` – stopped at a limit | medium | engine |
-| FM-088 | `sandbox:not-run`, `sandbox:no-trace` – the program did not run, or the monitor did not work: the file was not checked | medium | exit status |
-| FM-089 | `sandbox:temp-files`, `sandbox:tool-error` | info | diff, exit status |
-| FM-090 | `sandbox:escape-call` – `ptrace`, `unshare`, `mount`, `bpf`, `memfd_create`, `io_uring_setup` and other calls no unpacker needs | high | strace |
+| FM-100 | `sandbox:canary` – the home folder changed | high | diff |
+| FM-101 | `sandbox:write-outside` – files changed outside the target folder | high | diff |
+| FM-102 | `sandbox:write-attempt` – a write outside the target folder, also refused ones | high | strace |
+| FM-103 | `sandbox:link-out` – a symbolic or hard link pointing out of the target folder (or a loop) | high | links followed from outside, strace |
+| FM-103 | `sandbox:link-out-attempt` – such a link was tried and the call failed | medium | strace |
+| FM-104 | `sandbox:exec` – the program started, or tried to start, other programs | high | strace |
+| FM-105 | `sandbox:net` – network sockets or connection attempts | high | strace |
+| FM-106 | `sandbox:crash` – the program crashed (SIGSEGV, SIGABRT …) | medium | strace, exit status |
+| FM-107 | `sandbox:timeout`, `sandbox:oom`, `sandbox:disk-limit` – stopped at a limit | medium | engine |
+| FM-108 | `sandbox:not-run`, `sandbox:no-trace` – the program did not run, or the monitor did not work: the file was not checked | medium | exit status |
+| FM-109 | `sandbox:temp-files`, `sandbox:tool-error` | info | diff, exit status |
+| FM-110 | `sandbox:escape-call` – `ptrace`, `unshare`, `mount`, `bpf`, `memfd_create`, `io_uring_setup` and other calls no unpacker needs | high | strace |
 
 A clean sandbox result is never evidence that a file is safe and never lowers a finding of the
 static checks: the programs here are patched Ubuntu builds, and an exploit aimed at another
@@ -225,10 +245,9 @@ lines in it, which is why it adds detail and refused attempts, while the diff gi
   backend described above.
 * `strace` can be noticed by malware. A host-side monitor (gVisor's own syscall log, or eBPF with
   Tetragon/Tracee, both need root) is the stronger option.
-* Media files (idea under review; the review recommends running every media file, also those the
-  static checks found clean, once VMs are in place): the same chamber with ImageMagick, ffmpeg/ffprobe, exiftool,
-  gdk-pixbuf, Ghostscript and poppler. Needs recorded reads (file disclosure is the main media
-  attack) with read canaries, a baseline of normal reads and programs per tool (measured on files
-  the static checks found clean), and licence checks (Ghostscript is AGPL).
-* Not yet part of `filia inspect`: a later `--detonate` passes containers flagged by stages 1–3
-  to this add-on and adds the findings to the report.
+* Media files: ImageMagick, ffmpeg/ffprobe, ExifTool and djpeg are in (above). Still open:
+  gdk-pixbuf and Ghostscript (AGPL: licence check first), recorded reads with read canaries (file
+  disclosure is the main media attack), and a baseline of normal reads and programs per tool
+  (measured on files the static checks found clean). Running every media file, also clean ones,
+  is `select = "all"`; worth it once VMs are in place.
+* Part of the scan as phase 5 (`[sandbox]`), not of `filia inspect`.

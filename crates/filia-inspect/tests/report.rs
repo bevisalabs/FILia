@@ -42,7 +42,12 @@ fn findings_are_stored_in_the_report_and_reused_on_rescans() {
         i.inspected, 4,
         "photos and videos by content, other files by name"
     );
-    assert_eq!(i.rulesets, rules.names);
+    // the rulesets, then the settings that change findings
+    assert_eq!(i.rulesets[..rules.names.len()], rules.names[..]);
+    assert_eq!(
+        i.rulesets[rules.names.len()..],
+        filia_inspect::settings_tags()[..]
+    );
     assert_eq!(
         ids(&first, &t),
         [
@@ -75,6 +80,13 @@ fn findings_are_stored_in_the_report_and_reused_on_rescans() {
         found.contains(&("Photos/new.gif".into(), "FM-042".into())),
         "{found:?}"
     );
+
+    // other settings (a time limit): nothing is reused
+    filia_inspect::source::set_time_limit(Some(Duration::from_secs(7)));
+    let mut other = filia_core::rescan(&[t.root().to_path_buf()], &o, &second).unwrap();
+    inspect_report(&mut other, &rules, Some(&second), &NoProgress);
+    filia_inspect::source::set_time_limit(Some(filia_inspect::source::DEFAULT_TIME_LIMIT));
+    assert_eq!(other.inspection.as_ref().unwrap().reused, 0);
 
     // other rules: nothing is reused
     let dir = tempfile::tempdir().unwrap();

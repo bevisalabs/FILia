@@ -1,0 +1,1066 @@
+//! The scan configuration of FILia: one TOML file (`version = 1`) with every
+//! setting of a scan and of the inspection add-on.
+//!
+//! * [`Config`]: the keys and their defaults (the defaults are FILia's
+//!   behaviour without a file);
+//! * [`parse`] / [`load_file`]: parse with errors that name file, line and
+//!   column; unknown keys are errors (with a "did you mean");
+//! * [`Config::apply_set`]: one `--set key=value` override (value in TOML
+//!   syntax, a bare word is a string);
+//! * [`Config::to_toml`], [`Config::sha256`], [`Config::inspect_sha256`]: the
+//!   canonical form stored with a result and its hashes;
+//! * [`Config::validate`]: every check possible without scanning;
+//! * [`template`]: the commented file written by `filia config init`.
+//!
+//! Precedence: built-in defaults < file < `--set` < dedicated command line
+//! arguments (PATHS, `-o`). Lists are replaced, never merged.
+
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+/// The format version this FILia writes and reads.
+pub const FORMAT_VERSION: u32 = 1;
+/// The file used automatically when it is in the current folder.
+pub const DEFAULT_FILE: &str = "filia.toml";
+/// Default of `output.file`.
+pub const DEFAULT_OUTPUT: &str = "filia-report.filia";
+/// Default of `inspect.time_limit`, in seconds.
+pub const DEFAULT_TIME_LIMIT: u64 = 300;
+/// Default of `inspect.temp_limit`, in bytes (64 GiB).
+pub const DEFAULT_TEMP_LIMIT: u64 = 64 << 30;
+/// Smallest `inspect.temp_limit` other than 0 (1 MiB): a bare number is
+/// bytes, so `temp_limit = 64` is surely meant as GiB.
+pub const MIN_TEMP_LIMIT: u64 = 1 << 20;
+
+/// A configuration problem, ready to print (it names the file, and where
+/// possible the line, column and key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A whole scan configuration. `Default` is FILia's behaviour without a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Format version; must be [`FORMAT_VERSION`].
+    pub version: u32,
+    #[serde(default)]
+    pub scan: Scan,
+    #[serde(default)]
+    pub output: Output,
+    #[serde(default)]
+    pub inspect: Inspect,
+    #[serde(default)]
+    pub sandbox: Sandbox,
+    #[serde(default)]
+    pub serve: Serve,
+    #[serde(default)]
+    pub performance: Performance,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            scan: Scan::default(),
+            output: Output::default(),
+            inspect: Inspect::default(),
+            sandbox: Sandbox::default(),
+            serve: Serve::default(),
+            performance: Performance::default(),
+        }
+    }
+}
+
+/// `[scan]`: what is scanned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Scan {
+    /// Folders scanned together; PATHS on the command line replace them.
+    pub paths: Vec<PathBuf>,
+    /// Exclude patterns, as in `.filiaignore`.
+    pub exclude: Vec<String>,
+    /// Files with one exclude pattern per line.
+    pub exclude_from: Vec<PathBuf>,
+    /// Apply `.filiaignore` at the top of each root.
+    pub ignore_files: bool,
+    pub follow_symlinks: bool,
+    /// Ignore files smaller than this many bytes.
+    #[serde(deserialize_with = "de_min_size")]
+    pub min_size: u64,
+    /// Bytes compared in the first stage.
+    #[serde(deserialize_with = "de_prefix_size")]
+    pub prefix_size: u64,
+}
+
+impl Default for Scan {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            exclude: Vec::new(),
+            exclude_from: Vec::new(),
+            ignore_files: true,
+            follow_symlinks: false,
+            min_size: 0,
+            prefix_size: filia_core::DEFAULT_PREFIX_SIZE,
+        }
+    }
+}
+
+/// `[output]`: where the result goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Output {
+    /// `.filia` (SQLite), `.json`, or `-` for JSON on standard output.
+    pub file: PathBuf,
+    /// With `--rescan`: result files kept (the current one and older copies).
+    pub keep: u32,
+    pub json_pretty: bool,
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            file: PathBuf::from(DEFAULT_OUTPUT),
+            keep: 1,
+            json_pretty: false,
+        }
+    }
+}
+
+/// Which files the inspection reads by content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// Photos, videos, PDFs and archives by content, every file by name.
+    #[default]
+    Media,
+    /// Every file by name and content.
+    All,
+}
+
+/// `[inspect]`: the anomaly add-on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Inspect {
+    pub enabled: bool,
+    pub scope: Scope,
+    /// More rules: FILia-detect checkouts, ruleset folders, `.toml` files.
+    pub rules: Vec<PathBuf>,
+    /// Seconds one file may take with everything inside it; 0 = no limit.
+    #[serde(deserialize_with = "de_time_limit")]
+    pub time_limit: u64,
+    /// Open archives, compressed files and PDF attachments.
+    pub open_archives: bool,
+    /// With `open_archives`: bytes of temporary disk space what is unpacked
+    /// from one file may use; 0 = no limit.
+    #[serde(deserialize_with = "de_temp_limit")]
+    pub temp_limit: u64,
+    /// YARA rule sets installed with `filia models`.
+    pub yara: Yara,
+    /// Reserved: Magika file type model (`filia models`, planned).
+    pub magika: Toggle,
+    /// Reserved: stage 4, the tree model.
+    pub model: Toggle,
+}
+
+impl Default for Inspect {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scope: Scope::Media,
+            rules: Vec::new(),
+            time_limit: DEFAULT_TIME_LIMIT,
+            open_archives: false,
+            temp_limit: DEFAULT_TEMP_LIMIT,
+            yara: Yara::default(),
+            magika: Toggle::default(),
+            model: Toggle::default(),
+        }
+    }
+}
+
+/// `[inspect.yara]`: YARA rule sets installed with `filia models` (role
+/// `yara-rules`), run by the yara-x engine if FILia is built with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Yara {
+    /// Run the installed rule sets (without any installed, nothing changes).
+    pub enabled: bool,
+    /// Only these installed rule sets, by id; `[]` = every installed one.
+    pub rulesets: Vec<String>,
+}
+
+impl Default for Yara {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rulesets: Vec::new(),
+        }
+    }
+}
+
+/// A reserved table with only `enabled`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Toggle {
+    pub enabled: bool,
+}
+
+/// Which files phase 5 (the sandbox) opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxSelect {
+    /// Files with a static finding of at least `min_severity`, or of one of
+    /// `also_rules` (needs `inspect.enabled`).
+    #[default]
+    Suspicious,
+    /// Archives, compressed files and PDFs, by their first bytes.
+    Containers,
+    /// Every file.
+    All,
+}
+
+impl SandboxSelect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Suspicious => "suspicious",
+            Self::Containers => "containers",
+            Self::All => "all",
+        }
+    }
+}
+
+/// A finding severity, as in the rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MinSeverity {
+    Info,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl MinSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// The severity of the rules.
+    pub fn severity(self) -> filia_core::Severity {
+        match self {
+            Self::Info => filia_core::Severity::Info,
+            Self::Low => filia_core::Severity::Low,
+            Self::Medium => filia_core::Severity::Medium,
+            Self::High => filia_core::Severity::High,
+        }
+    }
+}
+
+/// The programs the sandbox can open files with (`filia sandbox open --tool`).
+pub const SANDBOX_TOOLS: &[&str] = &["unzip", "7z", "bsdtar", "unrar", "pdfdetach", "pdftotext"];
+
+/// Rules whose findings send a file to the sandbox at any severity, by
+/// default the archive findings: an archive disguised as a photo, appended
+/// to one or inside its metadata, archives and compressed files (FM-060…),
+/// files attached to PDFs. (Disguised programs and documents are high
+/// findings anyway; incomplete checks — an archive not opened or a PDF not
+/// fully checked (FM-066), a guard stop (FM-024), an encrypted PDF (FM-078) —
+/// are medium, so `min_severity = "medium"` selects them.)
+pub const DEFAULT_SANDBOX_RULES: &[&str] = &["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"];
+
+/// `[sandbox]`: phase 5, after the static scan: open the selected files with
+/// the real programs in throw-away VMs or containers (the `filia sandbox`
+/// add-on). Off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sandbox {
+    pub enabled: bool,
+    pub select: SandboxSelect,
+    /// `select = "suspicious"`: files with a finding at least this severe.
+    pub min_severity: MinSeverity,
+    /// `select = "suspicious"`: also files with a finding of one of these
+    /// rules, at any severity. A trailing `*` matches any rest of the id.
+    pub also_rules: Vec<String>,
+    /// At most this many files go to the sandbox (the most severe first);
+    /// 0 = no limit.
+    pub max_files: u64,
+    /// `"auto"` (docker when Kata Containers is installed, since Kata does not
+    /// support Podman; else podman if it answers, else docker), `"podman"`, `"docker"`.
+    pub engine: String,
+    /// OCI runtime: `"auto"` (Kata Containers, a VM per run), or a name such
+    /// as `"kata"`, `"runsc"` (gVisor), `"runc"`.
+    pub runtime: String,
+    /// Also run without a VM per run (gVisor or the host kernel).
+    pub allow_shared_kernel: bool,
+    /// Programs to open the files with; `[]` = the usual ones for each type.
+    pub tools: Vec<String>,
+    /// Seconds one program run may take.
+    #[serde(deserialize_with = "de_sandbox_timeout")]
+    pub timeout: u64,
+    /// Memory limit per run, e.g. `"2g"`; `"none"` = the engine's default.
+    pub memory: String,
+    /// Stop a run that writes more than this many bytes; 0 = no limit.
+    #[serde(deserialize_with = "de_disk")]
+    pub disk: u64,
+    /// Runs at the same time; 0 = number of CPUs.
+    pub parallel: usize,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            select: SandboxSelect::Suspicious,
+            min_severity: MinSeverity::Medium,
+            also_rules: DEFAULT_SANDBOX_RULES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            max_files: 0,
+            engine: "auto".into(),
+            runtime: "auto".into(),
+            allow_shared_kernel: false,
+            tools: Vec::new(),
+            timeout: 300,
+            memory: "2g".into(),
+            disk: 20 << 30,
+            parallel: 0,
+        }
+    }
+}
+
+impl Sandbox {
+    /// Whether a finding of `rule` matches `also_rules`.
+    pub fn matches_rule(&self, rule: &str) -> bool {
+        self.also_rules.iter().any(|p| match p.strip_suffix('*') {
+            Some(prefix) => rule.starts_with(prefix),
+            None => rule == p,
+        })
+    }
+
+    /// The selection in words, e.g. "suspicious: a finding of at least
+    /// medium severity, or of FM-00*, FM-06*".
+    pub fn describe_selection(&self) -> String {
+        match self.select {
+            SandboxSelect::Suspicious if self.also_rules.is_empty() => format!(
+                "suspicious: a static finding of at least {} severity",
+                self.min_severity.as_str()
+            ),
+            SandboxSelect::Suspicious => format!(
+                "suspicious: a static finding of at least {} severity, or of {}",
+                self.min_severity.as_str(),
+                self.also_rules.join(", ")
+            ),
+            SandboxSelect::Containers => {
+                "containers: archives, compressed files and PDFs".to_string()
+            }
+            SandboxSelect::All => "all files".to_string(),
+        }
+    }
+}
+
+/// `[serve]`: the live progress page of `filia scan --serve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Serve {
+    /// Serve the live progress page during every scan (as `--serve`).
+    pub enabled: bool,
+    /// Loopback address to listen on (`127.0.0.1` or `::1`).
+    pub bind: std::net::IpAddr,
+    /// Port; 0 = any free port.
+    pub port: u16,
+    /// Open the browser at the start.
+    pub open: bool,
+}
+
+impl Default for Serve {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port: 0,
+            open: true,
+        }
+    }
+}
+
+/// `[performance]`: speed only, never results.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Performance {
+    /// Worker threads; 0 = number of CPUs.
+    pub threads: usize,
+    /// Also spread the rules of one file over the threads.
+    pub split_rules: bool,
+}
+
+/// Every key, as `table.key`. Tables are listed too (`inspect.yara`).
+pub const KEYS: &[&str] = &[
+    "version",
+    "scan",
+    "scan.paths",
+    "scan.exclude",
+    "scan.exclude_from",
+    "scan.ignore_files",
+    "scan.follow_symlinks",
+    "scan.min_size",
+    "scan.prefix_size",
+    "output",
+    "output.file",
+    "output.keep",
+    "output.json_pretty",
+    "inspect",
+    "inspect.enabled",
+    "inspect.scope",
+    "inspect.rules",
+    "inspect.time_limit",
+    "inspect.open_archives",
+    "inspect.temp_limit",
+    "inspect.yara",
+    "inspect.yara.enabled",
+    "inspect.yara.rulesets",
+    "inspect.magika",
+    "inspect.magika.enabled",
+    "inspect.model",
+    "inspect.model.enabled",
+    "sandbox",
+    "sandbox.enabled",
+    "sandbox.select",
+    "sandbox.min_severity",
+    "sandbox.also_rules",
+    "sandbox.max_files",
+    "sandbox.engine",
+    "sandbox.runtime",
+    "sandbox.allow_shared_kernel",
+    "sandbox.tools",
+    "sandbox.timeout",
+    "sandbox.memory",
+    "sandbox.disk",
+    "sandbox.parallel",
+    "serve",
+    "serve.enabled",
+    "serve.bind",
+    "serve.port",
+    "serve.open",
+    "performance",
+    "performance.threads",
+    "performance.split_rules",
+];
+
+const TABLES: &[&str] = &[
+    "scan",
+    "output",
+    "inspect",
+    "inspect.yara",
+    "inspect.magika",
+    "inspect.model",
+    "sandbox",
+    "serve",
+    "performance",
+];
+
+// ---------------------------------------------------------------------------
+// sizes and durations
+
+/// Parses a size: `51200`, `50K`, `50KiB`, `1M`, `1 MiB` (binary units).
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let bad = || format!("{s:?} is not a size (use bytes, or \"50KiB\", \"1M\": binary units)");
+    let n: u64 = num.parse().map_err(|_| bad())?;
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        "t" | "tb" | "tib" => 1 << 40,
+        _ => return Err(bad()),
+    };
+    n.checked_mul(mult)
+        .ok_or_else(|| format!("{s:?} is too large"))
+}
+
+/// Parses a duration in seconds: `300`, `"300s"`, `"5m"`, `"1h"`; 0 = no limit.
+pub fn parse_duration(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let bad =
+        || format!("{s:?} is not a duration (use 300, \"300s\", \"5m\" or \"1h\"; 0 = no limit)");
+    let n: u64 = num.parse().map_err(|_| bad())?;
+    let mult = match unit.trim() {
+        "" | "s" => 1,
+        "m" | "min" => 60,
+        "h" => 3600,
+        _ => return Err(bad()),
+    };
+    n.checked_mul(mult)
+        .ok_or_else(|| format!("{s:?} is too long"))
+}
+
+struct NumberOrText(fn(&str) -> Result<u64, String>, &'static str);
+
+impl Visitor<'_> for NumberOrText {
+    type Value = u64;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.1)
+    }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<u64, E> {
+        Ok(v)
+    }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<u64, E> {
+        u64::try_from(v).map_err(|_| E::custom(format!("{v} is negative")))
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<u64, E> {
+        (self.0)(v).map_err(E::custom)
+    }
+}
+
+fn de_min_size<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"4KiB\""))
+}
+
+fn de_prefix_size<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"50KiB\""))
+}
+
+fn de_sandbox_timeout<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_duration,
+        "a duration: seconds or \"5m\"",
+    ))
+}
+
+fn de_disk<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"20GiB\""))
+}
+
+fn de_temp_limit<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_size,
+        "a size: bytes or \"64GiB\"; 0 = no limit",
+    ))
+}
+
+fn de_time_limit<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_duration,
+        "a duration: seconds or \"5m\"",
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// parsing
+
+/// 1-based line and column of byte `offset` in `text`.
+fn line_col(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..offset.min(text.len())];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (line, col)
+}
+
+/// The dotted key whose value is at `offset`, as far as it can be told from
+/// the text: the nearest `key =` at or above it, under the nearest `[table]`.
+fn key_at(text: &str, offset: usize) -> Option<String> {
+    let before = &text[..offset.min(text.len())];
+    let mut key = None;
+    // the line of the offset itself (up to the offset) comes first
+    for line in before.lines().rev() {
+        let t = line.trim();
+        if t.starts_with('#') || t.is_empty() {
+            continue;
+        }
+        if t.starts_with('[') {
+            let table = t.trim_start_matches('[').split(']').next()?.trim();
+            return key.map(|k: String| format!("{table}.{k}"));
+        }
+        if key.is_none()
+            && let Some((k, _)) = t.split_once('=')
+        {
+            let k = k.trim().trim_matches('"');
+            if !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)) {
+                key = Some(k.to_string());
+            }
+        }
+    }
+    key
+}
+
+fn suggest(name: &str, candidates: &[&str]) -> Option<String> {
+    candidates
+        .iter()
+        .map(|c| (strsim::damerau_levenshtein(name, c), *c))
+        .filter(|(d, c)| *d <= (c.len() / 3).max(2))
+        .min()
+        .map(|(_, c)| c.to_string())
+}
+
+/// `unknown key `scan.exlude` (did you mean `scan.exclude`?)`, from serde's
+/// "unknown field `exlude`, expected one of `paths`, …".
+fn unknown_key(message: &str) -> Option<String> {
+    let rest = message.strip_prefix("unknown field `")?;
+    let (field, rest) = rest.split_once('`')?;
+    let expected: Vec<&str> = rest.split('`').skip(1).step_by(2).collect();
+    // which table: the one whose keys are exactly the expected ones
+    let table = std::iter::once("")
+        .chain(TABLES.iter().copied())
+        .find(|t| {
+            let keys: Vec<&str> = KEYS
+                .iter()
+                .filter_map(|k| {
+                    let k = if t.is_empty() {
+                        Some(*k)
+                    } else {
+                        k.strip_prefix(t)?.strip_prefix('.')
+                    }?;
+                    (!k.contains('.')).then_some(k)
+                })
+                .collect();
+            !expected.is_empty()
+                && keys.len() == expected.len()
+                && expected.iter().all(|e| keys.contains(e))
+        })?;
+    let full = |k: &str| {
+        if table.is_empty() {
+            k.to_string()
+        } else {
+            format!("{table}.{k}")
+        }
+    };
+    Some(match suggest(field, &expected) {
+        Some(s) => format!(
+            "unknown key `{}` (did you mean `{}`?)",
+            full(field),
+            full(&s)
+        ),
+        None => format!(
+            "unknown key `{}` (known keys here: {})",
+            full(field),
+            expected.join(", ")
+        ),
+    })
+}
+
+fn describe(e: &toml::de::Error, text: &str, name: &str) -> Error {
+    let msg = e.message().trim_end();
+    let msg = unknown_key(msg).unwrap_or_else(|| {
+        match e
+            .span()
+            .and_then(|s| key_at(text, s.end.max(s.start + 1).min(text.len())))
+        {
+            Some(k) if !msg.contains("missing field") => format!("{k}: {msg}"),
+            _ => msg.to_string(),
+        }
+    });
+    match e.span() {
+        Some(s) => {
+            let (l, c) = line_col(text, s.start);
+            Error(format!("{name}:{l}:{c}: {msg}"))
+        }
+        None => Error(format!("{name}: {msg}")),
+    }
+}
+
+/// Parses a configuration from `text`; `name` (usually the file name) is used
+/// in error messages. Relative paths are left as they are (see
+/// [`Config::resolve_paths`]).
+pub fn parse(text: &str, name: &str) -> Result<Config, Error> {
+    // the version first: a newer file should say so, not fail on its new keys
+    let table: toml::Table = toml::from_str(text).map_err(|e| describe(&e, text, name))?;
+    match table.get("version") {
+        None => {
+            return Err(Error(format!(
+                "{name}: `version = {FORMAT_VERSION}` is missing (the format version of the file, required)"
+            )));
+        }
+        Some(toml::Value::Integer(v)) if *v == i64::from(FORMAT_VERSION) => {}
+        Some(toml::Value::Integer(v)) if *v > i64::from(FORMAT_VERSION) => {
+            return Err(Error(format!(
+                "{name}: version {v} needs a newer FILia (this is {}, which reads version {FORMAT_VERSION})",
+                filia_core::VERSION
+            )));
+        }
+        Some(v) => {
+            return Err(Error(format!(
+                "{name}: version: {v} is not a format version (use version = {FORMAT_VERSION})"
+            )));
+        }
+    }
+    let c: Config = toml::from_str(text).map_err(|e| describe(&e, text, name))?;
+    c.check_values()
+        .map_err(|m| Error(format!("{name}: {m}")))?;
+    Ok(c)
+}
+
+/// Reads and parses a configuration file; relative paths in it are resolved
+/// against its folder. Also returns the SHA-256 of the file's bytes.
+pub fn load_file(path: &Path) -> Result<(Config, String), Error> {
+    let name = path.display().to_string();
+    let bytes = std::fs::read(path).map_err(|e| Error(format!("cannot read {name}: {e}")))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| Error(format!("{name}: not UTF-8 text")))?;
+    let mut c = parse(text, &name)?;
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let base = abs.parent().unwrap_or(Path::new("/"));
+    c.resolve_paths(base);
+    Ok((c, hex(&Sha256::digest(&bytes))))
+}
+
+/// `./filia.toml` in `dir`, if there is one.
+pub fn discover(dir: &Path) -> Option<PathBuf> {
+    let p = dir.join(DEFAULT_FILE);
+    p.is_file().then_some(p)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `p` with a leading `~/` expanded and, if relative, joined to `base`;
+/// `.` components are dropped.
+pub fn resolve_path(p: &Path, base: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let expanded = match (s.strip_prefix("~/").or(s.strip_prefix("~\\")), s == "~") {
+        (Some(rest), _) => home_dir().map(|h| h.join(rest)),
+        (None, true) => home_dir(),
+        _ => None,
+    }
+    .unwrap_or_else(|| p.to_path_buf());
+    let joined = if expanded.is_absolute() {
+        expanded
+    } else {
+        base.join(expanded)
+    };
+    joined
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect()
+}
+
+/// A memory limit as container engines take it: digits with an optional
+/// b/k/m/g unit, or "none".
+fn valid_memory(s: &str) -> bool {
+    if s == "none" {
+        return true;
+    }
+    let digits = s.trim_end_matches(|c: char| "bkmgBKMG".contains(c));
+    s.len() - digits.len() <= 1
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
+impl Config {
+    /// Range checks that serde's types cannot express.
+    fn check_values(&self) -> Result<(), String> {
+        if self.output.keep == 0 {
+            return Err("output.keep: must be at least 1 (the current result)".into());
+        }
+        if self.scan.prefix_size == 0 || self.scan.prefix_size > filia_core::MAX_PREFIX_SIZE {
+            return Err(format!(
+                "scan.prefix_size: must be between 1 and {} bytes",
+                filia_core::MAX_PREFIX_SIZE
+            ));
+        }
+        if !self.serve.bind.is_loopback() {
+            return Err(format!(
+                "serve.bind: {} is not a loopback address; the live page of a scan is local only (127.0.0.1 or ::1)",
+                self.serve.bind
+            ));
+        }
+        let t = self.inspect.temp_limit;
+        if t != 0 && t < MIN_TEMP_LIMIT {
+            return Err(format!(
+                "inspect.temp_limit: {t} bytes is too small (at least 1MiB, or 0 = no limit; a number is bytes, use e.g. \"64GiB\")"
+            ));
+        }
+        for id in &self.inspect.yara.rulesets {
+            if id.is_empty()
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            {
+                return Err(format!(
+                    "inspect.yara.rulesets: {id:?} is not a rule set id (see `filia models list`)"
+                ));
+            }
+        }
+        let sb = &self.sandbox;
+        if !matches!(sb.engine.as_str(), "auto" | "podman" | "docker") {
+            return Err(format!(
+                "sandbox.engine: {:?} is not an engine (use \"auto\", \"podman\" or \"docker\")",
+                sb.engine
+            ));
+        }
+        let name = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        };
+        if !name(&sb.runtime) {
+            return Err(format!(
+                "sandbox.runtime: {:?} is not a runtime name (\"auto\", \"kata\", \"runsc\", \"runc\", …)",
+                sb.runtime
+            ));
+        }
+        for t in &sb.tools {
+            if !SANDBOX_TOOLS.contains(&t.as_str()) {
+                return Err(format!(
+                    "sandbox.tools: unknown program {t:?} (use {})",
+                    SANDBOX_TOOLS.join(", ")
+                ));
+            }
+        }
+        for r in &sb.also_rules {
+            let id = r.strip_suffix('*').unwrap_or(r);
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(format!(
+                    "sandbox.also_rules: {r:?} is not a rule id (e.g. \"FM-063\", or \"FM-06*\" for every id that starts so)"
+                ));
+            }
+        }
+        if sb.timeout == 0 {
+            return Err("sandbox.timeout: must be at least 1 second".into());
+        }
+        if !valid_memory(&sb.memory) {
+            return Err(format!(
+                "sandbox.memory: {:?} is not a memory limit (e.g. \"2g\", \"512m\", or \"none\")",
+                sb.memory
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolves relative paths (and `~/`) against `base`: the folder of the
+    /// configuration file, or the current folder for defaults and `--set`.
+    /// Absolute paths are kept, so this can be applied again.
+    pub fn resolve_paths(&mut self, base: &Path) {
+        for p in self
+            .scan
+            .paths
+            .iter_mut()
+            .chain(self.scan.exclude_from.iter_mut())
+            .chain(self.inspect.rules.iter_mut())
+        {
+            *p = resolve_path(p, base);
+        }
+        if self.output.file.as_os_str() != "-" {
+            self.output.file = resolve_path(&self.output.file, base);
+        }
+    }
+
+    /// Applies one `--set KEY=VALUE`. The value is TOML (`true`, `3`,
+    /// `["a", "b"]`, `"text"`); anything that is not valid TOML is taken as a
+    /// string, so `--set inspect.scope=all` works. Relative paths in the value
+    /// are resolved against `base`.
+    pub fn apply_set(&mut self, set: &str, base: &Path) -> Result<(), Error> {
+        let fail = |m: String| Error(format!("--set {set}: {m}"));
+        let (key, value) = set
+            .split_once('=')
+            .ok_or_else(|| fail("use KEY=VALUE, e.g. inspect.enabled=true".into()))?;
+        let key = key.trim();
+        if !KEYS.contains(&key) {
+            return Err(fail(match suggest(key, KEYS) {
+                Some(s) => format!("unknown key `{key}` (did you mean `{s}`?)"),
+                None => format!("unknown key `{key}` (see `filia config init` for all keys)"),
+            }));
+        }
+        if TABLES.contains(&key) {
+            return Err(fail(format!(
+                "`{key}` is a table; set its keys one by one, e.g. {key}.…=…"
+            )));
+        }
+        let value = value.trim();
+        let value = toml::from_str::<toml::Table>(&format!("v = {value}"))
+            .ok()
+            .and_then(|mut t| t.remove("v"))
+            .unwrap_or_else(|| toml::Value::String(value.to_string()));
+        let mut root = toml::Table::try_from(&*self).map_err(|e| fail(e.to_string()))?;
+        let mut parts: Vec<&str> = key.split('.').collect();
+        let last = parts.pop().unwrap_or(key);
+        let mut t = &mut root;
+        for p in parts {
+            t = t
+                .entry(p)
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .ok_or_else(|| fail(format!("{p} is not a table")))?;
+        }
+        t.insert(last.to_string(), value);
+        let mut c: Config = toml::Value::Table(root)
+            .try_into()
+            .map_err(|e: toml::de::Error| fail(format!("{key}: {}", e.message().trim_end())))?;
+        if c.version != FORMAT_VERSION {
+            return Err(fail(format!("only version {FORMAT_VERSION} is supported")));
+        }
+        c.check_values().map_err(fail)?;
+        c.resolve_paths(base);
+        *self = c;
+        Ok(())
+    }
+
+    /// The canonical TOML form: every key, in a fixed order.
+    pub fn to_toml(&self) -> String {
+        toml::to_string(self).expect("a configuration serializes")
+    }
+
+    /// SHA-256 of everything that can change results: the canonical form
+    /// without `[output]`, `[serve]` and `[performance]`.
+    pub fn sha256(&self) -> String {
+        #[derive(Serialize)]
+        struct Results<'a> {
+            version: u32,
+            scan: &'a Scan,
+            inspect: &'a Inspect,
+            sandbox: &'a Sandbox,
+        }
+        let t = toml::to_string(&Results {
+            version: self.version,
+            scan: &self.scan,
+            inspect: &self.inspect,
+            sandbox: &self.sandbox,
+        })
+        .expect("a configuration serializes");
+        hex(&Sha256::digest(t.as_bytes()))
+    }
+
+    /// SHA-256 of the `[inspect]` table and the names of the loaded rulesets.
+    pub fn inspect_sha256(&self, rulesets: &[String]) -> String {
+        let mut t = toml::to_string(&self.inspect).expect("a configuration serializes");
+        for r in rulesets {
+            t.push_str("\nruleset ");
+            t.push_str(r);
+        }
+        hex(&Sha256::digest(t.as_bytes()))
+    }
+
+    /// The exclude patterns: `scan.exclude` and the lines of the
+    /// `scan.exclude_from` files.
+    pub fn exclude_patterns(&self) -> Result<Vec<String>, Error> {
+        let mut v = self.scan.exclude.clone();
+        for f in &self.scan.exclude_from {
+            let text = std::fs::read_to_string(f).map_err(|e| {
+                Error(format!(
+                    "scan.exclude_from: cannot read {}: {e}",
+                    f.display()
+                ))
+            })?;
+            v.extend(text.lines().map(str::to_string));
+        }
+        Ok(v)
+    }
+
+    /// Every check possible without scanning (except loading the rules, which
+    /// the caller does when it needs them): the folders exist, the exclude
+    /// patterns compile, the sandbox selection has what it needs, the
+    /// reserved tables are at their defaults. Returns all problems, not only
+    /// the first.
+    pub fn validate(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.scan.paths.is_empty() {
+            v.push(
+                "scan.paths: no folders to scan (give PATHS on the command line or set scan.paths)"
+                    .to_string(),
+            );
+        }
+        for p in &self.scan.paths {
+            if !p.exists() {
+                v.push(format!("scan.paths: {} does not exist", p.display()));
+            }
+        }
+        match self.exclude_patterns() {
+            Ok(pats) => {
+                if let Err(e) = filia_core::exclude::Excluder::new(&pats) {
+                    v.push(format!("scan.exclude: {e}"));
+                }
+            }
+            Err(e) => v.push(e.0),
+        }
+        for p in &self.inspect.rules {
+            if !p.exists() {
+                v.push(format!("inspect.rules: {} does not exist", p.display()));
+            }
+        }
+        if self.sandbox.enabled
+            && self.sandbox.select == SandboxSelect::Suspicious
+            && !self.inspect.enabled
+        {
+            v.push(
+                "sandbox.select = \"suspicious\" needs the static findings: set inspect.enabled = true, or select \"containers\" or \"all\""
+                    .to_string(),
+            );
+        }
+        v.extend(self.reserved());
+        v
+    }
+
+    /// Reserved keys set to anything but their defaults.
+    pub fn reserved(&self) -> Vec<String> {
+        let later = "is not available in this version of FILia";
+        let mut v = Vec::new();
+        let i = &self.inspect;
+        if i.magika.enabled {
+            v.push(format!(
+                "inspect.magika.enabled {later} (the model comes with `filia models`, planned)"
+            ));
+        }
+        if i.model.enabled {
+            v.push(format!("inspect.model.enabled {later} (stage 4, planned)"));
+        }
+        v
+    }
+}
+
+/// The starting points of `filia config init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    /// Duplicates only (the defaults).
+    Duplicates,
+    /// Duplicates and the anomaly checks of photos, videos, PDFs and archives.
+    Inspect,
+    /// Every file checked by content, archives opened.
+    Thorough,
+}
+
+const TEMPLATE: &str = include_str!("template.toml");
+
+/// The commented configuration file of `filia config init --preset …`.
+pub fn template(preset: Preset) -> String {
+    let (enabled, scope, open) = match preset {
+        Preset::Duplicates => (false, "media", false),
+        Preset::Inspect => (true, "media", false),
+        Preset::Thorough => (true, "all", true),
+    };
+    TEMPLATE
+        .replace("{{enabled}}", &enabled.to_string())
+        .replace("{{scope}}", scope)
+        .replace("{{open_archives}}", &open.to_string())
+}
+
+#[cfg(test)]
+mod tests;

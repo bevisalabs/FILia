@@ -159,7 +159,7 @@ fn mistakes_in_a_checkout_are_reported_clearly() {
     };
     case(
         "ruleset.toml",
-        "min_filia = \"0.1.2\"",
+        "min_filia = \"0.1.5\"",
         "min_filia = \"99.0.0\"",
         "needs FILia 99.0.0 or newer",
     );

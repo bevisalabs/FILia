@@ -25,6 +25,7 @@ fn rescan(t: &Tree, o: &ScanOptions, prev: &ScanReport) -> ScanReport {
 fn result_of(r: &ScanReport) -> serde_json::Value {
     let mut v = serde_json::to_value(r).unwrap();
     v["started_ns"] = serde_json::Value::Null;
+    v["finished_ns"] = serde_json::Value::Null;
     v["changes"] = serde_json::Value::Null;
     for f in v["files"].as_array_mut().unwrap() {
         f.as_object_mut().unwrap().remove("change");
@@ -289,6 +290,9 @@ fn rescans_can_be_chained() {
 fn files_written_just_before_the_previous_scan_are_read_again() {
     // no aging: every file was modified within the racy window of the first scan
     let lib = generate_library(5, 1);
+    // generating the tree can take longer than the racy window on slow
+    // machines (Windows CI): make every file brand new right before the scan
+    lib.tree.touch_all();
     let o = ScanOptions::default();
     let first = scan(&lib.tree, &o);
     let re = rescan(&lib.tree, &o, &first);

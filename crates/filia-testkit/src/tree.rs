@@ -192,6 +192,15 @@ impl Tree {
         }
     }
 
+    /// Gives every file the current time as its mtime, as if all had just
+    /// been written (however long creating the tree took).
+    pub fn touch_all(&self) {
+        let now = std::time::SystemTime::now();
+        for p in walk(&self.root) {
+            set_mtime(&p, now);
+        }
+    }
+
     /// Overwrites `rel` in place, keeping its size, then gives it its old mtime
     /// back, like a tool that restores timestamps after editing.
     pub fn edit_keeping_mtime(&self, rel: impl AsRef<Path>, offset: usize) {

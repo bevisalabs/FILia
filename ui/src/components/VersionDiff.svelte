@@ -158,7 +158,7 @@
 
   {#if source.mode !== "server"}
     <p class="rounded-xl border p-4 text-sm" style="background:var(--n-panel);border-color:var(--n-line)" data-testid="no-bytes">
-      The byte comparison reads the files, so it works in <code class="font-mono">filia serve</code> and <code class="font-mono">filia manager</code>, not in an exported page.
+      The byte comparison reads the files, so it works in <code class="font-mono">filia serve</code>, not in an exported page.
     </p>
   {:else if ref}
     <div class="flex flex-wrap gap-x-5 gap-y-2 text-xs">

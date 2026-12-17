@@ -7,9 +7,11 @@ export interface State {
   loginUrl: string;
   origin: string;
   exportFile: string;
+  /** Export of a result without a stored configuration (as FILia 0.1 wrote them). */
+  oldExportFile: string;
+  /** The first scan, whose configuration the served rescan repeats. */
+  first: string;
   pid: number;
-  /** `filia manager` with the watches "library" and "docs". */
-  manager: { loginUrl: string; origin: string; pid: number };
   /** first_path of the first rows per groups query string, from the server API (SQL). */
   groupLists: Record<string, string[]>;
 }

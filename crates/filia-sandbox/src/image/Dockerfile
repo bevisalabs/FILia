@@ -1,5 +1,5 @@
-# FILia sandbox image: the real programs that people use to open archives and
-# PDFs, plus strace to record what they do. Built once with
+# FILia sandbox image: the real programs that people use to open archives,
+# PDFs, photos, videos and audio, plus strace to record what they do. Built once with
 # `filia sandbox build` (the only step that needs a network connection);
 # every run afterwards uses the local image with --network=none.
 FROM ubuntu:24.04
@@ -7,6 +7,7 @@ RUN sed -i 's/^Components: main restricted$/Components: main restricted universe
  && apt-get update -q \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
       7zip unrar libarchive-tools unzip poppler-utils strace file \
+      ffmpeg imagemagick libimage-exiftool-perl libjpeg-turbo-progs \
  && rm -rf /var/lib/apt/lists/*
 # An unprivileged user with a home full of canaries: files that malware likes
 # to plant or change. They are writable on purpose, so that an attempt lands
@@ -20,8 +21,8 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -u 1000 -s /bin/sh sandbox \
  && echo '# FILia canary' >> /home/sandbox/.profile \
  && chown -R sandbox:sandbox /home/sandbox /sandbox/out \
  && chmod 0755 /sandbox/in
-COPY --chmod=0755 run launch /opt/filia/
+COPY --chmod=0755 run launch contents open-one /opt/filia/
 LABEL org.opencontainers.image.title="filia-sandbox" \
-      org.opencontainers.image.description="Opens archives and PDFs with the real programs for FILia, under strace"
+      org.opencontainers.image.description="Opens archives, PDFs and media with the real programs for FILia, under strace"
 USER sandbox
 WORKDIR /sandbox/out

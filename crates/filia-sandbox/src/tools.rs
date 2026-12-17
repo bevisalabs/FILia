@@ -16,6 +16,13 @@ pub enum Kind {
     Xz,
     Zstd,
     Pdf,
+    Jpeg,
+    /// PNG, GIF, WebP, TIFF, BMP, HEIF/AVIF, ICO.
+    Image,
+    /// MP4/MOV, Matroska/WebM, AVI, FLV, MPEG.
+    Video,
+    /// MP3, FLAC, Ogg, WAV.
+    Audio,
     Other,
 }
 
@@ -31,6 +38,10 @@ impl Kind {
             Kind::Xz => "xz",
             Kind::Zstd => "zstd",
             Kind::Pdf => "pdf",
+            Kind::Jpeg => "jpeg",
+            Kind::Image => "image",
+            Kind::Video => "video",
+            Kind::Audio => "audio",
             Kind::Other => "other",
         }
     }
@@ -47,6 +58,10 @@ impl Kind {
             Kind::Xz => "input.xz",
             Kind::Zstd => "input.zst",
             Kind::Pdf => "input.pdf",
+            Kind::Jpeg => "input.jpg",
+            Kind::Image => "input.img",
+            Kind::Video => "input.video",
+            Kind::Audio => "input.audio",
             Kind::Other => "input.bin",
         }
     }
@@ -70,6 +85,38 @@ pub fn sniff(head: &[u8]) -> Kind {
         Kind::Xz
     } else if starts(b"\x28\xb5\x2f\xfd") {
         Kind::Zstd
+    } else if starts(b"\xff\xd8\xff") {
+        Kind::Jpeg
+    } else if starts(b"\x89PNG\r\n\x1a\n")
+        || starts(b"GIF87a")
+        || starts(b"GIF89a")
+        || (starts(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
+        || starts(b"II*\0")
+        || starts(b"MM\0*")
+        || starts(b"BM")
+        || starts(b"\0\0\x01\0")
+        || (head.get(4..8) == Some(b"ftyp")
+            && head
+                .get(8..12)
+                .is_some_and(|b| [&b"heic"[..], b"heix", b"mif1", b"msf1", b"avif"].contains(&b)))
+    {
+        Kind::Image
+    } else if head.get(4..8) == Some(b"ftyp")
+        || starts(b"\x1a\x45\xdf\xa3")
+        || (starts(b"RIFF") && head.get(8..12) == Some(b"AVI "))
+        || starts(b"FLV\x01")
+        || starts(b"\0\0\x01\xba")
+        || starts(b"\0\0\x01\xb3")
+    {
+        Kind::Video
+    } else if starts(b"ID3")
+        || starts(b"\xff\xfb")
+        || starts(b"\xff\xf3")
+        || starts(b"fLaC")
+        || starts(b"OggS")
+        || (starts(b"RIFF") && head.get(8..12) == Some(b"WAVE"))
+    {
+        Kind::Audio
     } else if head.len() >= 5
         && head[..head.len().min(1024)]
             .windows(5)
@@ -134,7 +181,59 @@ pub fn all() -> Vec<Tool> {
         Tool::new("unrar", &["unrar", "x", "-o+", "-y", "{in}"], &[]),
         Tool::new("pdfdetach", &["pdfdetach", "-saveall", "{in}"], &[]),
         Tool::new("pdftotext", &["pdftotext", "{in}", "text.txt"], &[]),
+        // photos, videos and audio: the decoders behind most viewers and
+        // thumbnailers, each decoding the whole file
+        Tool::new("djpeg", &["djpeg", "-outfile", "decoded.ppm", "{in}"], &[]),
+        Tool::new("imagemagick", &["identify", "-verbose", "--", "{in}"], &[]),
+        Tool::new("exiftool", &["exiftool", "--", "{in}"], &[]),
+        Tool::new(
+            "ffmpeg",
+            &[
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                "file:{in}",
+                "-f",
+                "null",
+                "-",
+            ],
+            &[],
+        ),
+        Tool::new(
+            "ffprobe",
+            &[
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_format",
+                "-show_streams",
+                "file:{in}",
+            ],
+            &[],
+        ),
     ]
+}
+
+/// The files an earlier run extracted (copied into `/sandbox/in/out`),
+/// each opened with the programs for its type, archives inside them again
+/// (`open-one` in the image).
+pub fn contents() -> Tool {
+    let helpers = [
+        "/usr/bin/find",
+        "/opt/filia/open-one",
+        "/usr/bin/file",
+        "/usr/bin/mktemp",
+        "/usr/bin/bsdtar",
+        "/usr/bin/djpeg",
+        "/usr/bin/identify",
+        "/usr/bin/exiftool",
+        "/usr/bin/ffmpeg",
+        "/usr/bin/ffprobe",
+        "/usr/bin/pdftotext",
+    ];
+    Tool::new("contents", &["/opt/filia/contents", "{in}"], &helpers)
 }
 
 /// The programs that open `kind`, most used first.
@@ -145,6 +244,9 @@ pub fn for_kind(kind: Kind) -> Vec<Tool> {
         Kind::Rar => &["unrar", "bsdtar"],
         Kind::Tar | Kind::Gzip | Kind::Bzip2 | Kind::Xz | Kind::Zstd => &["bsdtar", "7z"],
         Kind::Pdf => &["pdfdetach", "pdftotext"],
+        Kind::Jpeg => &["djpeg", "imagemagick", "exiftool", "ffmpeg"],
+        Kind::Image => &["imagemagick", "exiftool", "ffmpeg"],
+        Kind::Video | Kind::Audio => &["ffprobe", "ffmpeg", "exiftool"],
         Kind::Other => &["7z", "bsdtar"],
     };
     let all = all();
@@ -167,6 +269,12 @@ mod tests {
         tar[257..262].copy_from_slice(b"ustar");
         assert_eq!(sniff(&tar), Kind::Tar);
         assert_eq!(sniff(b"hello"), Kind::Other);
+        assert_eq!(sniff(b"\xff\xd8\xff\xe0"), Kind::Jpeg);
+        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n"), Kind::Image);
+        assert_eq!(sniff(b"\0\0\0\x18ftypheic"), Kind::Image);
+        assert_eq!(sniff(b"\0\0\0\x18ftypisom"), Kind::Video);
+        assert_eq!(sniff(b"ID3\x04"), Kind::Audio);
+        assert_eq!(for_kind(Kind::Jpeg)[0].name, "djpeg");
         assert_eq!(for_kind(Kind::Rar)[0].name, "unrar");
         let t = Tool::custom(&["sh".into(), "-c".into(), "cat {in}".into()]);
         assert_eq!(t.command("/x"), ["sh", "-c", "cat /x"]);

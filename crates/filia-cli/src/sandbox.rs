@@ -15,8 +15,9 @@ pub struct SandboxArgs {
 
 #[derive(clap::Args)]
 struct EngineArgs {
-    /// Container engine: podman or docker (default: podman if installed, else
-    /// docker; or $FILIA_SANDBOX_ENGINE).
+    /// Container engine: docker or podman. Default: docker when Kata
+    /// Containers is installed (Kata does not support Podman), else podman if
+    /// it answers, else docker; or $FILIA_SANDBOX_ENGINE.
     #[arg(long, value_name = "PROGRAM")]
     engine: Option<String>,
 }
@@ -137,33 +138,6 @@ fn severity(s: &str) -> Result<Severity, String> {
     Severity::parse(s).ok_or_else(|| format!("{s:?}: use info, low, medium or high"))
 }
 
-/// A program on PATH (the engine runs on this machine, so its shims are here too).
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
-}
-
-/// The strongest runtime available: a VM per run (Kata Containers), then
-/// gVisor; registered runtimes by name, shims found on PATH by their
-/// containerd runtime type (which Docker accepts without registration).
-fn default_runtime(registered: &[String]) -> Option<String> {
-    let has = |n: &str| registered.iter().any(|r| r == n);
-    for n in ["kata", "kata-runtime", "kata-qemu", "kata-clh", "kata-fc"] {
-        if has(n) {
-            return Some(n.to_string());
-        }
-    }
-    if on_path("containerd-shim-kata-v2") {
-        return Some("io.containerd.kata.v2".into());
-    }
-    for n in ["runsc", "gvisor"] {
-        if has(n) {
-            return Some(n.to_string());
-        }
-    }
-    on_path("containerd-shim-runsc-v1").then(|| "io.containerd.runsc.v1".into())
-}
-
 fn engine(args: &EngineArgs) -> Result<Engine> {
     match Engine::find(args.engine.as_deref()) {
         Some(e) => Ok(e),
@@ -252,27 +226,49 @@ pub fn sandbox(args: SandboxArgs) -> Result<()> {
     }
 }
 
+/// The settings of a sandbox run, from the command line or `[sandbox]`.
+pub struct Settings<'a> {
+    pub engine: Option<&'a str>,
+    pub runtime: Option<&'a str>,
+    pub allow_shared_kernel: bool,
+    pub tools: &'a [String],
+    pub timeout: u64,
+    pub memory: &'a str,
+    /// Bytes; 0 = no limit.
+    pub disk: u64,
+}
+
 fn options(o: &RunOpts, command: &[String]) -> Result<Options> {
-    let mut e = engine(&o.engine)?;
-    let status = filia_sandbox::check(Some(&e));
-    e.runtime = match o.runtime.as_deref() {
-        Some("default") => None,
-        Some(r) => Some(r.to_string()),
-        // strongest available first: a VM per container (Kata Containers),
-        // then gVisor's user-space kernel
-        None => default_runtime(&status.runtimes),
-    };
+    let mut opts = build(&Settings {
+        engine: o.engine.engine.as_deref(),
+        runtime: o.runtime.as_deref(),
+        allow_shared_kernel: o.allow_shared_kernel,
+        tools: &o.tools,
+        timeout: o.timeout,
+        memory: &o.memory,
+        disk: o.disk << 30,
+    })?;
+    if !command.is_empty() {
+        opts.tools.insert(0, Tool::custom(command));
+    }
+    Ok(opts)
+}
+
+/// Checks the engine, runtime and image, and says what is weaker than a VM
+/// per run (on stderr).
+pub fn build(s: &Settings) -> Result<Options> {
+    let (e, status) = filia_sandbox::choose(s.engine, s.runtime).map_err(anyhow::Error::msg)?;
     if status.rootless == Some(false) {
         eprintln!(
             "Warning: {} runs as root here: a program that escaped its container would be root on this machine. Prefer rootless podman or rootless Docker.",
             e.program
         );
     }
-    let vm = e.runtime.as_deref().is_some_and(|r| r.contains("kata"));
-    if !vm && !o.allow_shared_kernel {
+    let vm = e.runtime.as_deref().is_some_and(filia_sandbox::is_kata);
+    if !vm && !s.allow_shared_kernel {
         bail!(
             "no VM per run available: install Kata Containers on this analysis machine, \
-             or pass --allow-shared-kernel to run on {} anyway",
+             or allow the shared kernel (--allow-shared-kernel, sandbox.allow_shared_kernel) to run on {} anyway",
             e.runtime
                 .as_deref()
                 .map_or("the host kernel".to_string(), |r| format!(
@@ -295,14 +291,11 @@ fn options(o: &RunOpts, command: &[String]) -> Result<Options> {
         );
     }
     let mut opts = Options::new(e);
-    opts.timeout = Duration::from_secs(o.timeout.max(1));
-    opts.memory = (o.memory != "none").then(|| o.memory.clone());
-    opts.disk = (o.disk > 0).then_some(o.disk << 30);
-    if !command.is_empty() {
-        opts.tools.push(Tool::custom(command));
-    }
+    opts.timeout = Duration::from_secs(s.timeout.max(1));
+    opts.memory = (s.memory != "none").then(|| s.memory.to_string());
+    opts.disk = (s.disk > 0).then_some(s.disk);
     let all = filia_sandbox::tools::all();
-    for name in &o.tools {
+    for name in s.tools {
         match all.iter().find(|t| &t.name == name) {
             Some(t) => opts.tools.push(t.clone()),
             None => bail!(
@@ -315,6 +308,97 @@ fn options(o: &RunOpts, command: &[String]) -> Result<Options> {
         }
     }
     Ok(opts)
+}
+
+/// The sandbox add-on as phase 5 of a scan.
+pub struct AddOn {
+    pub opts: Options,
+    pub parallel: usize,
+}
+
+impl AddOn {
+    /// From `[sandbox]`; fails when no engine, runtime or image is usable.
+    pub fn from_config(c: &filia_config::Sandbox) -> Result<Self> {
+        let opts = build(&Settings {
+            engine: Some(c.engine.as_str()),
+            runtime: Some(c.runtime.as_str()),
+            allow_shared_kernel: c.allow_shared_kernel,
+            tools: &c.tools,
+            timeout: c.timeout,
+            memory: &c.memory,
+            disk: c.disk,
+        })?;
+        let parallel = if c.parallel == 0 {
+            std::thread::available_parallelism().map_or(2, |n| n.get())
+        } else {
+            c.parallel
+        };
+        Ok(Self { opts, parallel })
+    }
+}
+
+impl crate::phase5::Runner for AddOn {
+    fn name(&self) -> String {
+        match &self.opts.engine.runtime {
+            Some(r) => format!("{} ({r})", self.opts.engine.program),
+            None => self.opts.engine.program.clone(),
+        }
+    }
+
+    fn ruleset(&self) -> Option<(String, String)> {
+        Some((filia_sandbox::RULESET.to_string(), filia_sandbox::ruleset()))
+    }
+
+    fn rules(&self, found: &[filia_core::Finding]) -> Vec<filia_core::RuleInfo> {
+        filia_sandbox::rule_infos(found)
+    }
+
+    fn run(
+        &self,
+        report: &filia_core::ScanReport,
+        files: &[filia_core::SandboxFile],
+    ) -> Result<Vec<filia_core::Finding>> {
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .map(|f| report.files[f.file].path.clone())
+            .collect();
+        let total = paths.len();
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let outcomes = filia_sandbox::pool::run_all(&paths, &self.opts, self.parallel, &|o| {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let worst = o
+                .report
+                .as_ref()
+                .and_then(|r| r.worst())
+                .map_or("nothing remarkable", |s| s.as_str());
+            eprintln!(
+                "  sandbox [{n}/{total}] {}: {worst}",
+                filia_sandbox::safe(&o.path.display().to_string()),
+            );
+            for e in &o.errors {
+                eprintln!("    {}", filia_sandbox::safe(e));
+            }
+        });
+        let mut found = Vec::new();
+        let mut opened = 0usize;
+        for o in &outcomes {
+            if let Some(r) = &o.report {
+                opened += 1;
+                found.extend(filia_sandbox::to_core(r, files[o.index].file));
+            }
+        }
+        if opened == 0 && total > 0 {
+            bail!(
+                "no file could be opened: {}",
+                outcomes
+                    .iter()
+                    .flat_map(|o| o.errors.first())
+                    .next()
+                    .map_or("unknown error".to_string(), |e| filia_sandbox::safe(e))
+            );
+        }
+        Ok(found)
+    }
 }
 
 fn open(a: OpenArgs) -> Result<()> {
@@ -355,151 +439,72 @@ fn run(a: RunArgs) -> Result<()> {
         .with_context(|| format!("cannot open {}", a.result.display()))?;
     let mut report = store.load_report().context("cannot read the result")?;
     drop(store);
-    let ruleset = filia_sandbox::RULESET;
-    let from_sandbox = |f: &filia_core::Finding, r: &filia_core::ScanReport| {
-        r.inspection.as_ref().is_some_and(|i| {
-            i.rules
-                .iter()
-                .any(|x| x.id == f.rule && x.ruleset.starts_with(ruleset))
-        })
+    if report.inspection.is_none() && a.select == Select::Suspicious {
+        eprintln!("Note: the result has no static findings (scan without inspection).");
+    }
+    // the same phase as `[sandbox]` in a scan, with the settings given here
+    let settings = filia_config::Sandbox {
+        enabled: true,
+        select: match a.select {
+            Select::Suspicious => filia_config::SandboxSelect::Suspicious,
+            Select::Containers => filia_config::SandboxSelect::Containers,
+            Select::All => filia_config::SandboxSelect::All,
+        },
+        min_severity: match a.min {
+            Severity::Info => filia_config::MinSeverity::Info,
+            Severity::Low => filia_config::MinSeverity::Low,
+            Severity::Medium => filia_config::MinSeverity::Medium,
+            Severity::High => filia_config::MinSeverity::High,
+        },
+        engine: a.run.engine.engine.clone().unwrap_or_else(|| "auto".into()),
+        runtime: a.run.runtime.clone().unwrap_or_else(|| "auto".into()),
+        allow_shared_kernel: a.run.allow_shared_kernel,
+        tools: a.run.tools.clone(),
+        timeout: a.run.timeout,
+        memory: a.run.memory.clone(),
+        disk: a.run.disk << 30,
+        parallel: a.run.parallel(),
+        ..filia_config::Sandbox::default()
     };
-    // the selection, by static findings and by content
-    let mut suspicious = vec![false; report.files.len()];
-    if let Some(i) = &report.inspection {
-        for f in &i.findings {
-            if f.severity >= a.min && !from_sandbox(f, &report) && f.file < suspicious.len() {
-                suspicious[f.file] = true;
-            }
-        }
-    } else if a.select != Select::All {
-        eprintln!("Note: the result has no static findings (scan without --inspect).");
-    }
-    let mut chosen: Vec<usize> = Vec::new();
-    let mut missing = 0u64;
-    for (id, file) in report.files.iter().enumerate() {
-        if file.size == 0 {
-            continue;
-        }
-        let pick = match a.select {
-            Select::All => true,
-            Select::Suspicious => suspicious[id],
-            Select::Containers => {
-                suspicious[id]
-                    || filia_sandbox::tools::sniff_file(&file.path)
-                        .is_ok_and(|k| k != filia_sandbox::Kind::Other)
-            }
-        };
-        if !pick {
-            continue;
-        }
-        if file.path.is_file() {
-            chosen.push(id);
-        } else {
-            missing += 1;
-        }
-    }
-    eprintln!(
-        "Selected {} file(s){}.",
-        chosen.len(),
-        if missing > 0 {
-            format!(" ({missing} more are no longer where the scan found them)")
-        } else {
-            String::new()
-        }
-    );
     if a.dry_run {
-        for id in &chosen {
+        let (matched, files) = crate::phase5::select(&report, &settings);
+        eprintln!("Selected {matched} file(s).");
+        for f in files {
             println!(
-                "{}",
-                filia_sandbox::safe(&report.files[*id].path.display().to_string())
+                "{}\t{}",
+                filia_sandbox::safe(&report.files[f.file].path.display().to_string()),
+                f.reason
             );
         }
         return Ok(());
     }
-    if chosen.is_empty() {
-        return Ok(());
-    }
-    let opts = options(&a.run, &[])?;
-    let paths: Vec<PathBuf> = chosen
-        .iter()
-        .map(|&id| report.files[id].path.clone())
-        .collect();
-    let total = paths.len();
-    let count = std::sync::atomic::AtomicUsize::new(0);
+    let runner = AddOn::from_config(&settings)?;
     let started = std::time::Instant::now();
-    let outcomes = filia_sandbox::pool::run_all(&paths, &opts, a.run.parallel(), &|o| {
-        let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let worst = o
-            .report
-            .as_ref()
-            .and_then(|r| r.worst())
-            .map_or("nothing remarkable", |s| s.as_str());
-        eprintln!(
-            "[{n}/{total}] {}: {}{}",
-            filia_sandbox::safe(&o.path.display().to_string()),
-            worst,
-            if o.errors.is_empty() {
-                ""
-            } else {
-                " (some programs could not run)"
-            }
-        );
-    });
-    // replace earlier sandbox findings of these files with the new ones
-    let mut new: Vec<filia_core::Finding> = Vec::new();
-    let mut errors = 0usize;
-    for o in &outcomes {
-        let id = chosen[o.index];
-        if let Some(r) = &o.report {
-            new.extend(filia_sandbox::to_core(r, id));
-        }
-        errors += o.errors.len();
-        for e in &o.errors {
-            eprintln!("  {}", filia_sandbox::safe(e));
-        }
-    }
-    let redone: std::collections::HashSet<usize> = chosen.iter().copied().collect();
-    let worst = new.iter().map(|f| f.severity).max();
-    let inspection = report.inspection.get_or_insert_with(Default::default);
-    let sandbox_rule = |id: &str, rules: &[filia_core::RuleInfo]| {
-        rules
-            .iter()
-            .any(|x| x.id == id && x.ruleset.starts_with(ruleset))
-    };
-    let rules_before = inspection.rules.clone();
-    inspection
-        .findings
-        .retain(|f| !(redone.contains(&f.file) && sandbox_rule(&f.rule, &rules_before)));
-    inspection.findings.extend(new);
-    inspection
-        .findings
-        .sort_by(|x, y| y.severity.cmp(&x.severity).then(x.file.cmp(&y.file)));
-    // the sandbox rules: those that still have findings
-    let all_sandbox: Vec<filia_core::Finding> = inspection
-        .findings
-        .iter()
-        .filter(|f| {
-            sandbox_rule(&f.rule, &rules_before)
-                || filia_sandbox::RULES.iter().any(|(id, _, _)| *id == f.rule)
-        })
-        .cloned()
-        .collect();
-    inspection.rules.retain(|x| !x.ruleset.starts_with(ruleset));
-    inspection
-        .rules
-        .extend(filia_sandbox::rule_infos(&all_sandbox));
-    let name = filia_sandbox::ruleset();
-    inspection.rulesets.retain(|r| !r.starts_with(ruleset));
-    inspection.rulesets.push(name);
+    crate::phase5::run(&mut report, &settings, Some(&runner));
     let out = a.output.clone().unwrap_or_else(|| a.result.clone());
     filia_store::write_report(&report, &out)
         .with_context(|| format!("cannot write {}", out.display()))?;
+    let p = report.sandbox.as_ref();
     eprintln!(
-        "Opened {total} file(s) in {:.0} s; {} program run(s) failed. Findings added to {}.",
+        "{} ({:.0} s). Result: {}.",
+        p.map_or("", |p| p.message.as_str()),
         started.elapsed().as_secs_f64(),
-        errors,
         out.display()
     );
+    if p.is_some_and(|p| p.status == "failed") {
+        bail!("the sandbox failed");
+    }
+    let opened: std::collections::HashSet<filia_core::FileId> =
+        p.iter().flat_map(|p| &p.files).map(|f| f.file).collect();
+    let worst = report
+        .inspection
+        .iter()
+        .flat_map(|i| &i.findings)
+        .filter(|f| {
+            opened.contains(&f.file) && filia_sandbox::RULES.iter().any(|(id, _, _)| *id == f.rule)
+        })
+        .map(|f| f.severity)
+        .max();
     if let (Some(limit), Some(w)) = (a.fail_on, worst)
         && w >= limit
     {

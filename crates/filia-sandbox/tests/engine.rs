@@ -39,12 +39,16 @@ fn harmless_tar_is_quiet() {
     std::fs::write(&p, bytes).unwrap();
     let r = filia_sandbox::open(&p, &opts).unwrap();
     assert_eq!(r.kind, "tar");
-    assert_eq!(r.runs.len(), 2, "{:?}", r.runs);
+    // bsdtar and 7z, and the extracted file opened once more ("contents")
+    assert_eq!(r.runs.len(), 3, "{:?}", r.runs);
     assert!(
-        r.runs.iter().all(|x| x.extracted == 1 && x.syscalls > 0),
+        r.runs
+            .iter()
+            .all(|x| x.syscalls > 0 && (x.extracted == 1 || x.tool == "contents")),
         "{:?}",
         r.runs
     );
+    assert!(r.runs.iter().any(|x| x.tool == "contents"));
     assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
 
@@ -136,8 +140,59 @@ fn pool_runs_files_in_parallel() {
     assert_eq!(seen.into_inner(), 5);
     for o in &out[..4] {
         let r = o.report.as_ref().expect("a report");
-        assert_eq!(r.runs.len(), 2, "{:?}", o.errors);
+        assert_eq!(r.runs.len(), 3, "{:?}", o.errors);
         assert!(r.findings.is_empty(), "{:?}", r.findings);
     }
     assert!(out[4].report.is_none() && !out[4].errors.is_empty());
+}
+
+#[test]
+fn files_inside_an_archive_are_opened_too() {
+    let Some(opts) = ready() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    // a tar with a symlink out of the folder, inside a tar
+    let mut inner = Vec::new();
+    let mut h = tar::header("evil", 0, 1000, 0).unwrap();
+    h[156] = b'2';
+    h[157..157 + 21].copy_from_slice(b"/home/sandbox/.bashrc");
+    let sum: u32 = h
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            if (148..156).contains(&i) {
+                32
+            } else {
+                u32::from(*b)
+            }
+        })
+        .sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    inner.extend_from_slice(&h);
+    inner.extend_from_slice(&[0u8; 1024]);
+    let mut outer = Vec::new();
+    tar::write_one(
+        &mut outer,
+        "inner.tar",
+        inner.len() as u64,
+        1000,
+        &mut &inner[..],
+    )
+    .unwrap();
+    let p = dir.path().join("outer.tar");
+    std::fs::write(&p, outer).unwrap();
+    let mut o = opts.clone();
+    o.tools = vec![
+        filia_sandbox::tools::all()
+            .into_iter()
+            .find(|t| t.name == "bsdtar")
+            .unwrap(),
+    ];
+    let r = filia_sandbox::open(&p, &o).unwrap();
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.signal == "sandbox:link-out" && f.tool == "contents"),
+        "{:?}",
+        r.findings
+    );
 }
