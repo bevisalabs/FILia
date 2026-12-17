@@ -619,6 +619,106 @@ fn scan_with_the_inspection_add_on() {
     assert!(stderr(&o).contains("inspect.rules"), "{}", stderr(&o));
 }
 
+/// A tar file (ustar) with one file.
+fn tar_with(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[148..156].copy_from_slice(b"        ");
+    h[156] = b'0';
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut t = h.to_vec();
+    t.extend_from_slice(data);
+    t.resize(t.len().div_ceil(512) * 512 + 1024, 0);
+    t
+}
+
+#[test]
+fn temp_limit_is_a_configuration_key_and_features_streams_members_first() {
+    let lib = generate_library(63, 1);
+    lib.tree
+        .write("Downloads/photos.tar", &tar_with("a/invoice.jpg", DJVU_JPG));
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("r.json");
+    // no flag any more: the configuration key
+    let o = scan_to(lib.tree.root(), &out, &["--temp-limit", "2"]);
+    assert!(!o.status.success());
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &[
+            "-q",
+            "--set",
+            "inspect.enabled=true",
+            "--set",
+            "inspect.open_archives=true",
+            "--set",
+            "inspect.temp_limit=\"2GiB\"",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let r = read_report(&out);
+    let sets = r["inspection"]["rulesets"].to_string();
+    assert!(sets.contains("setting:temp-limit=2048MiB"), "{sets}");
+    assert!(
+        r["config"]["toml"]
+            .as_str()
+            .unwrap()
+            .contains("temp_limit = 2147483648"),
+        "{}",
+        r["config"]["toml"]
+    );
+    // the finding inside the archive says where it is
+    assert!(
+        r["inspection"]["findings"]
+            .to_string()
+            .contains("invoice.jpg")
+    );
+    // a bare number is bytes: refused as surely meant otherwise
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &["--force", "--set", "inspect.temp_limit=64"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("inspect.temp_limit"), "{}", stderr(&o));
+
+    // features: the lines of the files inside come before the file's own
+    let o = filia()
+        .args([
+            "features",
+            "--no-config",
+            "--set",
+            "inspect.open_archives=true",
+        ])
+        .arg(lib.tree.path("Downloads/photos.tar"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{}", stdout(&o));
+    assert_eq!(lines[0]["inside"][0], "a/invoice.jpg");
+    assert_eq!(lines[1]["inside"].as_array().unwrap().len(), 0);
+    // and fails when anything could not be read
+    let o = filia()
+        .args(["features", "--no-config"])
+        .arg(lib.tree.path("Downloads/photos.tar"))
+        .arg(lib.tree.path("no-such-file"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}
+
 // ---------------------------------------------------------------------------
 // scan configuration files
 
@@ -1040,7 +1140,8 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
     assert_eq!(files.len(), 2, "{p}");
     // the most severe first
     assert_eq!(files[0]["reason"], "FM-001 (high)");
-    assert_eq!(files[1]["reason"], "FM-060 (low)");
+    // an archive that was not opened (FM-066, medium; matched by also_rules "FM-06*")
+    assert_eq!(files[1]["reason"], "FM-066 (medium)");
     let path = |f: &Value| r["files"][f["file"].as_u64().unwrap() as usize]["path"].clone();
     assert!(path(&files[0]).as_str().unwrap().ends_with("invoice.jpg"));
     // the settings are recorded with the result

@@ -29,6 +29,8 @@
     ...(ins.enabled ? [
       ["time-limit", "Time limit per file", seconds(ins.time_limit ?? 0)],
       ["open-archives", "Archives and PDF attachments", ins.open_archives ? "opened and checked inside" : "not opened"],
+      ...(ins.open_archives ? [["temp-limit", "Temporary space per file", ins.temp_limit ? bytes(ins.temp_limit) : "no limit"]] : []),
+      ["yara", "YARA rule sets", ins.yara?.enabled === false ? "off" : list(ins.yara?.rulesets) ?? "every installed set"],
       ["rules", "Extra rules", list(ins.rules) ?? "none (bundled rules only)"],
       ["rulesets", "Rulesets", list(rulesets) ?? "–"],
     ] as [string, string, string | string[]][] : []),

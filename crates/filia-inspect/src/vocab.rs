@@ -62,6 +62,10 @@ pub const SIGNALS: &[&str] = &[
     "pdf:encrypted",
     "pdf:obfuscated-name",
     "pdf:damaged",
+    "pdf:uninspected",
+    "unpack:closed",
+    "unpack:opened",
+    "yara:match",
     "samsung-trailer",
     "name:shell-substitution",
     "name:shell-chain",
@@ -118,6 +122,7 @@ pub const TYPES: &[&str] = &[
     "xz",
     "zstd",
     "tar",
+    "archive",
 ];
 
 /// Whether a rule's signal pattern (exact, or a prefix ending in `*`) can match.

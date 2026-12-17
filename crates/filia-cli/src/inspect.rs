@@ -72,29 +72,119 @@ pub struct BenchArgs {
 pub(crate) fn prepare(cfg: &ConfigArgs) -> Result<(Effective, Ruleset)> {
     let e = crate::config::effective(cfg, None, false)?;
     crate::config::check_inspect(&e)?;
-    let rules = load_rules(&e.config.inspect.rules)?;
+    let rules = load_rules(&e.config.inspect)?;
     crate::config::apply_inspect_settings(&e.config);
     Ok((e, rules))
 }
 
 pub(crate) fn collect(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    collect_noting(paths, &mut Vec::new())
+}
+
+/// Like [`collect`], and notes the folders and entries that could not be read.
+pub(crate) fn collect_noting(
+    paths: &[PathBuf],
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for p in paths {
         if !p.exists() {
             bail!("{} does not exist", p.display());
         }
-        files_in(p, &mut files);
+        files_in_noting(p, &mut files, unreadable);
     }
     Ok(files)
 }
 
-/// Loads the rules and tells about replaced bundled rulesets (on stderr).
-pub fn load_rules(paths: &[PathBuf]) -> Result<Ruleset> {
-    let rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+/// Loads the rules of `[inspect]` (and the YARA rule sets of
+/// `[inspect.yara]`) and tells about replaced bundled rulesets (on stderr).
+pub fn load_rules(c: &filia_config::Inspect) -> Result<Ruleset> {
+    let mut rules = Ruleset::load(&c.rules).context("cannot load the inspection rules")?;
+    attach_yara(&mut rules, &c.yara);
     for n in &rules.notes {
         eprintln!("Rules: {n}");
     }
     Ok(rules)
+}
+
+/// Problems of `[inspect.yara]` that need the model folder: named rule sets
+/// that are not installed (or changed since), or no YARA engine in this build.
+pub fn yara_problems(c: &filia_config::Config) -> Vec<String> {
+    let y = &c.inspect.yara;
+    if !y.enabled || y.rulesets.is_empty() {
+        return Vec::new();
+    }
+    if !filia_inspect::yara::AVAILABLE {
+        return vec![
+            "inspect.yara.rulesets: this FILia is built without the YARA engine (cargo feature `yara`); set inspect.yara.rulesets = [] or inspect.yara.enabled = false"
+                .to_string(),
+        ];
+    }
+    let dir = match crate::models::model_dir(None) {
+        Ok(d) => d,
+        Err(e) => return vec![format!("inspect.yara.rulesets: {e:#}")],
+    };
+    let installed = dir.installed();
+    let verified = dir.verified_installed("yara-rules");
+    y.rulesets
+        .iter()
+        .filter(|id| !verified.iter().any(|(e, _)| &e.id == *id))
+        .map(|id| match installed.get(id) {
+            Some(e) if e.role != "yara-rules" => {
+                format!("inspect.yara.rulesets: {id} is not a YARA rule set (role {})", e.role)
+            }
+            Some(_) => format!(
+                "inspect.yara.rulesets: {id} changed since it was installed in {} (install it again with `filia models install`)",
+                dir.root.display()
+            ),
+            None => format!(
+                "inspect.yara.rulesets: {id} is not installed in {} (see `filia models list`)",
+                dir.root.display()
+            ),
+        })
+        .collect()
+}
+
+/// The YARA rule sets installed with `filia models` (role `yara-rules`), if
+/// `inspect.yara.enabled` and this FILia has the engine; with
+/// `inspect.yara.rulesets`, only those. Missing or changed sets leave them
+/// out (a scan checks named ones first, see [`yara_problems`]).
+fn attach_yara(rules: &mut Ruleset, c: &filia_config::Yara) {
+    use filia_models::State;
+    if !c.enabled || !filia_inspect::yara::AVAILABLE {
+        return;
+    }
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return;
+    };
+    let wanted = |id: &str| c.rulesets.is_empty() || c.rulesets.iter().any(|r| r == id);
+    let m = dir.installed();
+    for e in m
+        .models
+        .iter()
+        .filter(|e| e.role == "yara-rules" && wanted(&e.id))
+    {
+        if let State::Changed(p) = dir.state(e) {
+            eprintln!(
+                "YARA: {} changed since it was installed ({}); not used",
+                e.id,
+                p.display()
+            );
+        }
+    }
+    let sets: Vec<(String, PathBuf)> = dir
+        .verified_installed("yara-rules")
+        .into_iter()
+        .filter(|(e, _)| wanted(&e.id))
+        .map(|(e, p)| (e.id, p))
+        .collect();
+    if sets.is_empty() {
+        return;
+    }
+    if let Some(y) = filia_inspect::yara::Yara::load(&sets) {
+        eprintln!("YARA: rule sets {}", y.names.join(", "));
+        rules.attach_yara(y);
+    }
 }
 
 fn label(s: Severity) -> &'static str {
@@ -119,19 +209,29 @@ fn colored(s: Severity, text: &str) -> String {
     format!("\x1b[{c}m{text}\x1b[0m")
 }
 
-pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
+/// The files under `p` (or `p` itself), sorted; notes the folders and
+/// entries that could not be read.
+pub(crate) fn files_in_noting(p: &Path, out: &mut Vec<PathBuf>, unreadable: &mut Vec<String>) {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        Ok(m) if m.is_dir() => match std::fs::read_dir(p) {
+            Ok(rd) => {
+                let mut v = Vec::new();
+                for e in rd {
+                    match e {
+                        Ok(e) => v.push(e.path()),
+                        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+                    }
+                }
                 v.sort();
                 for c in v {
-                    files_in(&c, out);
+                    files_in_noting(&c, out, unreadable);
                 }
             }
-        }
+            Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+        },
         Ok(m) if m.is_file() => out.push(p.to_path_buf()),
-        _ => {}
+        Ok(_) => {}
+        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
     }
 }
 

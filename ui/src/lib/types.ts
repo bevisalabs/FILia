@@ -195,7 +195,7 @@ export interface ConfigView {
     version?: number;
     scan?: { paths?: string[]; exclude?: string[]; exclude_from?: string[]; ignore_files?: boolean; follow_symlinks?: boolean; min_size?: number; prefix_size?: number };
     output?: { file?: string; keep?: number; json_pretty?: boolean };
-    inspect?: { enabled?: boolean; scope?: string; rules?: string[]; time_limit?: number; open_archives?: boolean };
+    inspect?: { enabled?: boolean; scope?: string; rules?: string[]; time_limit?: number; open_archives?: boolean; temp_limit?: number; yara?: { enabled?: boolean; rulesets?: string[] } };
     sandbox?: { enabled?: boolean; select?: string; min_severity?: string; also_rules?: string[]; max_files?: number; runtime?: string };
     performance?: { threads?: number; split_rules?: boolean };
   } | null;

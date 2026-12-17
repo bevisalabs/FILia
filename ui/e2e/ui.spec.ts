@@ -29,6 +29,8 @@ test("overview shows the parameters and times of the scan", async ({ page, open,
   await expect(p.getByTestId("param-inspection")).toContainText("on");
   await expect(p.getByTestId("param-time-limit")).toHaveText("5 min");
   await expect(p.getByTestId("param-open-archives")).toHaveText("not opened");
+  await expect(p.getByTestId("param-temp-limit")).toHaveCount(0); // only with open archives
+  await expect(p.getByTestId("param-yara")).toHaveText("every installed set");
   await expect(p.getByTestId("param-rulesets")).toContainText("filia-media@");
   await expect(p.getByTestId("param-rulesets")).not.toContainText("setting:");
   await expect(p.getByTestId("param-sha256")).toHaveText(/^[0-9a-f]{16}…$/);

@@ -1,0 +1,221 @@
+//! `filia models`: bundle on an "online" machine (a local HTTP server stands
+//! in for the original source), install offline, and use the installed YARA
+//! rule set in `filia inspect`.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Command, Output};
+
+const RULE: &str =
+    r#"rule filia_test_marker { strings: $a = "FILIA-YARA-TEST-MARKER" condition: $a }"#;
+
+fn filia(models: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_filia"));
+    c.env("FILIA_MODELS", models);
+    for k in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        c.env_remove(k);
+    }
+    c
+}
+
+fn ok(o: &Output) -> String {
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.status.success(), "{out}");
+    out
+}
+
+/// Serves `files` (path, body) over plain HTTP on localhost.
+fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let resp = match files.iter().find(|(p, _)| *p == path) {
+                Some((_, b)) => {
+                    let mut r = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        b.len()
+                    )
+                    .into_bytes();
+                    r.extend_from_slice(b);
+                    r
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = s.write_all(&resp);
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn bundle_install_and_use_a_yara_rule_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let rule = RULE.as_bytes().to_vec();
+    let (sha, n) = filia_models::sha256_of(&mut rule.as_slice()).unwrap();
+    let base = serve(vec![
+        ("/sets/test.yar", rule),
+        (
+            "/LICENSE",
+            b"Permission is hereby granted, free of charge".to_vec(),
+        ),
+    ]);
+    let manifest = dir.path().join("models.toml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "[[model]]\nid = \"test-rules\"\nrole = \"yara-rules\"\nurl = \"{base}/sets/test.yar\"\nsha256 = \"{sha}\"\nbytes = {n}\nlicence = \"MIT\"\nlicence_url = \"{base}/LICENSE\"\n"
+        ),
+    )
+    .unwrap();
+    let online = dir.path().join("online-models");
+    let offline = dir.path().join("offline-models");
+    let tar = dir.path().join("bundle.tar");
+
+    // without accepting the licence (no terminal): refused
+    let o = filia(&online)
+        .args(["models", "bundle", "--manifest"])
+        .arg(&manifest)
+        .arg("--out")
+        .arg(&tar)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--accept-licences test-rules"));
+
+    let out = ok(&filia(&online)
+        .args([
+            "models",
+            "bundle",
+            "--accept-licences",
+            "test-rules",
+            "--manifest",
+        ])
+        .arg(&manifest)
+        .arg("--out")
+        .arg(&tar)
+        .output()
+        .unwrap());
+    assert!(out.contains("added (SHA-256 checked)"), "{out}");
+
+    // the offline machine: checked against the same manifest
+    let out = ok(&filia(&offline)
+        .args(["models", "install"])
+        .arg(&tar)
+        .arg("--manifest")
+        .arg(&manifest)
+        .output()
+        .unwrap());
+    assert!(out.contains("installed test-rules"), "{out}");
+    assert!(offline.join("test-rules/LICENCE.txt").is_file());
+    assert!(
+        std::fs::read_to_string(offline.join("acceptance.log"))
+            .unwrap()
+            .contains("accepted by --accept-licences")
+    );
+    let out = ok(&filia(&offline).args(["models", "list"]).output().unwrap());
+    assert!(
+        out.contains("test-rules") && out.contains("installed"),
+        "{out}"
+    );
+
+    // the bundle against FILia's own manifest (which doesn't list it): refused
+    let o = filia(&dir.path().join("third"))
+        .args(["models", "install"])
+        .arg(&tar)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+
+    // inspect uses the installed set
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let mut jpg = b"\xFF\xD8\xFF\xFE\x00\x20FILIA-YARA-TEST-MARKER in a comment".to_vec();
+    jpg.extend_from_slice(b"\xFF\xD9");
+    std::fs::write(photos.join("a.jpg"), &jpg).unwrap();
+    std::fs::write(photos.join("b.jpg"), b"\xFF\xD8\xFF\xD9").unwrap();
+    let o = filia(&offline)
+        .arg("inspect")
+        .arg(&photos)
+        .output()
+        .unwrap();
+    let out = ok(&o);
+    if cfg!(feature = "yara") {
+        assert!(out.contains("FM-080"), "{out}");
+        assert!(
+            out.contains("YARA rule filia_test_marker from the rule set test-rules"),
+            "{out}"
+        );
+        assert_eq!(out.matches("FM-080").count(), 1, "{out}");
+        assert!(out.contains("yara:test-rules"), "{out}");
+    }
+    let inspect_with = |set: &str| {
+        filia(&offline)
+            .args(["inspect", "--no-config", "--set", set])
+            .arg(&photos)
+            .output()
+            .unwrap()
+    };
+    // [inspect.yara]: off, or only the named sets
+    let out = ok(&inspect_with("inspect.yara.enabled=false"));
+    assert!(!out.contains("FM-080"), "{out}");
+    let o = inspect_with("inspect.yara.rulesets=[\"test-rules\"]");
+    if cfg!(feature = "yara") {
+        let out = ok(&o);
+        assert!(out.contains("FM-080"), "{out}");
+    } else {
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("built without the YARA engine"), "{err}");
+    }
+    // a named set that is not installed stops before anything is read
+    let o = inspect_with("inspect.yara.rulesets=[\"nope\"]");
+    assert!(!o.status.success());
+    if cfg!(feature = "yara") {
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("inspect.yara.rulesets: nope is not installed"),
+            "{err}"
+        );
+    }
+
+    // a changed file is not used
+    std::fs::write(
+        offline.join("test-rules/test.yar"),
+        "rule x { condition: true }",
+    )
+    .unwrap();
+    let out = ok(&filia(&offline)
+        .arg("inspect")
+        .arg(&photos)
+        .output()
+        .unwrap());
+    assert!(!out.contains("FM-080"), "{out}");
+    if cfg!(feature = "yara") {
+        let o = inspect_with("inspect.yara.rulesets=[\"test-rules\"]");
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("test-rules changed since it was installed"),
+            "{err}"
+        );
+    }
+}

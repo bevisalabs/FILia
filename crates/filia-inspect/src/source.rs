@@ -1,10 +1,11 @@
 //! Read-only access to a file's bytes, with no limit on the file size.
 //!
-//! The checks follow each file's structure through the whole file. Only time
-//! and memory are guarded: a check that runs past the time limit of its file, or
-//! a single read that would need more than [`MAX_READ`] bytes of memory, stops
-//! with a [`guard_error`], which the analysis reports as the signal `limit`
-//! (never a silent skip).
+//! The checks follow each file's structure through the whole file. Only time,
+//! memory and temporary disk space are guarded: a check that runs past the
+//! time limit of its file, a single read that would need more than
+//! [`MAX_READ`] bytes of memory, or unpacking that would write more than the
+//! temporary-space limit of its file stops with a [`guard_error`], which the
+//! analysis reports as the signal `limit` (never a silent skip).
 
 use std::cell::Cell;
 use std::fs::File;
@@ -21,8 +22,48 @@ pub const MAX_READ: usize = 64 << 20;
 /// archives, embedded files). `None` in [`set_time_limit`] turns it off.
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(300);
 
+/// Default temporary disk space one file may use for what is unpacked from
+/// it (members larger than [`SPOOL_MEMORY`] go to temporary files).
+pub const DEFAULT_TEMP_LIMIT: u64 = 64 << 30;
+
 thread_local! {
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Bytes written to temporary files for the current file.
+    static SPOOLED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Temporary disk space per file in bytes; 0: none.
+static TEMP_LIMIT: AtomicU64 = AtomicU64::new(DEFAULT_TEMP_LIMIT);
+
+/// The temporary disk space one file may use, for inspections started from
+/// now on (all threads); `None`: no limit.
+pub fn set_temp_limit(limit: Option<u64>) {
+    TEMP_LIMIT.store(limit.map_or(0, |l| l.max(1)), Ordering::Relaxed);
+}
+
+/// The temporary disk space per file.
+pub fn temp_limit() -> Option<u64> {
+    match TEMP_LIMIT.load(Ordering::Relaxed) {
+        0 => None,
+        b => Some(b),
+    }
+}
+
+/// Counts `n` more bytes written to temporary files for the current file;
+/// fails with a [`guard_error`] past the limit.
+fn spend_temp(n: u64) -> io::Result<()> {
+    let used = SPOOLED.with(|s| {
+        let v = s.get() + n;
+        s.set(v);
+        v
+    });
+    match temp_limit() {
+        Some(l) if used > l => Err(guard_error(format!(
+            "stopped after writing {} MiB of unpacked data to temporary files, the limit per file (inspect.temp_limit)",
+            l >> 20
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Time limit per file in milliseconds; 0: none.
@@ -51,6 +92,7 @@ pub fn start_clock() -> Clock {
             false
         } else {
             d.set(time_limit().map(|l| Instant::now() + l));
+            SPOOLED.with(|s| s.set(0));
             true
         }
     });
@@ -65,8 +107,16 @@ impl Drop for Clock {
     fn drop(&mut self) {
         if self.started {
             DEADLINE.with(|d| d.set(None));
+            SPOOLED.with(|s| s.set(0));
         }
     }
+}
+
+/// Time left for the current file, if a clock runs.
+pub fn time_left() -> Option<Duration> {
+    DEADLINE
+        .with(Cell::get)
+        .map(|d| d.saturating_duration_since(Instant::now()))
 }
 
 /// Fails with a [`guard_error`] once the file's time is up.
@@ -111,6 +161,11 @@ pub trait Bytes {
     }
     /// Up to `len` bytes from `off` (fewer at the end).
     fn read(&mut self, off: u64, len: usize) -> io::Result<Vec<u8>>;
+    /// The file on disk that holds exactly these bytes, if there is one (for
+    /// engines that read files themselves, such as YARA).
+    fn path(&self) -> Option<&Path> {
+        None
+    }
 }
 
 fn check_read(len: usize) -> io::Result<()> {
@@ -127,22 +182,33 @@ fn check_read(len: usize) -> io::Result<()> {
 pub struct FileBytes {
     file: File,
     size: u64,
+    path: Option<std::path::PathBuf>,
 }
 
 impl FileBytes {
     pub fn open(p: &Path) -> io::Result<Self> {
-        Self::from_file(File::open(p)?)
+        let mut f = Self::from_file(File::open(p)?)?;
+        f.path = Some(p.to_path_buf());
+        Ok(f)
     }
 
     pub fn from_file(file: File) -> io::Result<Self> {
         let size = file.metadata()?.len();
-        Ok(Self { file, size })
+        Ok(Self {
+            file,
+            size,
+            path: None,
+        })
     }
 }
 
 impl Bytes for FileBytes {
     fn len(&self) -> u64 {
         self.size
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     fn read(&mut self, off: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -302,7 +368,7 @@ impl<'a> Cursor<'a> {
 /// no size limit; the time guard is checked on every write.
 pub struct Spool {
     mem: Vec<u8>,
-    file: Option<File>,
+    file: Option<tempfile::NamedTempFile>,
     len: u64,
 }
 
@@ -330,7 +396,13 @@ impl Spool {
     pub fn finish(self) -> io::Result<SpoolBytes> {
         Ok(match self.file {
             None => SpoolBytes::Mem(self.mem),
-            Some(f) => SpoolBytes::File(FileBytes::from_file(f)?),
+            Some(mut f) => {
+                f.flush()?;
+                let mut b = FileBytes::from_file(f.reopen()?)?;
+                b.path = Some(f.path().to_path_buf());
+                // the file is deleted when `f` is dropped, after the check
+                SpoolBytes::File(b, f)
+            }
         })
     }
 }
@@ -345,9 +417,11 @@ impl Write for Spool {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         check_time()?;
         if let Some(f) = &mut self.file {
+            spend_temp(buf.len() as u64)?;
             f.write_all(buf)?;
         } else if self.mem.len() + buf.len() > SPOOL_MEMORY {
-            let mut f = tempfile::tempfile()?;
+            spend_temp((self.mem.len() + buf.len()) as u64)?;
+            let mut f = tempfile::NamedTempFile::new()?;
             f.write_all(&self.mem)?;
             f.write_all(buf)?;
             self.mem = Vec::new();
@@ -370,20 +444,26 @@ impl Write for Spool {
 /// The bytes of a finished [`Spool`].
 pub enum SpoolBytes {
     Mem(Vec<u8>),
-    File(FileBytes),
+    File(FileBytes, tempfile::NamedTempFile),
 }
 
 impl Bytes for SpoolBytes {
     fn len(&self) -> u64 {
         match self {
             Self::Mem(v) => v.len() as u64,
-            Self::File(f) => f.len(),
+            Self::File(f, _) => f.len(),
+        }
+    }
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Mem(_) => None,
+            Self::File(f, _) => f.path(),
         }
     }
     fn read(&mut self, off: u64, len: usize) -> io::Result<Vec<u8>> {
         match self {
             Self::Mem(v) => SliceBytes(v).read(off, len),
-            Self::File(f) => f.read(off, len),
+            Self::File(f, _) => f.read(off, len),
         }
     }
 }

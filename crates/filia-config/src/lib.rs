@@ -29,6 +29,11 @@ pub const DEFAULT_FILE: &str = "filia.toml";
 pub const DEFAULT_OUTPUT: &str = "filia-report.filia";
 /// Default of `inspect.time_limit`, in seconds.
 pub const DEFAULT_TIME_LIMIT: u64 = 300;
+/// Default of `inspect.temp_limit`, in bytes (64 GiB).
+pub const DEFAULT_TEMP_LIMIT: u64 = 64 << 30;
+/// Smallest `inspect.temp_limit` other than 0 (1 MiB): a bare number is
+/// bytes, so `temp_limit = 64` is surely meant as GiB.
+pub const MIN_TEMP_LIMIT: u64 = 1 << 20;
 
 /// A configuration problem, ready to print (it names the file, and where
 /// possible the line, column and key).
@@ -157,7 +162,11 @@ pub struct Inspect {
     pub time_limit: u64,
     /// Open archives, compressed files and PDF attachments.
     pub open_archives: bool,
-    /// Reserved: YARA rulesets (`filia models`, planned).
+    /// With `open_archives`: bytes of temporary disk space what is unpacked
+    /// from one file may use; 0 = no limit.
+    #[serde(deserialize_with = "de_temp_limit")]
+    pub temp_limit: u64,
+    /// YARA rule sets installed with `filia models`.
     pub yara: Yara,
     /// Reserved: Magika file type model (`filia models`, planned).
     pub magika: Toggle,
@@ -173,6 +182,7 @@ impl Default for Inspect {
             rules: Vec::new(),
             time_limit: DEFAULT_TIME_LIMIT,
             open_archives: false,
+            temp_limit: DEFAULT_TEMP_LIMIT,
             yara: Yara::default(),
             magika: Toggle::default(),
             model: Toggle::default(),
@@ -180,11 +190,24 @@ impl Default for Inspect {
     }
 }
 
-/// `[inspect.yara]` (reserved).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// `[inspect.yara]`: YARA rule sets installed with `filia models` (role
+/// `yara-rules`), run by the yara-x engine if FILia is built with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Yara {
+    /// Run the installed rule sets (without any installed, nothing changes).
+    pub enabled: bool,
+    /// Only these installed rule sets, by id; `[]` = every installed one.
     pub rulesets: Vec<String>,
+}
+
+impl Default for Yara {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rulesets: Vec::new(),
+        }
+    }
 }
 
 /// A reserved table with only `enabled`.
@@ -257,7 +280,9 @@ pub const SANDBOX_TOOLS: &[&str] = &["unzip", "7z", "bsdtar", "unrar", "pdfdetac
 /// default the archive findings: an archive disguised as a photo, appended
 /// to one or inside its metadata, archives and compressed files (FM-060…),
 /// files attached to PDFs. (Disguised programs and documents are high
-/// findings anyway.)
+/// findings anyway; incomplete checks — an archive not opened or a PDF not
+/// fully checked (FM-066), a guard stop (FM-024), an encrypted PDF (FM-078) —
+/// are medium, so `min_severity = "medium"` selects them.)
 pub const DEFAULT_SANDBOX_RULES: &[&str] = &["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"];
 
 /// `[sandbox]`: phase 5, after the static scan: open the selected files with
@@ -406,7 +431,9 @@ pub const KEYS: &[&str] = &[
     "inspect.rules",
     "inspect.time_limit",
     "inspect.open_archives",
+    "inspect.temp_limit",
     "inspect.yara",
+    "inspect.yara.enabled",
     "inspect.yara.rulesets",
     "inspect.magika",
     "inspect.magika.enabled",
@@ -523,6 +550,13 @@ fn de_sandbox_timeout<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> 
 
 fn de_disk<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"20GiB\""))
+}
+
+fn de_temp_limit<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_size,
+        "a size: bytes or \"64GiB\"; 0 = no limit",
+    ))
 }
 
 fn de_time_limit<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
@@ -758,6 +792,23 @@ impl Config {
                 self.serve.bind
             ));
         }
+        let t = self.inspect.temp_limit;
+        if t != 0 && t < MIN_TEMP_LIMIT {
+            return Err(format!(
+                "inspect.temp_limit: {t} bytes is too small (at least 1MiB, or 0 = no limit; a number is bytes, use e.g. \"64GiB\")"
+            ));
+        }
+        for id in &self.inspect.yara.rulesets {
+            if id.is_empty()
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            {
+                return Err(format!(
+                    "inspect.yara.rulesets: {id:?} is not a rule set id (see `filia models list`)"
+                ));
+            }
+        }
         let sb = &self.sandbox;
         if !matches!(sb.engine.as_str(), "auto" | "podman" | "docker") {
             return Err(format!(
@@ -972,11 +1023,6 @@ impl Config {
         let later = "is not available in this version of FILia";
         let mut v = Vec::new();
         let i = &self.inspect;
-        if !i.yara.rulesets.is_empty() {
-            v.push(format!(
-                "inspect.yara.rulesets {later} (YARA rulesets come with `filia models`, planned)"
-            ));
-        }
         if i.magika.enabled {
             v.push(format!(
                 "inspect.magika.enabled {later} (the model comes with `filia models`, planned)"

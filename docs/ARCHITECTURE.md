@@ -84,7 +84,8 @@ filia/
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
 │   ├── filia-config/          # scan configuration files: TOML, validation, hashes (6.5) [0.2]
 │   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
-│   └── filia-cli/             # clap commands: scan, config, serve, export, inspect, rules, bench
+│   ├── filia-models/          # optional third-party models: manifest, bundle, install
+│   └── filia-cli/             # clap commands: scan, config, serve, export, inspect, rules, bench, models
 ├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
@@ -395,7 +396,11 @@ exact copy of the file (not for names or text decoded from UTF-16 or GIF sub-blo
 signal, the evidence is the region that starts there (appended data, a disguised file's
 content). `/api/findings/<id>/evidence[?at&len]` returns it with a live window of the file
 (512 bytes, at most 4 KiB) around the match; the Findings page shows it as text with the match
-highlighted, as a hex dump, and as the file on disk now (server only). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
+highlighted, as a hex dump, and as the file on disk now (server only). Third-party models and
+YARA rule sets are never bundled: crate `filia-models` holds the pinned manifest
+(`models.toml`) and builds and installs the bundle the user fetches with `filia models bundle`
+(online, ureq + rustls) and `filia models install` (offline, SHA-256 checked); installed YARA
+rule sets run through yara-x on every file (signal `yara:match`). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
 rule format: [RULES.md](RULES.md).
 
 ### 6.5 Scan configuration files  [0.2]
@@ -410,8 +415,9 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
 |---|---|
 | `[scan]` | `paths`, `exclude`, `exclude_from`, `ignore_files`, `follow_symlinks`, `min_size`, `prefix_size` |
 | `[output]` | `file`, `keep`, `json_pretty` |
-| `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives` |
-| `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]` | reserved for the offline model bundles (`filia models`, planned) and stage 4: they parse, and anything but the defaults is refused for now |
+| `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives`, `temp_limit` (temporary disk space per file while unpacking; `"64GiB"`, 0 = no limit) |
+| `[inspect.yara]` | `enabled` (default `true`), `rulesets` (`[]` = every set installed with `filia models`; named sets must be installed and unchanged, and need a build with the cargo feature `yara`) |
+| `[inspect.magika]`, `[inspect.model]` | reserved for the Magika model (`filia models`, later) and stage 4: they parse, and anything but the defaults is refused for now |
 | `[sandbox]` | phase 5 (6.7): `enabled`, `select` (`suspicious`/`containers`/`all`), `min_severity`, `also_rules`, `max_files`, `engine`, `runtime`, `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`, `parallel` |
 | `[serve]` | the live page of `scan --serve` (6.6): `enabled`, `bind` (loopback only), `port`, `open`; never change results |
 | `[performance]` | `threads`, `split_rules` (never change results) |
@@ -435,7 +441,8 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
   `--update` without a file repeats it; a changed `config.sha256` is reported. `serve` shows it on
   the Overview (**Scan parameters**, with the full TOML); results of 0.1 show "not recorded".
 * **Findings on a rescan** are reused only when the rulesets and the inspection settings that
-  change findings (`open_archives`, `time_limit`, `scope`) are the same.
+  change findings (`open_archives`, `temp_limit` with it, `time_limit`, `scope`) and the YARA
+  rule sets are the same.
 
 Code: `filia-config` (types, defaults, parsing with `toml` and serde, `--set`, hashes, the
 template), `filia-cli/src/config.rs` (discovery, `config init|check|show`).
@@ -638,9 +645,11 @@ filia export  report.filia [--html out.html] [--json out.json [--pretty]] [--for
 filia inspect PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--min SEV] [--fail-on SEV] [--json]
 filia rules   list | test DIR  [-c FILE | --no-config] [--set KEY=VALUE]...
 filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
+filia models  list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
+                     [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
 
-planned: filia models bundle|install|list|verify (offline model bundles) ; scan --verify ;
+planned: filia models verify ; scan --verify ;
          export --csv ; filia verify report.filia ;
          filia sandbox run report.filia [--select suspicious|containers|all] [--min SEV] (with PR 9)
 ```

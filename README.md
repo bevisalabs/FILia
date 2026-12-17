@@ -95,15 +95,16 @@ init` writes). It starts with `version = 1`; every other key is optional:
 |---|---|
 | `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
 | `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
-| `[inspect]` | `enabled` (`false`), `scope` (`"media"` or `"all"`), `rules` (`[]`), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`) |
+| `[inspect]` | `enabled` (`false`), `scope` (`"media"` or `"all"`), `rules` (`[]`), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
+| `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
 | `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (the archive findings), `max_files` (`0` = all), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
 | `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
 
 Sizes are bytes or `"4KiB"`, `"1M"` (binary units); durations are seconds or `"90s"`, `"5m"`,
 `"1h"`. Relative paths are resolved against the file's folder, and `~/` is expanded. The tables
-`[inspect.yara]`, `[inspect.magika]` and `[inspect.model]` are reserved for later add-ons
-(offline model bundles, stage 4): they parse, but anything but their defaults is refused for now.
+`[inspect.magika]` and `[inspect.model]` are reserved for later add-ons (the Magika model, stage
+4): they parse, but anything but their defaults is refused for now.
 
 **Which configuration is used:** `-c FILE`; otherwise `./filia.toml` in the current folder if
 there is one (the scan says so on stderr; `--no-config` ignores it); otherwise, for `--update`
@@ -213,14 +214,17 @@ running until it is stopped: use `--serve` on the command line for runs you watc
 FILia can check photos and videos for anomalies that can be dangerous for programs which
 process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
 metadata, data appended after the end of the image, broken length fields. PDFs are checked for
-active content (JavaScript, launch and submit actions, attached files, XFA forms), which a
-normal PDF never has. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, xz, zstd, RAR) get
+active content (JavaScript, launch and submit actions, attached files, XFA forms): most PDFs have
+none, and although each has legitimate uses, it is how a PDF attacks its reader, so it is
+reported for review. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, xz, zstd, RAR) get
 a finding of their own. With `inspect.open_archives = true` they are also opened: every file inside, and
 inside those, is checked the same way, and its findings say where it is (`in photos.tar ›
 a/b.jpg: …`); PDF attachments too. Opening is **off by default**, because unpackers are a
-favourite target of exploits and opening does not run in a sandbox yet. There is no size limit;
-`inspect.time_limit` (default 5 minutes) bounds the time per file, and a file that hits it gets a
-finding. It only reports; it never changes files and never runs other programs on them. Details:
+favourite target of exploits and opening does not run in a sandbox yet; an archive that was not
+opened gets a medium finding, so `--fail-on medium` does not pass it silently. There is no size limit;
+`inspect.time_limit` (default 5 minutes) bounds the time per file and `inspect.temp_limit`
+(default `"64GiB"`) the temporary disk space for what is unpacked from it; a file that hits either
+gets a finding. It only reports; it never changes files and never runs other programs on them. Details:
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
 
 ```sh
@@ -245,6 +249,35 @@ The rules come from the separate repository
 the binary. A newer checkout, or your own rule files, load with `inspect.rules = ["PATH", …]`;
 a checkout replaces the bundled ruleset of the same name. Details: [docs/RULES.md](docs/RULES.md).
 
+#### Third-party models and YARA rule sets (optional)
+
+FILia ships no third-party models or rule sets, so their licences stay between you and their
+authors, and it never downloads anything while it scans. You fetch them yourself, once, on a
+machine with internet access, and copy the bundle to the scanning machine:
+
+```sh
+filia models list                                  # what FILia can use, and what is installed
+filia models bundle --out filia-models.tar         # online: shows each licence, asks to accept
+                                                   # it, downloads from the original source and
+                                                   # checks the SHA-256
+filia models install filia-models.tar              # offline: checks every file again, installs
+```
+
+`bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
+company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
+`--manifest FILE` uses your own list instead of the one built into FILia (same format as
+[crates/filia-models/models.toml](crates/filia-models/models.toml)); `install` records it, so
+scans trust only what was checked at install time. Models live in `models` in FILia's data
+folder, or `--models DIR` / `$FILIA_MODELS`.
+
+Installed YARA rule sets (role `yara-rules`, `.yar` files or a ZIP of them) are run by the
+built-in [yara-x](https://github.com/VirusTotal/yara-x) engine on every inspected file and every
+file inside it; a match is finding FM-080. Without installed rule sets nothing changes. The scan
+setting is `[inspect.yara]`: `enabled` (default `true`) and `rulesets` (installed ids to use;
+`[]` = every installed one; a named set that is missing or changed stops the scan before it
+starts). The engine is the cargo feature `yara` (on by default). The built-in manifest is still
+empty: no rule set has finished the licence review yet.
+
 Files are inspected in parallel: `performance.threads` (default: number of CPUs), and
 `performance.split_rules = true` also spreads the rules of one file over the threads, for
 folders where a few large files take most of the time. Every setting finds the same, in the
@@ -268,7 +301,9 @@ also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]   # the archive 
 max_files = 0                # 0 = no limit; otherwise the most severe first
 ```
 
-`select = "containers"` takes every archive, compressed file and PDF (by their first bytes),
+With the defaults, `"suspicious"` also takes every file whose static check was incomplete: an
+archive that was not opened and a PDF that was not fully checked (FM-066), a check stopped at a
+guard (FM-024) and an encrypted PDF (FM-078) are medium findings. `select = "containers"` takes every archive, compressed file and PDF (by their first bytes),
 `"all"` every file (slow: about a second per file and program). `"suspicious"` needs
 `inspect.enabled = true`. Identical copies and hardlinks are opened once. `engine`, `runtime`
 (`"auto"`: Kata Containers, a VM per run), `allow_shared_kernel`, `tools`, `timeout`, `memory`,

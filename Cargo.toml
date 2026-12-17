@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-config", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit"]
+members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-config", "crates/filia-inspect", "crates/filia-models", "crates/filia-cli", "crates/filia-testkit"]
 
 [workspace.package]
 version = "0.2.0"
@@ -16,6 +16,7 @@ filia-store = { path = "crates/filia-store" }
 filia-web = { path = "crates/filia-web" }
 filia-config = { path = "crates/filia-config" }
 filia-inspect = { path = "crates/filia-inspect" }
+filia-models = { path = "crates/filia-models" }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 brush-parser = { version = "0.5.0", default-features = false }
@@ -47,7 +48,12 @@ flate2 = "1.1.11"
 bzip2 = "0.6.1"
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "optimization"] }
 ruzstd = "0.9.1"
+# optional YARA engine (feature `yara`) for rule sets the user installs
+yara-x = { version = "1.25.0" }
 lopdf = { version = "0.48.0", default-features = false }
+# `filia models bundle` only (the download on an online machine; the scanner never downloads)
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 thiserror = "2.0.21"
 unicode-normalization = "0.1.26"
 unicode-security = "0.1.3"

@@ -45,10 +45,20 @@ time_limit = "5m"               # per file, with everything inside it; 0 = no li
 # each one gets its own finding either way.
 open_archives = {{open_archives}}
 
+# With open_archives: most temporary disk space what is unpacked from one file
+# may use ("64GiB"; a number = bytes; 0 = no limit). Reaching it is a finding.
+temp_limit = "64GiB"
+
+# YARA rule sets installed offline with `filia models install` (role
+# "yara-rules"), run by the built-in yara-x engine on every inspected file and
+# every file inside it; a match is finding FM-080. Without installed rule sets
+# nothing changes.
+[inspect.yara]
+enabled = true
+rulesets = []                   # only these installed ids; [] = every installed one
+
 # Reserved for add-ons of later versions. These tables parse, but anything but
 # the defaults below is refused for now, so files written today stay valid.
-[inspect.yara]                  # YARA rulesets installed offline with `filia models` (planned)
-rulesets = []
 [inspect.magika]                # file type model installed offline with `filia models` (planned)
 enabled = false
 [inspect.model]                 # stage 4: tree model on the features (planned)

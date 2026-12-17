@@ -202,13 +202,55 @@ fn values_are_range_checked() {
 
 #[test]
 fn reserved_tables_parse_but_are_refused_when_set() {
-    let c = ok(
-        "version = 1\n[inspect.yara]\nrulesets = [\"signature-base\"]\n[inspect.model]\nenabled = true\n",
-    );
+    let c = ok("version = 1\n[inspect.magika]\nenabled = true\n[inspect.model]\nenabled = true\n");
     let r = c.reserved();
     assert_eq!(r.len(), 2, "{r:?}");
     assert!(r[0].contains("not available in this version"));
     assert!(Config::default().reserved().is_empty());
+}
+
+#[test]
+fn temp_limit_is_a_size_with_a_floor() {
+    assert_eq!(Config::default().inspect.temp_limit, 64 << 30);
+    let t = |v: &str| {
+        ok(&format!("version = 1\n[inspect]\ntemp_limit = {v}"))
+            .inspect
+            .temp_limit
+    };
+    assert_eq!(t("\"8GiB\""), 8 << 30);
+    assert_eq!(t("0"), 0);
+    assert_eq!(t("1048576"), 1 << 20);
+    // a bare 64 is bytes: surely meant as GiB
+    let e = err("version = 1\n[inspect]\ntemp_limit = 64");
+    assert!(
+        e.contains("inspect.temp_limit") && e.contains("too small"),
+        "{e}"
+    );
+    assert!(err("version = 1\n[inspect]\ntemp_limit = \"lots\"").contains("is not a size"));
+    let mut c = Config::default();
+    c.apply_set("inspect.temp_limit=\"2GiB\"", Path::new("/"))
+        .unwrap();
+    assert_eq!(c.inspect.temp_limit, 2 << 30);
+    // it changes findings, so it is part of both hashes
+    let d = Config::default();
+    assert_ne!(c.sha256(), d.sha256());
+    assert_ne!(c.inspect_sha256(&[]), d.inspect_sha256(&[]));
+}
+
+#[test]
+fn yara_table_selects_installed_rule_sets() {
+    let d = Config::default();
+    assert!(d.inspect.yara.enabled);
+    assert!(d.inspect.yara.rulesets.is_empty());
+    let c = ok("version = 1\n[inspect.yara]\nenabled = false\nrulesets = [\"signature-base\"]\n");
+    assert!(!c.inspect.yara.enabled);
+    assert_eq!(c.inspect.yara.rulesets, ["signature-base"]);
+    assert!(c.reserved().is_empty());
+    assert_ne!(c.inspect_sha256(&[]), d.inspect_sha256(&[]));
+    let e = err("version = 1\n[inspect.yara]\nrulesets = [\"../x\"]\n");
+    assert!(e.contains("inspect.yara.rulesets"), "{e}");
+    let e = err("version = 1\n[inspect.yara]\nrulset = []\n");
+    assert!(e.contains("did you mean `inspect.yara.rulesets`"), "{e}");
 }
 
 #[test]

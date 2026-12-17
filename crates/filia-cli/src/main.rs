@@ -11,6 +11,7 @@ mod bench;
 mod config;
 mod features;
 mod inspect;
+mod models;
 mod phase5;
 mod progress;
 mod rescan;
@@ -45,6 +46,8 @@ enum Command {
     Rules(inspect::RulesArgs),
     /// Add-on: time the inspection with several thread settings and recommend the fastest.
     Bench(inspect::BenchArgs),
+    /// Optional third-party models and rule sets: list, bundle (online), install (offline).
+    Models(models::ModelsArgs),
     /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
     #[command(hide = true)]
     Features(features::FeaturesArgs),
@@ -133,6 +136,7 @@ fn main() -> Result<()> {
         Command::Rules(args) => inspect::rules(args),
         Command::Bench(args) => inspect::bench(args),
         Command::Features(args) => features::run(args),
+        Command::Models(args) => models::run(args),
     }
 }
 
@@ -355,7 +359,11 @@ fn scan(a: ScanArgs) -> Result<()> {
         eff.config.scan.prefix_size = prev.prefix_size;
     }
     let c = &eff.config;
-    config::fail_on(&c.validate(), &eff)?;
+    let mut problems = c.validate();
+    if c.inspect.enabled {
+        problems.extend(inspect::yara_problems(c));
+    }
+    config::fail_on(&problems, &eff)?;
     if !a.quiet
         && let Some(old) = previous.as_ref().and_then(|p| p.config.as_ref())
         && old.sha256 != c.sha256()
@@ -387,7 +395,7 @@ fn scan(a: ScanArgs) -> Result<()> {
     let rules = c
         .inspect
         .enabled
-        .then(|| inspect::load_rules(&c.inspect.rules))
+        .then(|| inspect::load_rules(&c.inspect))
         .transpose()?;
     let serve = a.serve || c.serve.enabled;
     if serve && (to_stdout || is_json(&output)) {

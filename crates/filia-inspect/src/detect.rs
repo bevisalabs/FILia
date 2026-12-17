@@ -104,6 +104,10 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
     {
         return Some("executable");
     }
+    // old (V7) tar archives have no "ustar" mark: a header whose checksum is right
+    if v7_tar_header(h) {
+        return Some("tar");
+    }
     // text formats: look at the first non-blank bytes, ignoring case
     let text = String::from_utf8_lossy(&h[..h.len().min(1024)]).to_ascii_lowercase();
     let t = text.trim_start_matches('\u{feff}').trim_start();
@@ -129,6 +133,52 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
         return Some("xml");
     }
     None
+}
+
+/// A tar header without the "ustar" mark (V7 tar): a name, octal numbers for
+/// mode and size, and a checksum that matches the header's bytes.
+fn v7_tar_header(h: &[u8]) -> bool {
+    if h.len() < 512 || h[0] == 0 {
+        return false;
+    }
+    let octal = |f: &[u8]| -> Option<u64> {
+        let f: &[u8] = {
+            let start = f.iter().position(|&c| c != b' ')?;
+            let end = f[start..]
+                .iter()
+                .position(|&c| c == 0 || c == b' ')
+                .map_or(f.len(), |e| start + e);
+            &f[start..end]
+        };
+        if f.is_empty() || !f.iter().all(|c| (b'0'..=b'7').contains(c)) {
+            return None;
+        }
+        u64::from_str_radix(std::str::from_utf8(f).ok()?, 8).ok()
+    };
+    // the name: printable up to its end, no control characters
+    let name_end = h[..100].iter().position(|&c| c == 0).unwrap_or(100);
+    if h[..name_end].iter().any(|&c| c < 0x20 || c == 0x7f) {
+        return false;
+    }
+    let (Some(_mode), Some(_size), Some(sum)) = (
+        octal(&h[100..108]),
+        octal(&h[124..136]),
+        octal(&h[148..156]),
+    ) else {
+        return false;
+    };
+    let actual: u64 = h[..512]
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            if (148..156).contains(&i) {
+                32
+            } else {
+                u64::from(c)
+            }
+        })
+        .sum();
+    sum == actual
 }
 
 pub fn class_of(t: &str) -> Class {
@@ -201,6 +251,8 @@ pub fn ext_in_scope(ext: &str) -> bool {
                 | "xz"
                 | "txz"
                 | "zst"
+                | "zstd"
+                | "tzst"
                 | "cbz"
                 | "cb7"
                 | "cbr"

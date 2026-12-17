@@ -180,6 +180,7 @@ pub fn check_inspect(e: &Effective) -> Result<()> {
         .map(|p| format!("inspect.rules: {} does not exist", p.display()))
         .collect();
     v.extend(e.config.reserved());
+    v.extend(crate::inspect::yara_problems(&e.config));
     fail_on(&v, e)
 }
 
@@ -202,6 +203,8 @@ pub fn apply_inspect_settings(c: &Config) {
     let t = c.inspect.time_limit;
     filia_inspect::source::set_time_limit((t > 0).then(|| std::time::Duration::from_secs(t)));
     filia_inspect::containers::set_open(c.inspect.open_archives);
+    let b = c.inspect.temp_limit;
+    filia_inspect::source::set_temp_limit((b > 0).then_some(b));
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +324,9 @@ fn check(a: CheckArgs) -> Result<()> {
         && let Err(err) = filia_inspect::Ruleset::load(&c.inspect.rules)
     {
         problems.push(format!("inspect.rules: {err}"));
+    }
+    if c.inspect.enabled || !c.inspect.yara.rulesets.is_empty() {
+        problems.extend(crate::inspect::yara_problems(c));
     }
     fail_on(&problems, &e)?;
     println!("{}: OK", file.display());
