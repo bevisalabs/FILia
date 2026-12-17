@@ -72,9 +72,14 @@ impl Analysis {
         detail: impl Into<String>,
         offset: Option<u64>,
     ) {
+        let id = id.into();
+        debug_assert!(
+            crate::vocab::SIGNALS.contains(&id.as_str()),
+            "signal {id} is missing in vocab::SIGNALS"
+        );
         if self.signals.len() < MAX_ITEMS {
             self.signals.push(Signal {
-                id: id.into(),
+                id,
                 detail: detail.into(),
                 offset,
             });

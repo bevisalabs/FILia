@@ -79,6 +79,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ steps.version.outputs.ref }}
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@stable
       - id: check
         name: Tag matches the version in Cargo.toml
@@ -150,6 +154,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.check.outputs.ref }}
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

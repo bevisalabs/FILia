@@ -16,8 +16,8 @@ pub struct InspectArgs {
     /// Files or folders (searched recursively).
     #[arg(required = true)]
     paths: Vec<PathBuf>,
-    /// Load more rules from a folder of .toml rule files (repeatable).
-    #[arg(long, value_name = "DIR")]
+    /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
+    #[arg(long, value_name = "PATH")]
     rules: Vec<PathBuf>,
     /// Check every file, not only photos and videos (by extension).
     #[arg(long)]
@@ -32,9 +32,22 @@ pub struct InspectArgs {
 
 #[derive(clap::Args)]
 pub struct RulesArgs {
-    /// Load more rules from a folder of .toml rule files (repeatable).
-    #[arg(long, value_name = "DIR")]
+    /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
+    #[arg(long, value_name = "PATH")]
     rules: Vec<PathBuf>,
+    /// Run the test cases in DIR (a checkout of FILia-detect or its tests/ folder)
+    /// against the loaded rules; exit status 1 if one fails.
+    #[arg(long, value_name = "DIR")]
+    test: Option<PathBuf>,
+}
+
+/// Loads the rules and tells about replaced bundled rulesets (on stderr).
+pub fn load_rules(paths: &[PathBuf]) -> Result<Ruleset> {
+    let rules = Ruleset::load(paths).context("cannot load the inspection rules")?;
+    for n in &rules.notes {
+        eprintln!("Rules: {n}");
+    }
+    Ok(rules)
 }
 
 fn label(s: Severity) -> &'static str {
@@ -76,7 +89,7 @@ fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
 }
 
 pub fn inspect(a: InspectArgs) -> Result<()> {
-    let rules = Ruleset::load(&a.rules).context("cannot load the inspection rules")?;
+    let rules = load_rules(&a.rules)?;
     let mut files = Vec::new();
     for p in &a.paths {
         if !p.exists() {
@@ -149,7 +162,7 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
 }
 
 pub fn rules(a: RulesArgs) -> Result<()> {
-    let rules = Ruleset::load(&a.rules).context("cannot load the inspection rules")?;
+    let rules = load_rules(&a.rules)?;
     println!("Rulesets: {}", rules.names.join(", "));
     for r in &rules.rules {
         let i = &r.info;
@@ -159,6 +172,27 @@ pub fn rules(a: RulesArgs) -> Result<()> {
             i.id,
             i.title
         );
+    }
+    if let Some(dir) = &a.test {
+        let r =
+            filia_inspect::cases::run_cases(&rules, dir).context("cannot read the test cases")?;
+        println!();
+        for p in &r.problems {
+            println!("{}", colored(Severity::High, &format!("FAIL {p}")));
+        }
+        println!(
+            "Test cases: {}/{} passed{}",
+            r.passed,
+            r.run,
+            if r.ok() {
+                String::new()
+            } else {
+                format!(", {} problem(s)", r.problems.len())
+            }
+        );
+        if !r.ok() {
+            std::process::exit(1);
+        }
     }
     Ok(())
 }

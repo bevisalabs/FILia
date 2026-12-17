@@ -56,6 +56,7 @@ checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 ## Usage
 
 ```sh
+git submodule update --init      # the detection rules (submodule detect/), needed to build
 cargo build --release            # one binary, the web UI is built in; no Node needed
 filia scan ~/Pictures /mnt/backup -o photos.filia
 filia serve photos.filia         # opens the result in your browser (local only)
@@ -134,7 +135,11 @@ filia rules                                       # list the bundled rules
 filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
 ```
 
-Own rule files: `--rules DIR` (repeatable) on `scan`, `inspect`, `rules` and `watch add`.
+The rules come from the separate repository
+[FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
+the binary. A newer checkout, or your own rule files, load with `--rules PATH` (repeatable) on
+`scan`, `inspect`, `rules` and `watch add`; a checkout replaces the bundled ruleset of the same
+name. Details: [docs/RULES.md](docs/RULES.md).
 
 ## Changing the UI
 

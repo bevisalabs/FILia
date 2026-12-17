@@ -107,15 +107,17 @@ fn invalid_rule_files_are_reported_clearly() {
     assert!(load(&format!("{head}severity = \"low\"\ntext = \"(unclosed\"\n")).contains("rule R"));
     assert!(
         load(&format!(
-            "{head}severity = \"low\"\nsignals=[\"x\"]\nregions=[\"pixels\"]\n"
+            "{head}severity = \"low\"\nsignals=[\"crc\"]\nregions=[\"pixels\"]\n"
         ))
         .contains("unknown region")
     );
-    let dup = format!("{head}severity = \"low\"\nsignals=[\"x\"]\n")
+    // an id of the bundled rules
+    let dup = format!("{head}severity = \"low\"\nsignals=[\"crc\"]\n")
         .replace("id = \"R\"", "id = \"FM-001\"");
-    assert!(load(&dup).contains("FM-001"));
+    assert!(load(&dup).contains("rule id FM-001 is also used by filia-media@"));
+    // a ruleset without rules (a file named like the bundled set would replace it)
     assert!(
         load("[ruleset]\nname = \"filia-media\"\nversion = \"2026.12.1\"\n")
-            .contains("loaded twice")
+            .contains("has no rules")
     );
 }

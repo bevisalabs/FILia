@@ -3,14 +3,15 @@
 //! folders (e.g. a separate rules repository).
 
 use crate::analysis::{Analysis, RegionKind};
+use crate::vocab;
 use filia_core::{RuleInfo, Severity};
 use regex::bytes::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// The rules that ship with FILia (`rules/*.toml` of this crate).
-pub const BUNDLED: &[(&str, &str)] = &[("media.toml", include_str!("../rules/media.toml"))];
+// `BUNDLED`: the rules of the submodule `detect/`, embedded by build.rs.
+include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuleError {
@@ -27,7 +28,10 @@ pub enum RuleError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileToml {
-    ruleset: MetaToml,
+    #[serde(default)]
+    ruleset: Option<MetaToml>,
+    #[serde(default)]
+    category: Option<CategoryToml>,
     #[serde(default, rename = "rule")]
     rules: Vec<RuleToml>,
 }
@@ -37,6 +41,25 @@ struct FileToml {
 struct MetaToml {
     name: String,
     version: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    description: String,
+    /// Every rule id starts with `<id_prefix>-`.
+    #[serde(default)]
+    id_prefix: Option<String>,
+    /// The oldest FILia that knows everything the rules use.
+    #[serde(default)]
+    min_filia: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoryToml {
+    id: String,
+    #[allow(dead_code)]
+    title: String,
+    /// The id range of the category, e.g. "FM-010..FM-019".
+    ids: String,
     #[serde(default)]
     #[allow(dead_code)]
     description: String,
@@ -75,6 +98,13 @@ pub struct Rule {
     types: Vec<String>,
 }
 
+impl Rule {
+    /// Whether the rule searches text (and so needs negative test cases).
+    pub fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+}
+
 /// A rule that fired on a file.
 #[derive(Debug, Clone)]
 pub struct Hit {
@@ -88,6 +118,25 @@ pub struct Ruleset {
     pub rules: Vec<Rule>,
     /// `name@version` of every loaded ruleset.
     pub names: Vec<String>,
+    /// Things worth telling the user, e.g. that a checkout replaced a bundled ruleset.
+    pub notes: Vec<String>,
+}
+
+/// One ruleset as parsed, before it joins the others.
+struct Parsed {
+    name: String,
+    tag: String,
+    origin: String,
+    bundled: bool,
+    rules: Vec<Rule>,
+}
+
+/// Where one ruleset comes from.
+enum Source {
+    /// A folder with `ruleset.toml` and category files.
+    Dir(PathBuf),
+    /// One file with `[ruleset]` and its rules.
+    File(PathBuf),
 }
 
 impl Ruleset {
@@ -96,104 +145,79 @@ impl Ruleset {
         Self::load(&[]).expect("the bundled rules are valid")
     }
 
-    /// The bundled rules plus every `*.toml` in `dirs` (or the files named).
-    pub fn load(dirs: &[PathBuf]) -> Result<Self, RuleError> {
+    /// The bundled rules plus the rulesets found in `paths`: a checkout of the
+    /// rules repository (with `rulesets/`), a ruleset folder (with
+    /// `ruleset.toml`), a folder of single-file rulesets, or one file. A loaded
+    /// ruleset with the name of a bundled one replaces it.
+    pub fn load(paths: &[PathBuf]) -> Result<Self, RuleError> {
+        let mut sets: Vec<Parsed> = Vec::new();
+        let mut i = 0;
+        while i < BUNDLED.len() {
+            let dir = BUNDLED[i].0.split('/').next().unwrap_or_default();
+            let files: Vec<(String, String)> = BUNDLED[i..]
+                .iter()
+                .take_while(|(p, _)| p.split('/').next() == Some(dir))
+                .map(|(p, c)| (format!("bundled {p}"), (*c).to_string()))
+                .collect();
+            i += files.len();
+            sets.push(parse_set(&format!("bundled {dir}"), &files, true, true)?);
+        }
+        let mut notes = Vec::new();
+        for p in paths {
+            for src in discover(p)? {
+                let parsed = match &src {
+                    Source::Dir(d) => {
+                        let files = toml_files(d)?
+                            .into_iter()
+                            .map(|f| read(&f).map(|c| (f.display().to_string(), c)))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        parse_set(&d.display().to_string(), &files, true, false)?
+                    }
+                    Source::File(f) => {
+                        let origin = f.display().to_string();
+                        parse_set(&origin, &[(origin.clone(), read(f)?)], false, false)?
+                    }
+                };
+                match sets.iter().position(|s| s.name == parsed.name) {
+                    Some(i) if sets[i].bundled => {
+                        notes.push(format!(
+                            "{} from {} replaces the bundled {}",
+                            parsed.tag, parsed.origin, sets[i].tag
+                        ));
+                        sets[i] = parsed;
+                    }
+                    Some(i) => {
+                        return Err(RuleError::Invalid {
+                            origin: parsed.origin,
+                            message: format!(
+                                "ruleset {} is loaded twice (also from {})",
+                                parsed.name, sets[i].origin
+                            ),
+                        });
+                    }
+                    None => sets.push(parsed),
+                }
+            }
+        }
+        let mut seen: HashMap<String, String> = HashMap::new();
         let mut set = Self {
             rules: Vec::new(),
             names: Vec::new(),
+            notes,
         };
-        for (name, src) in BUNDLED {
-            set.add(src, &format!("bundled {name}"))?;
-        }
-        for d in dirs {
-            let files = if d.is_dir() {
-                let rd = std::fs::read_dir(d).map_err(|source| RuleError::Io {
-                    path: d.clone(),
-                    source,
-                })?;
-                let mut v: Vec<PathBuf> = rd
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-                    .collect();
-                v.sort();
-                v
-            } else {
-                vec![d.clone()]
-            };
-            for f in files {
-                let src = std::fs::read_to_string(&f).map_err(|source| RuleError::Io {
-                    path: f.clone(),
-                    source,
-                })?;
-                set.add(&src, &f.display().to_string())?;
+        for s in sets {
+            for r in &s.rules {
+                if let Some(other) = seen.insert(r.info.id.clone(), s.tag.clone()) {
+                    return Err(RuleError::Invalid {
+                        origin: s.origin,
+                        message: format!("rule id {} is also used by {other}", r.info.id),
+                    });
+                }
             }
+            set.names.push(s.tag);
+            set.rules.extend(s.rules);
         }
         Ok(set)
-    }
-
-    fn add(&mut self, src: &str, origin: &str) -> Result<(), RuleError> {
-        let bad = |message: String| RuleError::Invalid {
-            origin: origin.to_string(),
-            message,
-        };
-        let file: FileToml = toml::from_str(src).map_err(|e| bad(e.to_string()))?;
-        let tag = format!("{}@{}", file.ruleset.name, file.ruleset.version);
-        if self.names.contains(&tag) {
-            return Err(bad(format!("ruleset {tag} is loaded twice")));
-        }
-        let mut seen: HashMap<String, ()> =
-            self.rules.iter().map(|r| (r.info.id.clone(), ())).collect();
-        for r in file.rules {
-            let severity = Severity::parse(&r.severity).ok_or_else(|| {
-                bad(format!(
-                    "rule {}: severity must be info, low, medium or high",
-                    r.id
-                ))
-            })?;
-            if seen.insert(r.id.clone(), ()).is_some() {
-                return Err(bad(format!("rule id {} is used twice", r.id)));
-            }
-            if r.signals.is_empty() && r.text.is_none() {
-                return Err(bad(format!("rule {}: needs `signals` or `text`", r.id)));
-            }
-            let text = r
-                .text
-                .as_deref()
-                .map(|t| RegexBuilder::new(t).size_limit(1 << 20).build())
-                .transpose()
-                .map_err(|e| bad(format!("rule {}: {e}", r.id)))?;
-            let regions = if r.regions.is_empty() {
-                vec![
-                    RegionKind::Metadata,
-                    RegionKind::Trailing,
-                    RegionKind::Content,
-                ]
-            } else {
-                r.regions
-                    .iter()
-                    .map(|x| {
-                        RegionKind::parse(x)
-                            .ok_or_else(|| bad(format!("rule {}: unknown region {x:?}", r.id)))
-                    })
-                    .collect::<Result<_, _>>()?
-            };
-            self.rules.push(Rule {
-                info: RuleInfo {
-                    id: r.id,
-                    severity,
-                    title: r.title,
-                    description: r.description,
-                    references: r.references,
-                    ruleset: tag.clone(),
-                },
-                signals: r.signals,
-                text,
-                regions,
-                types: r.types,
-            });
-        }
-        self.names.push(tag);
-        Ok(())
     }
 
     /// The rules that fire on an analysed file.
@@ -236,6 +260,257 @@ impl Ruleset {
         }
         out
     }
+}
+
+fn read(f: &Path) -> Result<String, RuleError> {
+    std::fs::read_to_string(f).map_err(|source| RuleError::Io {
+        path: f.to_path_buf(),
+        source,
+    })
+}
+
+fn entries(d: &Path) -> Result<Vec<PathBuf>, RuleError> {
+    let rd = std::fs::read_dir(d).map_err(|source| RuleError::Io {
+        path: d.to_path_buf(),
+        source,
+    })?;
+    let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    v.sort();
+    Ok(v)
+}
+
+fn toml_files(d: &Path) -> Result<Vec<PathBuf>, RuleError> {
+    Ok(entries(d)?
+        .into_iter()
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
+        .collect())
+}
+
+/// The rulesets a `--rules` path stands for.
+fn discover(p: &Path) -> Result<Vec<Source>, RuleError> {
+    if p.is_file() {
+        return Ok(vec![Source::File(p.to_path_buf())]);
+    }
+    if !p.is_dir() {
+        return Err(RuleError::Invalid {
+            origin: p.display().to_string(),
+            message: "no such file or folder".into(),
+        });
+    }
+    if p.join("ruleset.toml").is_file() {
+        return Ok(vec![Source::Dir(p.to_path_buf())]);
+    }
+    // a checkout of the rules repository
+    let base = if p.join("rulesets").is_dir() {
+        p.join("rulesets")
+    } else {
+        p.to_path_buf()
+    };
+    let mut out = Vec::new();
+    for e in entries(&base)? {
+        if e.is_dir() && e.join("ruleset.toml").is_file() {
+            out.push(Source::Dir(e));
+        } else if e.is_file() && e.extension().is_some_and(|x| x == "toml") {
+            out.push(Source::File(e));
+        }
+    }
+    if out.is_empty() {
+        return Err(RuleError::Invalid {
+            origin: p.display().to_string(),
+            message: "no rules found (expected *.toml files, a ruleset folder with ruleset.toml, or a rules repository with rulesets/)".into(),
+        });
+    }
+    Ok(out)
+}
+
+/// "0.1.2-rc-x" -> (0, 1, 2).
+fn version_triple(v: &str) -> Option<(u64, u64, u64)> {
+    let mut it = v.split(['-', '+']).next()?.split('.');
+    let t = (
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    );
+    it.next().is_none().then_some(t)
+}
+
+/// Parses one ruleset from its files. `dir`: the first file is `ruleset.toml`
+/// with only `[ruleset]`, the others hold the rules (one category each).
+fn parse_set(
+    origin: &str,
+    files: &[(String, String)],
+    dir: bool,
+    bundled: bool,
+) -> Result<Parsed, RuleError> {
+    let bad = |file: &str, message: String| RuleError::Invalid {
+        origin: file.to_string(),
+        message,
+    };
+    let mut parsed: Vec<(&str, FileToml)> = Vec::new();
+    for (name, src) in files {
+        let f: FileToml = toml::from_str(src).map_err(|e| bad(name, e.to_string()))?;
+        parsed.push((name.as_str(), f));
+    }
+    // in a folder, ruleset.toml is the one with [ruleset]
+    let meta_at = parsed
+        .iter()
+        .position(|(n, _)| !dir || n.ends_with("ruleset.toml"))
+        .ok_or_else(|| bad(origin, "a ruleset folder needs ruleset.toml".into()))?;
+    let (meta_file, meta) = {
+        let (n, f) = &mut parsed[meta_at];
+        let m = f
+            .ruleset
+            .take()
+            .ok_or_else(|| bad(n, "needs a [ruleset] table with name and version".into()))?;
+        if dir && !f.rules.is_empty() {
+            return Err(bad(
+                n,
+                "rules belong in the category files, not in ruleset.toml".into(),
+            ));
+        }
+        (n.to_string(), m)
+    };
+    if let Some(min) = &meta.min_filia {
+        let need = version_triple(min).ok_or_else(|| {
+            bad(
+                &meta_file,
+                format!("min_filia {min:?} is not a version like 0.1.2"),
+            )
+        })?;
+        let have = version_triple(filia_core::VERSION).unwrap_or((0, 0, 0));
+        if need > have {
+            return Err(bad(
+                &meta_file,
+                format!(
+                    "ruleset {} needs FILia {min} or newer; this is FILia {}",
+                    meta.name,
+                    filia_core::VERSION
+                ),
+            ));
+        }
+    }
+    let tag = format!("{}@{}", meta.name, meta.version);
+    let mut seen: HashMap<String, ()> = HashMap::new();
+    let mut rules = Vec::new();
+    for (name, f) in parsed {
+        if f.ruleset.is_some() {
+            return Err(bad(
+                name,
+                "only ruleset.toml may have a [ruleset] table".into(),
+            ));
+        }
+        let range = f
+            .category
+            .as_ref()
+            .map(|c| {
+                let stem = Path::new(name)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if c.id != stem {
+                    return Err(bad(
+                        name,
+                        format!("[category] id {:?} must be the file name {stem:?}", c.id),
+                    ));
+                }
+                id_range(&c.ids).ok_or_else(|| {
+                    bad(
+                        name,
+                        format!("[category] ids {:?} must look like FM-010..FM-019", c.ids),
+                    )
+                })
+            })
+            .transpose()?;
+        for r in f.rules {
+            let rbad = |m: String| bad(name, format!("rule {}: {m}", r.id));
+            let severity = Severity::parse(&r.severity)
+                .ok_or_else(|| rbad("severity must be info, low, medium or high".into()))?;
+            if let Some(prefix) = &meta.id_prefix
+                && !r.id.starts_with(&format!("{prefix}-"))
+            {
+                return Err(rbad(format!("the id must start with {prefix}-")));
+            }
+            if let Some((p, lo, hi)) = &range {
+                let n =
+                    r.id.strip_prefix(&format!("{p}-"))
+                        .and_then(|n| n.parse::<u32>().ok());
+                if !n.is_some_and(|n| (*lo..=*hi).contains(&n)) {
+                    return Err(rbad(format!(
+                        "the id is outside the category range {p}-{lo:03}..{p}-{hi:03}"
+                    )));
+                }
+            }
+            if seen.insert(r.id.clone(), ()).is_some() {
+                return Err(rbad("the id is used twice".into()));
+            }
+            if r.signals.is_empty() && r.text.is_none() {
+                return Err(rbad("needs `signals` or `text`".into()));
+            }
+            let newer =
+                " (unknown to this FILia: a newer ruleset may need a newer FILia, see min_filia)";
+            if let Some(s) = r.signals.iter().find(|s| !vocab::signal_pattern_known(s)) {
+                return Err(rbad(format!("unknown signal {s:?}{newer}")));
+            }
+            if let Some(t) = r.types.iter().find(|t| !vocab::TYPES.contains(&t.as_str())) {
+                return Err(rbad(format!("unknown type {t:?}{newer}")));
+            }
+            let text = r
+                .text
+                .as_deref()
+                .map(|t| RegexBuilder::new(t).size_limit(1 << 20).build())
+                .transpose()
+                .map_err(|e| rbad(e.to_string()))?;
+            let regions = if r.regions.is_empty() {
+                vec![
+                    RegionKind::Metadata,
+                    RegionKind::Trailing,
+                    RegionKind::Content,
+                ]
+            } else {
+                r.regions
+                    .iter()
+                    .map(|x| {
+                        RegionKind::parse(x)
+                            .ok_or_else(|| rbad(format!("unknown region {x:?}{newer}")))
+                    })
+                    .collect::<Result<_, _>>()?
+            };
+            rules.push(Rule {
+                info: RuleInfo {
+                    id: r.id,
+                    severity,
+                    title: r.title,
+                    description: r.description,
+                    references: r.references,
+                    ruleset: tag.clone(),
+                },
+                signals: r.signals,
+                text,
+                regions,
+                types: r.types,
+            });
+        }
+    }
+    if rules.is_empty() {
+        return Err(bad(origin, format!("ruleset {tag} has no rules")));
+    }
+    rules.sort_by(|a, b| a.info.id.cmp(&b.info.id));
+    Ok(Parsed {
+        name: meta.name,
+        tag,
+        origin: origin.to_string(),
+        bundled,
+        rules,
+    })
+}
+
+/// "FM-010..FM-019" -> ("FM", 10, 19).
+fn id_range(s: &str) -> Option<(String, u32, u32)> {
+    let (a, b) = s.split_once("..")?;
+    let (pa, na) = a.rsplit_once('-')?;
+    let (pb, nb) = b.rsplit_once('-')?;
+    let (lo, hi) = (na.parse().ok()?, nb.parse().ok()?);
+    (pa == pb && lo <= hi).then(|| (pa.to_string(), lo, hi))
 }
 
 /// The matched text with a little context, printable and short.

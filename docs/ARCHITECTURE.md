@@ -83,8 +83,9 @@ filia/
 │   │   └── view.rs            #   JSON shapes shared by the API and the HTML export
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
 │   ├── filia-manager/         # watches, scheduled rescans, history (6.3)          [M5]
-│   ├── filia-inspect/         # optional anomaly add-on: format checks, rules (6.4) [M6]
+│   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
 │   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules
+├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
 │   ├── src/components/        #   Overview, Groups, GroupDetail, Pairs, PairDetail, Issues
@@ -399,7 +400,9 @@ and Playwright tests for the Watches page and browsing a watch's result.
 
 Optional (`--inspect`). Crate `filia-inspect`: content type detection, read-only format walkers
 (JPEG, PNG, GIF, RIFF, ISO BMFF, TIFF) that produce *signals* and text *regions*, and a TOML rule
-engine that turns them into findings. It runs after the duplicate scan on the scan's file list,
+engine that turns them into findings. The rules live in the repository FILia-detect, included as
+the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
+run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
 in parallel, with an 8 MiB read budget per file; on a rescan, unchanged files keep their findings
 if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
 `/api/findings` and the Findings page. Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
@@ -527,10 +530,10 @@ filia export report.filia [--html out.html] [--json out.json [--pretty]] [--forc
 filia watch add NAME PATH... [--every 1d] [-x PATTERN]... [--keep 10] [--force] [--home DIR]
 filia watch list | run NAME...|--all | remove NAME [--delete-results]      [--home DIR]
 filia manager [--port 7676] [--bind 127.0.0.1] [--no-open] [--home DIR]
-filia scan ... --inspect [--rules DIR]...            # optional anomaly add-on
-filia inspect <PATH>... [--rules DIR]... [--all-files] [--min SEV] [--fail-on SEV]
-filia rules [--rules DIR]...
-filia watch add ... --inspect [--rules DIR]...
+filia scan ... --inspect [--rules PATH]...           # optional anomaly add-on
+filia inspect <PATH>... [--rules PATH]... [--all-files] [--min SEV] [--fail-on SEV]
+filia rules [--rules PATH]... [--test DIR]
+filia watch add ... --inspect [--rules PATH]...
 
 planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
 ```

@@ -56,8 +56,8 @@ struct ScanArgs {
     /// appended data, broken structures, code in metadata).
     #[arg(long)]
     inspect: bool,
-    /// With --inspect: load more rules from a folder of .toml rule files (repeatable).
-    #[arg(long, value_name = "DIR", requires = "inspect")]
+    /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
+    #[arg(long, value_name = "PATH", requires = "inspect")]
     rules: Vec<PathBuf>,
     /// Skip files and folders matching PATTERN (repeatable). Without `/` it matches a
     /// name at any depth (`node_modules`, `*.tmp`); with `/` a path relative to the
@@ -243,9 +243,8 @@ fn scan(a: ScanArgs) -> Result<()> {
     // invalid rules stop the scan before it starts
     let rules = a
         .inspect
-        .then(|| filia_inspect::Ruleset::load(&a.rules))
-        .transpose()
-        .context("cannot load the inspection rules")?;
+        .then(|| inspect::load_rules(&a.rules))
+        .transpose()?;
     let bars = progress::Bars::new(a.quiet);
     let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
     let mut report = match &previous {

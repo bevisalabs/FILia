@@ -2,7 +2,8 @@
 
 Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`filia scan --inspect`,
 `filia inspect`, `filia rules`, `watch add --inspect`, Findings page in the web UI). The rule
-format is described in [RULES.md](RULES.md). The duplicate scan, rescans, the web UI and the
+rules live in the repository [FILia-detect](https://github.com/mrwiora/FILia-detect), included as
+the submodule `detect/` and built into the binary ([RULES.md](RULES.md)). The duplicate scan, rescans, the web UI and the
 byte comparison stay as they are. Sections 1–5 are the original evaluation; section 6 lists what
 was built and where it differs from the proposal.
 
@@ -107,7 +108,7 @@ Rust engine; rules run in its own limits (timeouts per file).
 | Opt-in add-on | nothing runs unless `--inspect` (scan, watch) or `filia inspect` is used |
 | Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; type detection for further formats incl. Matroska, BMP, JPEG XL |
 | Legitimate trailers | Google/Samsung motion photos, Samsung `SEFT`, zero padding |
-| Rules | own TOML format (see below), bundled `filia-media` ruleset with 24 rules, `--rules DIR` |
+| Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `--rules PATH` loads a newer checkout or own rules |
 | Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |

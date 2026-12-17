@@ -9,10 +9,12 @@
 //! findings. The bundled rules are compiled in; more can be loaded from folders.
 
 pub mod analysis;
+pub mod cases;
 pub mod detect;
 mod formats;
 pub mod rules;
 pub mod source;
+pub mod vocab;
 
 pub use analysis::{Analysis, Region, RegionKind, Signal, analyze};
 pub use rules::{Hit, RuleError, Ruleset};

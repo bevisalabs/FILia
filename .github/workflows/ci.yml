@@ -15,6 +15,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -34,6 +38,10 @@ jobs:
         working-directory: ui
     steps:
       - uses: actions/checkout@v5
+      - name: Detection rules (submodule detect/)
+        uses: ./.github/actions/rules
+        with:
+          ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22

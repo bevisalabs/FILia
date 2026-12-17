@@ -96,8 +96,8 @@ struct AddArgs {
     /// Add-on: check photos and videos for anomalies on every scan.
     #[arg(long)]
     inspect: bool,
-    /// With --inspect: more rule folders (repeatable).
-    #[arg(long, value_name = "DIR", requires = "inspect")]
+    /// With --inspect: more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file.
+    #[arg(long, value_name = "PATH", requires = "inspect")]
     rules: Vec<PathBuf>,
 }
 
@@ -179,7 +179,7 @@ fn add(home: &Home, a: AddArgs) -> Result<()> {
         rules: a.rules,
     };
     if w.inspect {
-        filia_inspect::Ruleset::load(&w.rules).context("cannot load the inspection rules")?;
+        crate::inspect::load_rules(&w.rules)?;
     }
     let path = w.save(home, a.force)?;
     eprintln!("Saved watch {:?} to {}", w.name, path.display());
