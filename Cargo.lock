@@ -1317,6 +1317,7 @@ dependencies = [
  "regex",
  "ruzstd",
  "serde",
+ "serde_json",
  "sevenz-rust2",
  "tar",
  "tempfile",

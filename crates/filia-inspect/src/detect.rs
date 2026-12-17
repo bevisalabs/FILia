@@ -259,6 +259,24 @@ pub fn ext_in_scope(ext: &str) -> bool {
         )
 }
 
+/// Whether content of type `t` (see [`detect`]) is checked by default,
+/// whatever the file is called: photos, videos, PDFs, archives and
+/// compressed files. The content-side twin of [`ext_in_scope`].
+pub fn type_in_scope(t: &str) -> bool {
+    matches!(class_of(t), Class::Image | Class::Video) || t == "pdf" || is_container(t)
+}
+
+/// Whether a file whose first bytes are `head` is checked by content in the
+/// default scope, whatever its name: a type of [`type_in_scope`], or an
+/// archive or compressed format that only [`identify`] knows (FILia cannot
+/// open those, and says so, instead of looking at their name only).
+pub fn content_in_scope(head: &[u8]) -> bool {
+    match detect(head) {
+        Some(t) => type_in_scope(t),
+        None => identify(head).is_some_and(|(_, kind)| kind == "archive"),
+    }
+}
+
 /// The class an extension promises (lower case, without the dot).
 pub fn ext_class(ext: &str) -> Class {
     match ext {
@@ -318,5 +336,22 @@ mod tests {
         assert_eq!(detect(b"hello"), None);
         assert_eq!(class_of("djvu"), Class::Risky);
         assert_eq!(ext_class("CR2".to_ascii_lowercase().as_str()), Class::Image);
+    }
+
+    #[test]
+    fn scope_by_content() {
+        // photos, videos, PDFs and archives whatever their name
+        assert!(content_in_scope(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(content_in_scope(b"\0\0\0\x18ftypisom"));
+        assert!(content_in_scope(b"%PDF-1.7\n"));
+        assert!(content_in_scope(b"PK\x03\x04\x14\0"));
+        assert!(content_in_scope(&[0x1F, 0x8B, 8, 0]));
+        // an archive format FILia cannot open: still in scope, to be reported
+        assert!(content_in_scope(b"MSCF\0\0\0\0"));
+        // text, scripts, programs: by name only
+        assert!(!content_in_scope(b"hello world\n"));
+        assert!(!content_in_scope(b"#!/bin/sh\necho hi\n"));
+        assert!(!content_in_scope(b"\x7fELF\x02\x01\x01\0"));
+        assert!(!content_in_scope(b""));
     }
 }

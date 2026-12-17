@@ -625,6 +625,31 @@ fn inspect_and_rules_commands() {
         "{out}"
     );
     assert!(stderr(&o).contains("Checked 2 files"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains(
+            "Coverage: 1 files fully inspected, 0 partly, 1 by name only, 0 not inspected."
+        ),
+        "{}",
+        stderr(&o)
+    );
+    // a ZIP named like a data file is checked as an archive; one that was
+    // not opened is shown as checked in part, with the reason
+    let t3 = Tree::new();
+    t3.write(
+        "x/holiday.bin",
+        b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    );
+    let o = filia().arg("inspect").arg(t3.root()).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("holiday.bin") && out.contains("FM-060") && out.contains("PARTLY"),
+        "{out}"
+    );
+    assert!(
+        stderr(&o).contains("0 files fully inspected, 1 partly"),
+        "{}",
+        stderr(&o)
+    );
     // --fail-on for scripts, --min to hide lower findings
     let o = filia()
         .arg("inspect")
@@ -705,9 +730,26 @@ fn scan_with_the_inspection_add_on() {
         err.contains("Inspected ") && err.contains("HIGH") && err.contains("invoice.jpg"),
         "{err}"
     );
+    assert!(
+        err.contains("Coverage: ") && err.contains("by name only"),
+        "{err}"
+    );
     let r = read_report(&out);
     let i = &r["inspection"];
     assert!(i["inspected"].as_u64().unwrap() > 10);
+    // one coverage entry per inspected file, and their counts
+    assert_eq!(
+        i["coverage"].as_array().unwrap().len() as u64,
+        i["inspected"].as_u64().unwrap()
+    );
+    let c = &i["covered"];
+    assert_eq!(
+        ["full", "partial", "name_only", "none"]
+            .iter()
+            .map(|k| c[k].as_u64().unwrap())
+            .sum::<u64>(),
+        i["inspected"].as_u64().unwrap()
+    );
     assert!(
         i["findings"]
             .as_array()

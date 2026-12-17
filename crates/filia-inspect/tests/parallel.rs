@@ -57,7 +57,8 @@ type Found = Vec<(PathBuf, Vec<(usize, Option<u64>, String)>)>;
 fn run(files: &[PathBuf], rules: &Ruleset, scope: Scope, par: Parallelism) -> Found {
     let mut out = Vec::new();
     inspect_files(files, rules, scope, par, |p, r| {
-        let hits: Vec<Hit> = r.unwrap();
+        assert_ne!(r.coverage.level, filia_core::CoverageLevel::None, "{p:?}");
+        let hits: Vec<Hit> = r.hits;
         out.push((
             p.to_path_buf(),
             hits.into_iter()

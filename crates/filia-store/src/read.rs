@@ -3,9 +3,9 @@ use crate::paths::from_bytes;
 use crate::schema::{MIN_READ_VERSION, SCHEMA_VERSION};
 use crate::view::*;
 use filia_core::{
-    Change, Changes, Digest, DupGroup, Evidence, FileEntry, Finding, Folder, FolderPair,
-    FolderRelation, Inspection, MatchKind, Move, MoveKind, Removed, RuleInfo, ScanIssue,
-    ScanReport, Severity, Side, Stats, Variant,
+    Change, Changes, Coverage, CoverageCounts, CoverageLevel, Digest, DupGroup, Evidence,
+    FileCoverage, FileEntry, Finding, Folder, FolderPair, FolderRelation, Inspection, MatchKind,
+    Move, MoveKind, Removed, RuleInfo, ScanIssue, ScanReport, Severity, Side, Stats, Variant,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -246,6 +246,8 @@ impl Store {
             rulesets: Vec<String>,
             inspected: u64,
             reused: u64,
+            #[serde(default)]
+            covered: Option<CoverageCounts>,
         }
         let Some(m) = self.json_meta::<M>("inspection")? else {
             return Ok(None);
@@ -286,6 +288,7 @@ impl Store {
             rulesets: m.rulesets,
             inspected: m.inspected,
             reused: m.reused,
+            covered: m.covered,
             total,
             files,
             by_severity,
@@ -482,13 +485,57 @@ impl Store {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let coverage = self.coverage()?;
         Ok(Some(Inspection {
             rulesets: m.rulesets,
             inspected: m.inspected,
             reused: m.reused,
             findings,
             rules: self.inspection_rules()?,
+            covered: CoverageCounts::of(&coverage),
+            coverage,
         }))
+    }
+
+    /// How far every inspected file was looked at, by file id (empty for
+    /// results written before schema 5).
+    pub fn coverage(&self) -> Result<Vec<FileCoverage>> {
+        if self.version < 5 {
+            return Ok(Vec::new());
+        }
+        let mut st = self.conn.prepare(
+            "SELECT file_id, level, stages, content, inside, reasons FROM coverage ORDER BY file_id",
+        )?;
+        st.query_map([], |r| {
+            Ok((
+                u(r, 0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                u(r, 4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .map(|row| {
+            let (file, level, stages, content, inside, reasons) = row?;
+            Ok(FileCoverage {
+                file: file as usize,
+                coverage: Coverage {
+                    level: CoverageLevel::parse(&level)
+                        .ok_or_else(|| Error::Corrupt("coverage level".into()))?,
+                    stages: stages
+                        .split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    content,
+                    inside,
+                    reasons: serde_json::from_str(&reasons)
+                        .map_err(|_| Error::Corrupt("coverage reasons".into()))?,
+                },
+            })
+        })
+        .collect()
     }
 
     /// Change counts of a rescan.

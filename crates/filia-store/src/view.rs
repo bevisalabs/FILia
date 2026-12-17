@@ -389,6 +389,9 @@ pub struct InspectionSummary {
     /// Photos and videos inspected, and how many results came from the previous scan.
     pub inspected: u64,
     pub reused: u64,
+    /// The inspected files by how far they were looked at (fully, partly, by
+    /// name only, not at all); `None` in results of older FILia versions.
+    pub covered: Option<filia_core::CoverageCounts>,
     /// Findings in all.
     pub total: u64,
     /// Files with at least one finding.

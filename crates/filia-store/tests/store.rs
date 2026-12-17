@@ -589,6 +589,11 @@ fn inspection_findings_round_trip_and_query() {
 
     let s = store.inspection_summary().unwrap().unwrap();
     assert_eq!(s.inspected, 3, "notes.txt by name");
+    // how far each file was looked at survives too (in the round trip above)
+    assert_eq!(back.inspection.as_ref().unwrap().coverage.len(), 3);
+    let c = s.covered.expect("coverage counts");
+    assert_eq!((c.full, c.name_only), (2, 1));
+    assert_eq!(store.coverage().unwrap().len(), 3);
     assert_eq!((s.by_severity["high"], s.by_severity["info"]), (2, 1));
     assert_eq!(s.files, 2);
     assert_eq!(s.rules[0].rule.id, "FM-001");

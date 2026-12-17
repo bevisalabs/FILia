@@ -62,11 +62,18 @@
     <div class="font-mono text-xs text-zinc-500">add-on / anomalies</div>
     <h1 class="mt-1 text-2xl font-bold text-zinc-900 dark:text-zinc-50">Anomalies in photos and videos</h1>
     <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-      {num(ins.inspected)} files checked (photos and videos also by content){ins.reused ? ` (${num(ins.reused)} unchanged, results reused)` : ""} with
+      {num(ins.inspected)} files checked (photos, videos, PDFs and archives also by content, whatever their name){ins.reused ? ` (${num(ins.reused)} unchanged, results reused)` : ""} with
       {#each ins.rulesets as r, i (r)}<code class="font-mono">{r}</code>{i < ins.rulesets.length - 1 ? ", " : ""}{/each}.
       {num(ins.total)} {ins.total === 1 ? "finding" : "findings"} in {num(ins.files)} {ins.files === 1 ? "file" : "files"}.
       An anomaly is not proof of an attack: it marks files that are not what they claim to be or carry what a photo does not need.
     </p>
+    {#if ins.covered}
+      <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400" data-testid="coverage">
+        Coverage: {num(ins.covered.full)} fully inspected, {num(ins.covered.partial)} partly
+        (an archive or attachment not opened, encrypted or damaged parts, a time or space limit: see their findings),
+        {num(ins.covered.name_only)} by name only, {num(ins.covered.none)} not inspected (unreadable).
+      </p>
+    {/if}
   </div>
 
   <div class="grid grid-cols-2 gap-3 md:grid-cols-4">

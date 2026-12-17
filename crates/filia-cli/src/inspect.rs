@@ -2,7 +2,7 @@
 //! and the findings in the scan summary.
 
 use anyhow::{Context, Result, bail};
-use filia_core::{ScanReport, Severity};
+use filia_core::{CoverageLevel, ScanReport, Severity};
 use filia_inspect::{Parallelism, Ruleset, Scope};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,8 @@ pub struct InspectArgs {
     #[arg(long, value_name = "PATH")]
     rules: Vec<PathBuf>,
     /// Check the content of every file, not only photos, videos, PDFs and
-    /// archives (by extension). File names are always checked.
+    /// archives (recognised by extension or by content). File names are
+    /// always checked.
     #[arg(long)]
     all_files: bool,
     /// Most seconds one file may take, with everything inside it (0: no
@@ -287,21 +288,24 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         split_rules: a.split_rules,
     };
     let (mut checked, mut shown, mut worst) = (0u64, 0u64, None::<Severity>);
+    let mut covered = filia_core::CoverageCounts::default();
     // results arrive in path order, so the output is the same for every setting
     filia_inspect::inspect_files(&files, &rules, a.scope(), par, |f, res| {
         checked += 1;
-        let hits = match res {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("{}: cannot read: {e}", shown_path(f));
-                return;
+        covered.add(res.coverage.level);
+        if res.coverage.level == CoverageLevel::None {
+            for r in &res.coverage.reasons {
+                eprintln!("{}: not inspected: {r}", shown_path(f));
             }
-        };
-        let mut hits: Vec<_> = hits
+        }
+        let mut hits: Vec<_> = res
+            .hits
             .into_iter()
             .filter(|h| rules.rules[h.rule].info.severity >= a.min)
             .collect();
-        if hits.is_empty() {
+        // a file checked only in part is shown even without findings
+        let partly = res.coverage.level == CoverageLevel::Partial;
+        if hits.is_empty() && !partly {
             return;
         }
         hits.sort_by(|x, y| {
@@ -311,6 +315,11 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
                 .cmp(&rules.rules[x.rule].info.severity)
         });
         println!("{}", shown_path(f));
+        if partly {
+            for r in &res.coverage.reasons {
+                println!("  {} {r}", colored(Severity::Medium, "PARTLY"));
+            }
+        }
         for h in &hits {
             let r = &rules.rules[h.rule].info;
             worst = worst.max(Some(r.severity));
@@ -336,11 +345,12 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
         if a.all_files {
             "all by name and content"
         } else {
-            "photos, videos, PDFs and archives by name and content, others by name"
+            "photos, videos, PDFs and archives (by name or content) completely, others by name"
         },
         rules.rules.len(),
         rules.names.join(", ")
     );
+    eprintln!("Coverage: {}.", covered.line());
     if let (Some(limit), Some(w)) = (a.fail_on, worst)
         && w >= limit
     {
@@ -403,6 +413,22 @@ pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
         count(Severity::Low),
         count(Severity::Info)
     );
+    eprintln!("Coverage: {}", i.covered.line());
+    let unread: Vec<_> = i
+        .coverage
+        .iter()
+        .filter(|c| c.coverage.level == CoverageLevel::None)
+        .collect();
+    for c in unread.iter().take(5) {
+        eprintln!(
+            "  NOT INSPECTED {}: {}",
+            shown_path(&r.files[c.file].path),
+            c.coverage.reasons.join("; ")
+        );
+    }
+    if unread.len() > 5 {
+        eprintln!("  … and {} more", unread.len() - 5);
+    }
     let title = |id: &str| -> String {
         i.rules
             .iter()

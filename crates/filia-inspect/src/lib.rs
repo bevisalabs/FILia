@@ -19,10 +19,16 @@
 //!
 //! Stages 4 (tree model) and 5 (sandbox) are planned add-ons. [`features`] gives
 //! the facts of stages 1–2 as numbers for training the models.
+//!
+//! Which files are read is decided by name *and* content ([`Scope`]): a
+//! photo, video, PDF or archive is checked completely whatever it is called.
+//! Every inspected file gets a [`Coverage`] ([`coverage`]): fully checked,
+//! partly (and why), by name only, or not at all (and why).
 
 pub mod analysis;
 pub mod cases;
 pub mod containers;
+pub mod coverage;
 pub mod detect;
 pub mod features;
 mod formats;
@@ -37,8 +43,12 @@ pub use analysis::{
 };
 pub use rules::{Hit, RuleError, Ruleset};
 
-use filia_core::{Change, Event, Finding, Inspection, Phase, Progress, RuleInfo, ScanReport};
+use filia_core::{
+    Change, Coverage, CoverageCounts, Event, FileCoverage, Finding, Inspection, Phase, Progress,
+    RuleInfo, ScanReport,
+};
 use rayon::prelude::*;
+use source::Bytes as _;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -77,7 +87,9 @@ impl Parallelism {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// Photos, videos, PDFs and archives by name and content, every other file
-    /// by name only.
+    /// by name only. Whether a file is one of them is decided by its
+    /// extension *or* its content ([`detect::content_in_scope`]): a ZIP
+    /// called `notes.dat` is checked as an archive.
     Media,
     /// Every file by name and content.
     All,
@@ -87,39 +99,77 @@ pub enum Scope {
 /// back in path order after each batch, so output can start before the end.
 pub const BATCH: usize = 256;
 
-fn inspect_one(
-    path: &Path,
-    rules: &Ruleset,
-    scope: Scope,
-    par: &Parallelism,
-) -> io::Result<Vec<Hit>> {
+/// Bytes read from a file to decide by its content whether it is in scope
+/// (the same amount stage 1 looks at).
+pub const HEAD: usize = 4096;
+
+/// The result of inspecting one file: the rules' hits (in the file and in
+/// every file inside it) and how far the file was looked at.
+#[derive(Debug)]
+pub struct Outcome {
+    pub hits: Vec<Hit>,
+    pub coverage: Coverage,
+}
+
+/// Inspects one file in `scope`. Never fails: a file that cannot be read
+/// still gets its name checked, and its coverage says why the rest was not.
+fn inspect_one(path: &Path, rules: &Ruleset, scope: Scope, par: &Parallelism) -> Outcome {
     let (name, lossless) = name_of(path);
-    if scope == Scope::All || in_scope(path) {
-        let mut src = source::FileBytes::open(path)?;
-        let mut inner = Vec::new();
-        let a = analysis::analyze_with_yara(
-            &mut src,
-            &name,
-            lossless,
-            rules.yara.as_deref(),
-            &mut |m| {
-                inner.extend(
-                    par.evaluate(rules, &m.analysis)
-                        .into_iter()
-                        .map(|h| h.inside(&m)),
-                );
-            },
-        )?;
-        let mut hits = par.evaluate(rules, &a);
-        hits.extend(inner);
-        Ok(hits)
-    } else {
-        Ok(par.evaluate(rules, &analyze_name(&name, lossless)))
+    let by_name = |coverage: Coverage| Outcome {
+        hits: par.evaluate(rules, &analyze_name(&name, lossless)),
+        coverage,
+    };
+    let mut src = match source::FileBytes::open(path) {
+        Ok(s) => s,
+        Err(e) => return by_name(coverage::unreadable(&e)),
+    };
+    let empty = src.is_empty();
+    if scope == Scope::Media && !in_scope(path) {
+        if empty {
+            return by_name(coverage::empty());
+        }
+        // not a photo, video, PDF or archive by name: maybe by content
+        let head = match src.read(0, HEAD) {
+            Ok(h) => h,
+            Err(e) => return by_name(coverage::unreadable(&e)),
+        };
+        if !detect::content_in_scope(&head) {
+            return by_name(coverage::name_only(&head));
+        }
+    }
+    let mut inner = Vec::new();
+    let mut track = coverage::Tracker::default();
+    let res =
+        analysis::analyze_with_yara(&mut src, &name, lossless, rules.yara.as_deref(), &mut |m| {
+            track.member(&m);
+            inner.extend(
+                par.evaluate(rules, &m.analysis)
+                    .into_iter()
+                    .map(|h| h.inside(&m)),
+            );
+        });
+    match res {
+        Ok(a) => {
+            let mut hits = par.evaluate(rules, &a);
+            hits.extend(inner);
+            Outcome {
+                hits,
+                // an empty file has nothing but its name to check
+                coverage: if empty {
+                    coverage::empty()
+                } else {
+                    track.finish(&a)
+                },
+            }
+        }
+        Err(e) => by_name(coverage::unreadable(&e)),
     }
 }
 
 /// Inspects `paths` on a pool of `par.threads` workers and calls `each` for
-/// every file, in the order of `paths`, from one thread at a time.
+/// every file, in the order of `paths`, from one thread at a time. A file
+/// that cannot be read comes with [`CoverageLevel::None`](filia_core::CoverageLevel::None)
+/// and the reason in its coverage (its name is still checked).
 pub fn inspect_files<F>(
     paths: &[PathBuf],
     rules: &Ruleset,
@@ -128,11 +178,11 @@ pub fn inspect_files<F>(
     mut each: F,
 ) -> io::Result<()>
 where
-    F: FnMut(&Path, io::Result<Vec<Hit>>) + Send,
+    F: FnMut(&Path, Outcome) + Send,
 {
     par.pool()?.install(|| {
         for batch in paths.chunks(BATCH) {
-            let done: Vec<io::Result<Vec<Hit>>> = batch
+            let done: Vec<Outcome> = batch
                 .par_iter()
                 .map(|p| inspect_one(p, rules, scope, &par))
                 .collect();
@@ -183,14 +233,20 @@ pub fn inspect_name(path: &Path, rules: &Ruleset) -> (Analysis, Vec<Hit>) {
     (a, hits)
 }
 
-/// Inspects a file: photos, videos, PDFs and archives completely, every other
-/// file by its name only.
+/// Inspects a file: photos, videos, PDFs and archives (by name or content)
+/// completely, every other file by its name only.
 pub fn inspect_file(path: &Path, rules: &Ruleset) -> std::io::Result<(Analysis, Vec<Hit>)> {
-    if in_scope(path) {
+    if in_scope(path) || content_in_scope(path)? {
         inspect_path(path, rules)
     } else {
         Ok(inspect_name(path, rules))
     }
+}
+
+/// Inspects a file as `scope` says, in the order and with the result of
+/// [`inspect_files`], on the current thread.
+pub fn inspect_covered(path: &Path, rules: &Ruleset, scope: Scope) -> Outcome {
+    inspect_one(path, rules, scope, &Parallelism::default())
 }
 
 /// `s` with characters that a terminal or a reader would not show as they are
@@ -209,8 +265,10 @@ pub fn visible(s: &str) -> String {
     out
 }
 
-/// Whether a file's content is in the add-on's default scope: photos, videos,
-/// PDFs and archives, by extension.
+/// Whether a file's content is in the add-on's default scope by its name:
+/// photos, videos, PDFs and archives, by extension. Files that are not are
+/// still checked by content if their first bytes are one of those
+/// ([`content_in_scope`]).
 pub fn in_scope(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -219,12 +277,22 @@ pub fn in_scope(path: &Path) -> bool {
     detect::ext_in_scope(&analysis::extension(&name))
 }
 
+/// Whether a file's content is in the add-on's default scope by what it is,
+/// whatever its name: reads its first [`HEAD`] bytes (see
+/// [`detect::content_in_scope`]).
+pub fn content_in_scope(path: &Path) -> io::Result<bool> {
+    let mut src = source::FileBytes::open(path)?;
+    Ok(detect::content_in_scope(&src.read(0, HEAD)?))
+}
+
 /// The inspection settings that change findings, as tags stored next to the
 /// rulesets of a report: a rescan reuses findings of unchanged files only if
 /// these are the same (e.g. a file inspected without `--open-archives` is
 /// checked again when archives are opened).
 pub fn settings_tags() -> Vec<String> {
-    let mut v = Vec::new();
+    // files are in scope by content too (results of older versions
+    // looked at mis-named photos, PDFs and archives by name only)
+    let mut v = vec!["setting:scope=name+content".to_string()];
     if containers::open() {
         v.push("setting:open-archives".to_string());
         v.push(match source::temp_limit() {
@@ -239,9 +307,9 @@ pub fn settings_tags() -> Vec<String> {
     v
 }
 
-/// Inspects the files of a report (photos, videos, PDFs and archives by
-/// content, every file by name) and stores the result in
-/// `report.inspection`. On a rescan, findings of unchanged files are taken from
+/// Inspects the files of a report (photos, videos, PDFs and archives, by
+/// name or content, completely; every file by name) and stores the result,
+/// with the coverage of every file, in `report.inspection`. On a rescan, findings of unchanged files are taken from
 /// `previous` if it was inspected with the same rulesets and settings
 /// (see [`settings_tags`]).
 pub fn inspect_report<P: Progress + ?Sized>(
@@ -277,19 +345,35 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
             m
         })
         .unwrap_or_default();
-    let can_reuse =
-        previous.is_some_and(|p| p.inspection.as_ref().is_some_and(|i| i.rulesets == tags));
+    // the coverage of the previous scan's files: a file without one (a result
+    // of an older FILia) is inspected again
+    let reuse_coverage: HashMap<&Path, &Coverage> = previous
+        .and_then(|p| p.inspection.as_ref().map(|i| (p, i)))
+        .filter(|(_, i)| i.rulesets == tags)
+        .map(|(p, i)| {
+            i.coverage
+                .iter()
+                .filter_map(|c| Some((p.files.get(c.file)?.path.as_path(), &c.coverage)))
+                .collect()
+        })
+        .unwrap_or_default();
     let files: Vec<usize> = report
         .files
         .iter()
         .filter(|f| f.hardlink_of.is_none())
         .map(|f| f.id)
         .collect();
-    let (old, new): (Vec<usize>, Vec<usize>) = files
-        .iter()
-        .partition(|&&id| can_reuse && report.files[id].change == Some(Change::Unchanged));
+    let (old, new): (Vec<usize>, Vec<usize>) = files.iter().partition(|&&id| {
+        report.files[id].change == Some(Change::Unchanged)
+            && reuse_coverage.contains_key(report.files[id].path.as_path())
+    });
     let mut findings: Vec<Finding> = Vec::new();
+    let mut coverage: Vec<FileCoverage> = Vec::with_capacity(files.len());
     for &id in &old {
+        coverage.push(FileCoverage {
+            file: id,
+            coverage: reuse_coverage[report.files[id].path.as_path()].clone(),
+        });
         for f in reuse
             .get(report.files[id].path.as_path())
             .into_iter()
@@ -307,37 +391,46 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
         total_bytes: 0,
     });
     let files_ref = &report.files;
-    let fresh: Vec<Finding> = pool.install(|| {
+    let fresh: Vec<(usize, Outcome)> = pool.install(|| {
         new.par_iter()
-            .flat_map_iter(|&id| {
+            .map(|&id| {
                 let f = &files_ref[id];
                 // empty files have no content to check, only a name
-                let res = if f.size > 0 {
+                let out = if f.size > 0 {
                     inspect_one(&f.path, rules, Scope::Media, &par)
                 } else {
                     let (name, lossless) = name_of(&f.path);
-                    Ok(par.evaluate(rules, &analyze_name(&name, lossless)))
+                    Outcome {
+                        hits: par.evaluate(rules, &analyze_name(&name, lossless)),
+                        coverage: coverage::empty(),
+                    }
                 };
                 progress.event(Event::Advanced {
                     phase: Phase::Inspect,
                     bytes: 0,
                 });
-                let hits = res.unwrap_or_default();
-                hits.into_iter().map(move |h| Finding {
-                    file: id,
-                    rule: rules.rules[h.rule].info.id.clone(),
-                    severity: rules.rules[h.rule].info.severity,
-                    detail: h.detail,
-                    offset: h.offset,
-                    evidence: h.evidence,
-                })
+                (id, out)
             })
             .collect()
     });
     progress.event(Event::PhaseFinished {
         phase: Phase::Inspect,
     });
-    findings.extend(fresh);
+    for (id, out) in fresh {
+        findings.extend(out.hits.into_iter().map(|h| Finding {
+            file: id,
+            rule: rules.rules[h.rule].info.id.clone(),
+            severity: rules.rules[h.rule].info.severity,
+            detail: h.detail,
+            offset: h.offset,
+            evidence: h.evidence,
+        }));
+        coverage.push(FileCoverage {
+            file: id,
+            coverage: out.coverage,
+        });
+    }
+    coverage.sort_by_key(|c| c.file);
     findings.sort_by(|a, b| {
         b.severity
             .cmp(&a.severity)
@@ -363,6 +456,8 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
         reused: old.len() as u64,
         findings,
         rules: used,
+        covered: CoverageCounts::of(&coverage),
+        coverage,
     });
     Ok(())
 }

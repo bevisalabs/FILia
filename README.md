@@ -133,7 +133,12 @@ a/b.jpg: …`); PDF attachments too. Opening is **off by default**, because unpa
 favourite target of exploits and opening does not run in a sandbox yet; an archive that was not
 opened gets a medium finding, so `--fail-on medium` does not pass it silently. There is no size limit;
 `--time-limit SECS` (default 300) bounds the time per file and `--temp-limit GIB` (default 64) the
-temporary disk space for what is unpacked from it; a file that hits either gets a finding. It only reports; it never changes files and never runs other programs on them. Details:
+temporary disk space for what is unpacked from it; a file that hits either gets a finding. It only reports; it never changes files and never runs other programs on them.
+Photos, videos, PDFs and archives are recognised by extension **or content** (a ZIP named
+`notes.dat` is checked as an archive); other files are checked by name only (`--all-files`: by
+content too). Every inspected file also gets a coverage level (fully, partly with the reasons, by
+name only, not readable), in the JSON report and the `.filia` file, and each run prints one line
+such as `Coverage: 120 files fully inspected, 3 partly, 800 by name only, 0 not inspected`. Details:
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
 
 ```sh
