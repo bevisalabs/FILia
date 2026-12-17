@@ -5,8 +5,10 @@
 > files inside archives. Sections 1–8 describe how the add-on started; where they mention an
 > 8 MiB budget or "photos and videos only", section 9 applies.
 
-Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`filia scan --inspect`,
-`filia inspect`, `filia rules`, `watch add --inspect`, Findings page in the web UI). The rule
+Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`inspect.enabled = true`
+in the scan configuration, `filia inspect`, `filia rules`, `filia bench`, Findings page in the web UI;
+since 0.2 every setting below is a key of the `[inspect]` table, see
+[ARCHITECTURE.md §6.5](ARCHITECTURE.md#65-scan-configuration-files--02)). The rule
 rules live in the repository [FILia-detect](https://github.com/mrwiora/FILia-detect), included as
 the submodule `detect/` and built into the binary ([RULES.md](RULES.md)). The duplicate scan, rescans, the web UI and the
 byte comparison stay as they are. Sections 1–5 are the original evaluation; section 6 lists what
@@ -46,7 +48,8 @@ inventory:
 
 ## 3. Recommended approach: three layers, all read-only, opt-in
 
-`filia scan … --inspect quick|full [--rules DIR]…` (and the same setting per watch).
+`filia scan … --inspect quick|full [--rules DIR]…` (the original proposal; as built, the
+settings are the `[inspect]` keys of the scan configuration).
 
 **Layer 1 – built-in format checks (Rust, no rules needed).** FILia knows the structure of the
 formats that matter and checks what real cameras and phones produce:
@@ -98,7 +101,7 @@ attacks target.
   detail), the CLI prints a summary like the read issues, the web UI gets a **Findings** page
   (neon style, filters by severity/check/type; **show bytes** on a finding shows what the rule
   matched: the text, e.g. a script, with the match highlighted, its hex dump, and the file on
-  disk around it, in `filia serve` and `filia manager`). An
+  disk around it, in `filia serve`). An
   option `--fail-on high` returns a non-zero exit code, for use in scripts.
 
 ## 5. Safety of the scanner itself
@@ -112,14 +115,15 @@ Rust engine; rules run in its own limits (timeouts per file).
 
 | Part | State |
 |---|---|
-| Opt-in add-on | nothing runs unless `--inspect` (scan, watch) or `filia inspect` is used |
+| Opt-in add-on | nothing runs unless `inspect.enabled = true` (scan) or `filia inspect` is used |
 | Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; type detection for further formats incl. Matroska, BMP, JPEG XL |
 | Legitimate trailers | Google/Samsung motion photos, Samsung `SEFT`, zero padding |
-| Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `--rules PATH` loads a newer checkout or own rules |
+| Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `inspect.rules = ["PATH"]` loads a newer checkout or own rules |
 | Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
 | File names (0.1.3) | the name of every file, with bash parsing and Unicode checks; ruleset `filia-names` with 61 rules in 8 categories in FILia-detect ([RULES.md](RULES.md#file-names-filia-names)) |
-| Parallel runs (0.1.4) | files on `--threads N` workers (also for `scan --inspect`), `--split-rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia inspect --benchmark` times every setting, checks they agree and recommends one |
+| Parallel runs (0.1.4) | files on `performance.threads` workers (also in a scan), `performance.split_rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia bench` times every setting, checks they agree and recommends one |
+| Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`, or `"all"`: every file by content, also in a scan), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`, `[inspect.sandbox]`; findings are reused on a rescan only with the same rulesets and settings |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
 
 **Own rule format instead of YARA-X.** YARA-X would add wasmtime and a large build to FILia, and
@@ -172,12 +176,12 @@ the structure to the end of the file: JPEG scans are walked to the real end of t
 ZIP appended behind 100 KiB of other data is found; the extra images of the Multi-Picture Format
 are recognised as part of the photo), GIF blocks to the trailer, TIFF directories wherever they
 are. Only time and memory are guarded: one structure may hold at most 64 MiB in memory at once,
-and a file, with everything inside it, may take `--time-limit` seconds (default 300). Either
+and a file, with everything inside it, may take `inspect.time_limit` (default 300 seconds). Either
 stop is a finding (FM-024), never a silent skip.
 
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
 be looked at separately. Opening archives and PDF attachments is **off by default**
-(`--open-archives` turns it on; decision of 17 Dec 2026): ZIP, 7z and RAR unpackers are favourite
+(`inspect.open_archives = true` turns it on; decision of 17 Dec 2026): ZIP, 7z and RAR unpackers are favourite
 exploit targets, so opening should run in the stage 5 sandbox first. The unpacking libraries are
 memory-safe Rust and panics are caught, but that is not a sandbox. When it is on, each archive is
 opened: each file inside goes through stages 1–3 again, archives

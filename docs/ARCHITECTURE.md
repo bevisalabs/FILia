@@ -10,7 +10,7 @@ modifies files. File actions are out of scope for now.
 **Targets:** Linux (required), macOS and Windows. Sizing target: about 300,000 files
 and 1 TB per scan, reading at full speed (no I/O throttling).
 
-Status: **M1–M6 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, a manager for recurring scans, an optional anomaly inspection add-on, release builds, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
+Status: **M1–M6 implemented** (core pipeline, folder analysis, SQLite result file, read-only web UI, offline HTML export, rescan after changes, exclude patterns, scan configuration files and recurring scans through the OS scheduler, an optional anomaly inspection add-on, release builds, test suites). Items marked *planned* are not built yet. Library versions were checked on 2026-12-16.
 
 ---
 
@@ -82,9 +82,9 @@ filia/
 │   │   ├── read.rs            #   Store: read-only, paged queries, snapshot
 │   │   └── view.rs            #   JSON shapes shared by the API and the HTML export
 │   ├── filia-web/             # axum server, session cookie, CSP, HTML export      [M3]
-│   ├── filia-manager/         # watches, scheduled rescans, history (6.3)          [M5]
+│   ├── filia-config/          # scan configuration files: TOML, validation, hashes (6.5) [0.2]
 │   ├── filia-inspect/         # optional anomaly add-on: format checks, rule engine (6.4) [M6]
-│   └── filia-cli/             # clap commands: scan, serve, export, watch, manager, inspect, rules
+│   └── filia-cli/             # clap commands: scan, config, serve, export, inspect, rules, bench
 ├── detect/                    # submodule FILia-detect: detection rules + test cases [M6]
 ├── ui/                        # Svelte 5 + TypeScript + Vite + Tailwind 4          [M3]
 │   ├── src/lib/source.ts      #   one DataSource interface: HTTP API or embedded snapshot
@@ -114,8 +114,8 @@ of SQLite, HTTP, or the terminal. That keeps it testable, and other front-ends
 * **Hardlinks** (same dev and inode) are recorded as hardlinks and read only once. Windows has no stable
   inode API in std, so there hardlinks are resolved with `same-file` handles, among files whose prefixes match only.
   Hardlinks always share content, so none is missed.
-* **Symlinks** are not followed by default (prevents loops and escaping the scan root). Use `--follow-symlinks` to change this.
-* Filters: `--min-size`, `--exclude` patterns and `.filiaignore` files (section 6.2); excluded folders are not entered.
+* **Symlinks** are not followed by default (prevents loops and escaping the scan root). Set `scan.follow_symlinks = true` to change this.
+* Filters: `scan.min_size`, `scan.exclude` patterns and `.filiaignore` files (section 6.2); excluded folders are not entered.
 * **Unreadable folders** are reported as errors ("folder not scanned: Permission denied"); jwalk keeps
   that error internally, so the walk compares the folders it found with the folders it could read.
 * Empty files are reported separately. They are trivially identical and are not real duplicates.
@@ -124,7 +124,7 @@ of SQLite, HTTP, or the terminal. That keeps it testable, and other front-ends
 * **No size check upfront** (by decision): every non-empty file gets `MD5(first min(size, 50 KiB) bytes)`.
   For 300k files that is at most 15 GB of reads, mostly small random reads.
   This is what makes truncated copies findable.
-* The size is configurable with `--prefix-size`.
+* The size is configurable with `scan.prefix_size`.
 * The MD5 context is **kept after the prefix** (the `md-5` hasher is `Clone`). The prefix digest comes
   from a clone, and stage 2 continues from byte 50 KiB. **No byte is read twice.**
 * Files ≤ 50 KiB are complete after this stage.
@@ -153,7 +153,7 @@ Every file is prefix-hashed, so any folder that holds a duplicate has all of its
 3. Classify and score each pair (see §5). Planned: recursive folder trees (`--recursive-folders`).
 
 ### Concurrency, I/O and scale (300k files / 1 TB)
-* Reading runs **at full speed**: a `rayon` pool with one worker per CPU (`--threads` to override), and no HDD throttling.
+* Reading runs **at full speed**: a `rayon` pool with one worker per CPU (`performance.threads` to override), and no HDD throttling.
 * Cost model:
   * Stage 1 reads ≤ 50 KiB per file.
   * Stage 2 reads only files whose prefixes match, each exactly once.
@@ -257,7 +257,7 @@ minutes on an HDD.
 | **Modified** | same path, size or a timestamp differs | as a new file | none |
 | **New** | no match | as in a normal scan (≤ 50 KiB, full only if the prefix matches another file) | none |
 | **Removed** | in the previous scan, no match now | none | – |
-| *Dropped* | in the previous scan, but now outside the roots, excluded, below `--min-size`, or in a folder that can't be read now | none | – |
+| *Dropped* | in the previous scan, but now outside the roots, excluded, below `scan.min_size`, or in a folder that can't be read now | none | – |
 
 Windows has no stable file ID in the standard library's metadata, so renames there are
 found by the prefix rule; they cost one 50 KiB read each.
@@ -315,8 +315,10 @@ change correctly, and its I/O counters must show that only changed data was read
 
 ### 6.2 Excluding files and folders  [M4]
 
-```
-filia scan ~/ -x node_modules -x '*.tmp' -x 'Photos/cache' --exclude-from my-excludes.txt
+```toml
+[scan]
+exclude = ["node_modules", "*.tmp", "Photos/cache"]
+exclude_from = ["my-excludes.txt"]
 ```
 
 * A pattern **without** `/` matches a file or folder **name** at any depth: `node_modules`, `.git`,
@@ -326,7 +328,7 @@ filia scan ~/ -x node_modules -x '*.tmp' -x 'Photos/cache' --exclude-from my-exc
   `**` spans levels.
 * An excluded folder is **not entered at all**, so nothing below it is listed or read.
 * A **`.filiaignore`** file at the top of a scan root adds patterns for that root (one per line,
-  `#` for comments); `--no-ignore-file` turns this off. The file itself is not scanned.
+  `#` for comments); `scan.ignore_files = false` turns this off. The file itself is not scanned.
 * Matching ignores case on Windows and macOS. An invalid pattern stops the scan before it starts.
 * The report records the patterns, the ignore files used and the number of skipped entries.
 
@@ -335,77 +337,56 @@ Code: `filia-core/src/exclude.rs` (`globset`), applied in the walk through jwalk
 
 ---
 
-### 6.3 Manager: watched folders and recurring scans  [M5]
+### 6.3 Recurring scans
 
 ```
-filia watch add photos ~/Pictures /mnt/backup/Pictures --every 1d -x '*.tmp'
-filia watch list                 # last and next scan, newest result file
-filia watch run photos           # scan now, in the foreground
-filia watch remove photos        # results are kept unless --delete-results
-filia manager                    # runs the schedule and serves all results (foreground)
+filia scan -c photos.toml --rescan        # from a systemd timer, cron, launchd or the Task Scheduler
+filia serve photos.filia                  # shows the latest result; reopens it after each rescan
 ```
 
-**Decisions (from the user):** watches are managed **on the command line only**; the web
-page stays **read-only** and shows their status. `filia manager` runs **in the foreground**;
-starting it at login (systemd, launchd, Task Scheduler, tmux, …) is left to the user.
+**Decision (owner, 17 Dec 2026):** FILia has no scheduler of its own. The built-in manager of
+0.1 (`filia watch`, `filia manager`, the crate `filia-manager` and the Watches page) was removed
+in 0.2: a watch was a scan configuration plus an interval, and the operating system's
+scheduler already does intervals, logging and starting at boot. `filia serve` stays a dedicated
+command for one result file.
 
-**Home folder** (`--home DIR`, else `$FILIA_HOME`, else `~/.local/share/filia` on Linux,
-`~/Library/Application Support/filia` on macOS, `%APPDATA%\filia` on Windows):
+**`--rescan`** keeps the useful part of the manager:
 
-```
-watches/<name>.toml            one file per watch, written by `filia watch add`, editable by hand
-results/<name>/<UTC time>.filia   result files, newest last; the oldest beyond `keep` are deleted
-results/<name>/history.jsonl   one line per run: times, ok/error, counts, changes
-results/<name>/lock            held while a scan of the watch runs (OS file lock)
-manager.token                  the manager's session token (owner-only), so its URL stays stable
-```
+1. it takes the lock `<output>.lock` (an OS file lock, released by the OS even if the process is
+   killed), so a manual and a scheduled run never write the same result; a second run stops
+   with "busy";
+2. it uses the existing `output.file` as the previous result (6.1), so a daily rescan of an
+   unchanged 1 TB set reads almost nothing; if there is none yet, it runs a full scan;
+3. with `output.keep = N > 1` it keeps the previous result as `<stem>.<UTC time>.filia` (a
+   hard link, or a copy where links are not possible) and deletes the oldest beyond N;
+4. it writes the new result next to the old one and renames it over it, so readers never see a
+   missing or half-written file.
 
-```toml
-# watches/photos.toml
-paths = ["/home/me/Pictures", "/mnt/backup/Pictures"]
-every = "1d"          # 30m, 6h, 1d, 1w; minimum 1 minute
-exclude = ["*.tmp"]
-ignore_files = true   # apply .filiaignore
-prefix_size = 51200
-min_size = 0
-follow_symlinks = false
-keep = 10             # result files kept
-```
+**`serve`** checks the file's identity (size, modification time, device and inode on Unix) at
+most once a second and opens the new file when a rescan replaced it.
 
-**Scans.** Every run after the first is a **rescan of the previous result** (6.1), so a daily
-scan of an unchanged 1 TB set reads almost nothing. A watch is due `every` after the start of
-its last run; a new watch is due at once. The manager checks every 30 s, reads the watch files
-again each time (changes need no restart), and runs **one scan at a time** at full speed (the
-scans of different watches would compete for the same disks). `filia watch run` and the
-manager never scan the same watch at once: each run holds an OS file lock, which the OS releases
-even if the process is killed. A run that fails (e.g. a disk not mounted) is recorded in the
-history and retried at the next due time. A result is written atomically; a scan interrupted
-by stopping the manager leaves only a partial file, removed by the next run.
+**Packaging:** `packaging/systemd/filia-scan@.service` runs
+`filia scan -c %E/filia/%i.toml --rescan` (i.e. `~/.config/filia/NAME.toml`), and
+`filia-scan@.timer` starts it daily (`systemctl --user enable --now filia-scan@NAME.timer`). The
+summary of each run goes to the journal. cron, launchd and Task Scheduler recipes are in the
+README.
 
-**Web server.** One server for all watches (default port 7676, loopback). The UI asks
-`/api/manager` at start; for `filia manager` it shows a **Watches** page (paths, schedule,
-running scan with phase and progress, last result, history) and each watch's latest result under
-`#/w/<name>/…`, with the same pages as `filia serve`. API requests select the watch with `?w=<name>`.
-For `filia serve`, `/api/manager` answers `null` and the UI is unchanged. Everything stays GET-only.
-
-Code: `filia-manager` (`watch.rs` config, `run.rs` one run, `history.rs`, `manager.rs`
-scheduler + `Reports` for the web server), `filia-cli/src/watch.rs` (commands). Tests:
-`filia-manager/tests/manager.rs` (configuration, rescans with history and pruning, failures,
-locking, scheduler, token), web tests for named reports, CLI tests for `watch` and `manager`,
-and Playwright tests for the Watches page and browsing a watch's result.
+Code: `filia-cli/src/rescan.rs` (lock, copies, pruning), `filia-web/src/server.rs`
+(`SingleReport`). Tests: CLI tests for rotation, pruning and the lock; a web test for the
+reopened file.
 
 ---
 
 ### 6.4 Anomaly inspection add-on  [M6]
 
-Optional (`--inspect`). Crate `filia-inspect`, in stages: content type detection (own signatures,
+Optional (`inspect.enabled = true`). Crate `filia-inspect`, in stages: content type detection (own signatures,
 the `file-format` crate as fallback), read-only walks through the whole file (JPEG including its
 scans, PNG, GIF, RIFF, ISO BMFF, TIFF, PDF) that open archives, compressed streams, attached files
 and appended data and check each of them the same way, producing *signals* and text *regions*,
 and a TOML rule engine that turns them into findings. The rules live in the repository FILia-detect, included as
 the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
-in parallel, with no size limit but a time limit per file (`--time-limit`, default 300 s); on a rescan, unchanged files keep their findings
+in parallel, with no size limit but a time limit per file (`inspect.time_limit`, default 300 s); on a rescan, unchanged files keep their findings
 if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
 `/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
 bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in
@@ -416,6 +397,46 @@ content). `/api/findings/<id>/evidence[?at&len]` returns it with a live window o
 (512 bytes, at most 4 KiB) around the match; the Findings page shows it as text with the match
 highlighted, as a hex dump, and as the file on disk now (server only). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
 rule format: [RULES.md](RULES.md).
+
+### 6.5 Scan configuration files  [0.2]
+
+Every setting of a scan and of the inspection lives in one TOML file (`version = 1`), written by
+`filia config init [--preset duplicates|inspect|thorough]` (the same text as
+[filia.example.toml](filia.example.toml)). The command line keeps only what changes from one
+run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-q`, and
+`--set KEY=VALUE` for one-off changes of any key (value in TOML syntax; a bare word is a string).
+
+| Table | Keys |
+|---|---|
+| `[scan]` | `paths`, `exclude`, `exclude_from`, `ignore_files`, `follow_symlinks`, `min_size`, `prefix_size` |
+| `[output]` | `file`, `keep`, `json_pretty` |
+| `[inspect]` | `enabled`, `scope` (`media`/`all`), `rules`, `time_limit`, `open_archives` |
+| `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`, `[inspect.sandbox]` | reserved for the offline model bundles (`filia models`, planned), stage 4 and stage 5: they parse, and anything but the defaults is refused for now |
+| `[performance]` | `threads`, `split_rules` (never change results) |
+
+* **Which configuration:** `-c FILE`; else `./filia.toml` in the current folder (automatic
+  discovery, decision of the owner; the scan names the file on stderr unless `-q`, and
+  `--no-config` turns it off); else, for `--update`/`--rescan`, the configuration stored in the
+  previous result; else the built-in defaults, which equal FILia's behaviour without a file.
+* **Precedence:** defaults < file < `--set` < `PATHS` and `-o`. Lists are replaced, never merged.
+  Relative paths are resolved against the file's folder (`--set` values: the current folder);
+  `~/` is expanded.
+* **Validation** (`filia config check`, and before every scan): TOML errors and unknown keys
+  name file, line, column and key, with a "did you mean"; a newer `version` asks for a newer
+  FILia; folders must exist, exclude patterns must compile, rules must load, reserved keys must
+  be at their defaults. All problems are reported at once.
+* **Reproducibility:** each result stores the resolved configuration (`meta` keys `config.toml`,
+  `config.sha256` = SHA-256 of everything that can change results, i.e. without `[output]` and
+  `[performance]`; `config.inspect_sha256` = `[inspect]` plus the loaded rulesets;
+  `config.source` = where it came from and the `--set` overrides), the JSON report a `config`
+  object, and `finished_ns` next to `started_ns`. `filia config show --from r.filia` prints it;
+  `--update` without a file repeats it; a changed `config.sha256` is reported. `serve` shows it on
+  the Overview (**Scan parameters**, with the full TOML); results of 0.1 show "not recorded".
+* **Findings on a rescan** are reused only when the rulesets and the inspection settings that
+  change findings (`open_archives`, `time_limit`, `scope`) are the same.
+
+Code: `filia-config` (types, defaults, parsing with `toml` and serde, `--set`, hashes, the
+template), `filia-cli/src/config.rs` (discovery, `config init|check|show`).
 
 ## 7. Web UI  [M3]
 
@@ -531,21 +552,20 @@ colors are always paired with a text label.
 ## 10. CLI
 
 ```
-filia scan <PATH>... [-o report.filia|report.json|-] [--force] [--prefix-size 50KiB]
-           [--min-size N] [--follow-symlinks] [--threads N] [--pretty] [-q]
-           [-x|--exclude PATTERN]... [--exclude-from FILE]... [--no-ignore-file]
-filia scan [<PATH>...] --update previous.filia [--rehash] ...
-filia serve  report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
-filia export report.filia [--html out.html] [--json out.json [--pretty]] [--force]
-filia watch add NAME PATH... [--every 1d] [-x PATTERN]... [--keep 10] [--force] [--home DIR]
-filia watch list | run NAME...|--all | remove NAME [--delete-results]      [--home DIR]
-filia manager [--port 7676] [--bind 127.0.0.1] [--no-open] [--home DIR]
-filia scan ... --inspect [--rules PATH]...           # optional anomaly add-on
-filia inspect <PATH>... [--rules PATH]... [--all-files] [--min SEV] [--fail-on SEV]
-filia rules [--rules PATH]... [--test DIR]
-filia watch add ... --inspect [--rules PATH]...
+filia scan    [PATH...] [-c FILE | --no-config] [--set KEY=VALUE]... [-o report.filia|report.json|-]
+              [--update previous.filia | --rescan] [--rehash] [--force] [-q]
+filia config  init [--preset duplicates|inspect|thorough] [-o filia.toml|-] [--force]
+filia config  check [FILE] [--set KEY=VALUE]...
+filia config  show [FILE | --from report.filia | --no-config] [--set KEY=VALUE]...
+filia serve   report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
+filia export  report.filia [--html out.html] [--json out.json [--pretty]] [--force]
+filia inspect PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--min SEV] [--fail-on SEV] [--json]
+filia rules   list | test DIR  [-c FILE | --no-config] [--set KEY=VALUE]...
+filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
+filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
 
-planned: scan --verify --hash blake3|xxh3 ; export --csv ; filia verify report.filia
+planned: filia models bundle|install|list|verify (offline model bundles) ; scan --verify ;
+         export --csv ; filia verify report.filia
 ```
 
 ---
@@ -611,7 +631,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
   archives (no compiling; aarch64 through a makepkg config with `CARCH=aarch64`), `namcap`
   checks them, and the x86_64 package is installed, run and removed again. The packages, the
   filled-in `PKGBUILD` and its `SRCINFO` go into the release. The package ships the systemd
-  user unit `packaging/systemd/filia-manager.service`, which is never enabled automatically.
+  user units `packaging/systemd/filia-scan@.service` and `filia-scan@.timer` (6.3), which are
+  never enabled automatically, and the example configuration.
   The same `PKGBUILD` downloads the release archives when built elsewhere, e.g. from the AUR.
 
 ---
@@ -622,10 +643,11 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 2. **M2 – Store (done):** SQLite result file, read-only paged queries, JSON export.
    Still planned: `--verify`.
 3. **M3 – Web UI (done):** `filia serve`, overview, duplicates, folder comparison, issues, offline HTML export.
-4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); `--exclude`, `--exclude-from`, `.filiaignore` (6.2).
-5. **M5 – Manager and releases (done):** `filia watch`, `filia manager` with scheduled rescans and a Watches page (6.3); release pipeline (12).
-6. **M6 – Anomaly inspection add-on (done, branch `anomaly-scan`):** `filia-inspect`, `scan --inspect`, `filia inspect`, `filia rules`, Findings page (6.4).
-7. **M7 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
+4. **M4 – Rescan and excludes (done):** `scan --update` with reuse of unchanged and moved files, a change report and a Changes page (6.1); exclude patterns, `.filiaignore` (6.2).
+5. **M5 – Manager and releases (done; the manager was replaced in 0.2):** scheduled rescans (now `scan --rescan` from the OS scheduler, 6.3); release pipeline (12).
+6. **M6 – Anomaly inspection add-on (done, branch `anomaly-scan`):** `filia-inspect`, `inspect.enabled`, `filia inspect`, `filia rules`, Findings page (6.4).
+7. **0.2 – Scan configuration files (done):** `filia-config`, `filia config init|check|show`, `--set`, `--rescan`, the configuration stored with each result and shown by `serve` (6.5).
+8. **M7 – Extras:** recursive folder trees, more hashers, similar-image stage, `--verify`.
 
 Out of scope for now: deleting, moving or linking files.
 

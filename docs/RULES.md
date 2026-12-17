@@ -1,6 +1,6 @@
 # Detection rules
 
-The rules of the inspection add-on (`filia scan --inspect`, `filia inspect`) live in their own
+The rules of the inspection add-on (`inspect.enabled = true` in a scan, `filia inspect`) live in their own
 repository, [FILia-detect](https://github.com/mrwiora/FILia-detect), which FILia includes as
 the git submodule **`detect/`**. There you find:
 
@@ -27,17 +27,25 @@ engine (`crates/filia-inspect/tests/rules.rs`) and compare its vocabulary
 (`crates/filia-inspect/src/vocab.rs`) with `schema/vocabulary.toml`. Loading a rule that uses an
 unknown signal, region or type fails with a message pointing to `min_filia`.
 
-**Newer rules without a new FILia.** A checkout loaded with `--rules` replaces the bundled
+**Newer rules without a new FILia.** A checkout loaded with `inspect.rules` replaces the bundled
 ruleset of the same name:
 
 ```sh
 git clone https://github.com/mrwiora/FILia-detect ~/filia-detect
-filia rules --rules ~/filia-detect                         # "replaces the bundled filia-media@…"
-filia rules --rules ~/filia-detect --test ~/filia-detect   # run its test cases
-filia scan ~/Pictures --inspect --rules ~/filia-detect -o photos.filia
+filia rules list --set 'inspect.rules=["~/filia-detect"]'     # "replaces the bundled filia-media@…"
+filia rules test ~/filia-detect --set 'inspect.rules=["~/filia-detect"]'   # run its test cases
+filia scan ~/Pictures --set inspect.enabled=true --set 'inspect.rules=["~/filia-detect"]' -o photos.filia
 ```
 
-`--rules` (repeatable, on `scan`, `inspect`, `rules`, `watch add`) takes a checkout of
+or once in the configuration file:
+
+```toml
+[inspect]
+enabled = true
+rules = ["~/filia-detect"]
+```
+
+`inspect.rules` (read by `scan`, `inspect`, `rules`, `bench` and `features`) takes a checkout of
 FILia-detect, a ruleset folder (with `ruleset.toml`), a folder of single-file rulesets, or one
 `.toml` file. A ruleset declares the oldest FILia it works with (`min_filia`); an older FILia
 refuses it with a clear message.
@@ -59,8 +67,8 @@ no longer needed.
 
 ## File names (`filia-names`)
 
-With `--inspect`, FILia checks the **name of every file**, including the files inside archives;
-content is checked for photos, videos, PDFs and archives (or every file with `inspect --all-files`).
+With the inspection on, FILia checks the **name of every file**, including the files inside archives;
+content is checked for photos, videos, PDFs and archives (or every file with `inspect.scope = "all"`).
 `crates/filia-inspect/src/names.rs` gathers the facts and leaves the judgement to the rules:
 
 - **bash's view** (brush-parser): `name:shell-substitution`, `-chain`, `-pipe`, `-redirect`,
