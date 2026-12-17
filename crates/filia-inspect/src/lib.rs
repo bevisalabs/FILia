@@ -263,6 +263,7 @@ pub fn inspect_report_with<P: Progress + ?Sized>(
                     severity: rules.rules[h.rule].info.severity,
                     detail: h.detail,
                     offset: h.offset,
+                    evidence: h.evidence,
                 })
             })
             .collect()

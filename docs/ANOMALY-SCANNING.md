@@ -91,7 +91,9 @@ attacks target.
   files, so later runs only inspect what changed.
 * Results go into the result file (new table `findings`: file, check/rule, severity, offset,
   detail), the CLI prints a summary like the read issues, the web UI gets a **Findings** page
-  (neon style, filters by severity/check/type; the byte view shows a finding's offset). An
+  (neon style, filters by severity/check/type; **show bytes** on a finding shows what the rule
+  matched: the text, e.g. a script, with the match highlighted, its hex dump, and the file on
+  disk around it, in `filia serve` and `filia manager`). An
   option `--fail-on high` returns a non-zero exit code, for use in scripts.
 
 ## 5. Safety of the scanner itself

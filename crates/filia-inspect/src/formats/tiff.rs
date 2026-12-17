@@ -143,7 +143,8 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
             let s = at as usize;
             let len = (total as usize).min(1 << 20);
             if let Some(v) = b.get(s..s + len.min(b.len().saturating_sub(s))) {
-                let v: Vec<u8> = if name.starts_with("XP") {
+                let utf16 = name.starts_with("XP");
+                let v: Vec<u8> = if utf16 {
                     // UTF-16LE
                     v.chunks(2)
                         .filter_map(|c| {
@@ -157,12 +158,12 @@ fn parse(b: &[u8], a: &mut Analysis, base: u64, label: &str, limit: u64) {
                 } else {
                     v.to_vec()
                 };
-                a.region(
-                    RegionKind::Metadata,
-                    format!("{label} {name}"),
-                    base + at,
-                    v,
-                );
+                let location = format!("{label} {name}");
+                if utf16 {
+                    a.region_decoded(RegionKind::Metadata, location, base + at, v);
+                } else {
+                    a.region(RegionKind::Metadata, location, base + at, v);
+                }
             }
         }
         if let Some(next) = u32_at(i + 2 + n as usize * 12) {

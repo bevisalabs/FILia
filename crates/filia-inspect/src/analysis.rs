@@ -44,6 +44,10 @@ pub struct Region {
     pub location: String,
     pub offset: u64,
     pub bytes: Vec<u8>,
+    /// `bytes` are a copy of the file from `offset` on. False where they were
+    /// decoded (UTF-16 text, GIF sub-blocks joined) or do not come from the
+    /// content (file names): `offset` then only says where the region starts.
+    pub verbatim: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -90,20 +94,45 @@ impl Analysis {
         }
     }
 
+    /// A region whose bytes are a copy of the file at `offset` (names: not).
     pub fn region(
         &mut self,
         kind: RegionKind,
         location: impl Into<String>,
         offset: u64,
+        bytes: Vec<u8>,
+    ) {
+        let verbatim = !matches!(kind, RegionKind::Name | RegionKind::Shell);
+        self.push_region(kind, location.into(), offset, bytes, verbatim);
+    }
+
+    /// A region whose bytes were decoded from the file, starting at `offset`.
+    pub fn region_decoded(
+        &mut self,
+        kind: RegionKind,
+        location: impl Into<String>,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) {
+        self.push_region(kind, location.into(), offset, bytes, false);
+    }
+
+    fn push_region(
+        &mut self,
+        kind: RegionKind,
+        location: String,
+        offset: u64,
         mut bytes: Vec<u8>,
+        verbatim: bool,
     ) {
         if self.regions.len() < MAX_ITEMS && !bytes.is_empty() {
             bytes.truncate(MAX_REGION);
             self.regions.push(Region {
                 kind,
-                location: location.into(),
+                location,
                 offset,
                 bytes,
+                verbatim,
             });
         }
     }

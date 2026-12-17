@@ -4,7 +4,7 @@
 
 use crate::analysis::{Analysis, RegionKind};
 use crate::vocab;
-use filia_core::{RuleInfo, Severity};
+use filia_core::{Evidence, RuleInfo, Severity};
 use regex::bytes::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -111,6 +111,8 @@ pub struct Hit {
     pub rule: usize,
     pub detail: String,
     pub offset: Option<u64>,
+    /// The bytes that matched, with their surroundings.
+    pub evidence: Option<Evidence>,
 }
 
 #[derive(Debug, Clone)]
@@ -257,6 +259,7 @@ impl Rule {
         }
         let mut detail = Vec::new();
         let mut offset = None;
+        let mut evidence = None;
         if !r.signals.is_empty() {
             let hit = a.signals.iter().find(|s| {
                 r.signals.iter().any(|p| match p.strip_suffix('*') {
@@ -267,6 +270,7 @@ impl Rule {
             let s = hit?;
             detail.push(s.detail.clone());
             offset = s.offset;
+            evidence = s.offset.and_then(|o| signal_evidence(a, o));
         }
         if let Some(re) = &r.text {
             let m = a
@@ -279,11 +283,19 @@ impl Rule {
             if offset.is_none() && !matches!(g.kind, RegionKind::Name | RegionKind::Shell) {
                 offset = Some(g.offset + s as u64);
             }
+            evidence = Some(Evidence::around(
+                g.location.clone(),
+                g.verbatim.then_some(g.offset),
+                &g.bytes,
+                s,
+                e,
+            ));
         }
         Some(Hit {
             rule: i,
             detail: detail.join("; "),
             offset,
+            evidence,
         })
     }
 }
@@ -540,6 +552,26 @@ fn id_range(s: &str) -> Option<(String, u32, u32)> {
 }
 
 /// The matched text with a little context, printable and short.
+/// For a signal at file offset `at`: the bytes from there on, if a region
+/// that is a copy of the file holds them (appended data, a disguised file's
+/// content, metadata with a program in it). The match runs to the end of what
+/// is kept.
+fn signal_evidence(a: &Analysis, at: u64) -> Option<Evidence> {
+    let g = a
+        .regions
+        .iter()
+        .filter(|g| g.verbatim && at >= g.offset && at < g.offset + g.bytes.len() as u64)
+        .min_by_key(|g| at - g.offset)?;
+    let s = (at - g.offset) as usize;
+    Some(Evidence::around(
+        g.location.clone(),
+        Some(g.offset),
+        &g.bytes,
+        s,
+        g.bytes.len(),
+    ))
+}
+
 fn snippet(b: &[u8], s: usize, e: usize) -> String {
     let from = s.saturating_sub(24);
     let to = (e + 24).min(b.len()).min(s + 160);

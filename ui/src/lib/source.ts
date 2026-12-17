@@ -1,5 +1,5 @@
 import type {
-  BlockDiff, BlockQuery, ChangeQuery, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
+  BlockDiff, BlockQuery, ChangeQuery, EvidenceQuery, FindingEvidence, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
@@ -24,6 +24,8 @@ export interface DataSource {
   blockdiff(q: BlockQuery): Promise<BlockDiff | null>;
   hexdiff(q: HexQuery): Promise<HexDiff | null>;
   findings(q: FindingQuery): Promise<Page<FindingRow>>;
+  /** The bytes behind a finding; reads the file, so only with a server (null in an export). */
+  findingEvidence(id: number, q?: EvidenceQuery): Promise<FindingEvidence | null>;
 }
 
 export class ApiError extends Error {
@@ -79,6 +81,7 @@ export class ApiSource implements DataSource {
   blockdiff(q: BlockQuery) { return this.orNull(this.get<BlockDiff>("blockdiff", { ...q })); }
   hexdiff(q: HexQuery) { return this.orNull(this.get<HexDiff>("hexdiff", { ...q })); }
   findings(q: FindingQuery) { return this.get<Page<FindingRow>>("findings", { ...q }); }
+  findingEvidence(id: number, q: EvidenceQuery = {}) { return this.orNull(this.get<FindingEvidence>(`findings/${id}/evidence`, { ...q })); }
 
   private async orNull<T>(p: Promise<T>): Promise<T | null> {
     try { return await p; }
@@ -261,6 +264,7 @@ export class LocalSource implements DataSource {
   // the export holds no file contents
   async blockdiff(_q: BlockQuery): Promise<BlockDiff | null> { return null; }
   async hexdiff(_q: HexQuery): Promise<HexDiff | null> { return null; }
+  async findingEvidence(_id: number, _q?: EvidenceQuery): Promise<FindingEvidence | null> { return null; }
 
   async groupSet(group: number, q: SetQuery) {
     const detail = this.groupById.get(group);

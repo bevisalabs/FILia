@@ -405,7 +405,14 @@ the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, a
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
 in parallel, with an 8 MiB read budget per file; on a rescan, unchanged files keep their findings
 if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
-`/api/findings` and the Findings page. Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
+`/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
+bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in
+a metadata field, the script), where they come from, and their file offset when they are an
+exact copy of the file (not for names or text decoded from UTF-16 or GIF sub-blocks). For a
+signal, the evidence is the region that starts there (appended data, a disguised file's
+content). `/api/findings/<id>/evidence[?at&len]` returns it with a live window of the file
+(512 bytes, at most 4 KiB) around the match; the Findings page shows it as text with the match
+highlighted, as a hex dump, and as the file on disk now (server only). Evaluation: [ANOMALY-SCANNING.md](ANOMALY-SCANNING.md);
 rule format: [RULES.md](RULES.md).
 
 ## 7. Web UI  [M3]
@@ -489,7 +496,8 @@ colors are always paired with a text label.
   `frame-ancestors 'none'`. Plus `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
   `Cache-Control: no-store` and COOP/CORP `same-origin`.
 * **Read-only API:** GET only. It opens the report read-only and never writes to the scanned files.
-* **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`):
+* **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`)
+  and the evidence of a finding (`/api/findings/<id>/evidence`):
   files are named by their id in the report (no paths from the request) and opened
   read-only; at most 4 KiB of bytes are returned per request, the block map returns only
   block numbers, and one request reads at most 16 GiB (block map) or 1 GiB (next difference). Like the rest

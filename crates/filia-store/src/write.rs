@@ -243,16 +243,23 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
         }
         if let Some(i) = &r.inspection {
             let mut st = tx.prepare(
-                "INSERT INTO findings (file_id, rule, severity, sev_rank, detail, offset) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO findings (file_id, rule, severity, sev_rank, detail, offset, ev_location, ev_offset, ev_bytes, ev_start, ev_len)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for f in &i.findings {
+                let ev = f.evidence.as_ref();
                 st.execute(params![
                     f.file as i64,
                     f.rule,
                     f.severity.as_str(),
                     3 - f.severity as i64,
                     f.detail,
-                    f.offset.map(|o| o as i64)
+                    f.offset.map(|o| o as i64),
+                    ev.map(|e| &e.location),
+                    ev.and_then(|e| e.offset).map(|o| o as i64),
+                    ev.map(|e| &e.bytes),
+                    ev.map(|e| e.start),
+                    ev.map(|e| e.len),
                 ])?;
             }
             let mut st = tx.prepare(

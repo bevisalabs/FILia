@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 axum.workspace = true
 base64.workspace = true
+filia-core.workspace = true
 filia-store.workspace = true
 getrandom.workspace = true
 serde.workspace = true
@@ -19,7 +20,6 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-filia-core.workspace = true
 filia-testkit.workspace = true
 filia-inspect.workspace = true
 http-body-util.workspace = true
