@@ -2,7 +2,7 @@
 //! JSON line per file and per file inside it. FILia-detect-train builds its
 //! training data with this command, so models see exactly what FILia computes.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use filia_inspect::{Ruleset, features, source};
 use serde::Serialize;
 use std::io::Write;
@@ -13,20 +13,10 @@ pub struct FeaturesArgs {
     /// Files or folders (searched recursively).
     #[arg(required = true)]
     paths: Vec<PathBuf>,
-    /// Output as JSON lines (the only format; accepted for clarity in scripts).
-    #[arg(long)]
-    jsonl: bool,
-    /// Load more rules, as for `filia inspect`; the ids of the rules that fire
-    /// are part of each line.
-    #[arg(long, value_name = "PATH")]
-    rules: Vec<PathBuf>,
-    /// Most seconds one file may take (0: no limit).
-    #[arg(long, value_name = "SECS", default_value_t = crate::inspect::DEFAULT_TIME_LIMIT)]
-    time_limit: u64,
-    /// Open archives, compressed files and PDF attachments (off by default, as
-    /// for `filia inspect`).
-    #[arg(long)]
-    open_archives: bool,
+    /// The `[inspect]` table applies: its rules (the ids of the rules that
+    /// fire are part of each line), time limit and open archives.
+    #[command(flatten)]
+    cfg: crate::config::ConfigArgs,
     /// Write to FILE instead of standard output.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
@@ -46,16 +36,8 @@ struct Line<'a> {
 }
 
 pub fn run(a: FeaturesArgs) -> Result<()> {
-    let rules = crate::inspect::load_rules(&a.rules)?;
-    crate::inspect::set_time_limit(a.time_limit);
-    filia_inspect::containers::set_open(a.open_archives);
-    let mut files = Vec::new();
-    for p in &a.paths {
-        if !p.exists() {
-            bail!("{} does not exist", p.display());
-        }
-        crate::inspect::files_in(p, &mut files);
-    }
+    let (_, rules) = crate::inspect::prepare(&a.cfg)?;
+    let files = crate::inspect::collect(&a.paths)?;
     let mut out: Box<dyn Write> = match &a.output {
         Some(f) => Box::new(std::io::BufWriter::new(
             std::fs::File::create(f).with_context(|| format!("cannot create {}", f.display()))?,

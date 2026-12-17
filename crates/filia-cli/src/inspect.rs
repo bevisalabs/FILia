@@ -1,19 +1,12 @@
 //! The anomaly-check add-on on the command line: `filia inspect`, `filia rules`,
 //! and the findings in the scan summary.
 
+use crate::config::{ConfigArgs, Effective};
 use anyhow::{Context, Result, bail};
 use filia_core::{ScanReport, Severity};
-use filia_inspect::{Parallelism, Ruleset, Scope};
+use filia_inspect::{Ruleset, Scope};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-
-/// Default of `--time-limit`, in seconds.
-pub const DEFAULT_TIME_LIMIT: u64 = filia_inspect::source::DEFAULT_TIME_LIMIT.as_secs();
-
-/// Sets the time limit per file of the checks; 0: none.
-pub fn set_time_limit(secs: u64) {
-    filia_inspect::source::set_time_limit((secs > 0).then(|| std::time::Duration::from_secs(secs)));
-}
 
 fn severity(s: &str) -> Result<Severity, String> {
     Severity::parse(s).ok_or_else(|| format!("{s:?}: use info, low, medium or high"))
@@ -24,64 +17,75 @@ pub struct InspectArgs {
     /// Files or folders (searched recursively).
     #[arg(required = true)]
     paths: Vec<PathBuf>,
-    /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
-    #[arg(long, value_name = "PATH")]
-    rules: Vec<PathBuf>,
-    /// Check the content of every file, not only photos, videos, PDFs and
-    /// archives (by extension). File names are always checked.
-    #[arg(long)]
-    all_files: bool,
-    /// Most seconds one file may take, with everything inside it (0: no
-    /// limit). A file that takes longer gets a finding.
-    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_TIME_LIMIT)]
-    time_limit: u64,
-    /// Open archives, compressed files and PDF attachments and check the files
-    /// inside. Off by default: unpackers are a favourite target of exploits,
-    /// and opening does not run in a sandbox yet.
-    #[arg(long)]
-    open_archives: bool,
+    /// The `[inspect]` and `[performance]` tables of the configuration apply
+    /// (rules, scope, time limit, open archives, threads).
+    #[command(flatten)]
+    cfg: ConfigArgs,
     /// Show only findings of at least this severity (info, low, medium, high).
     #[arg(long, default_value = "info", value_parser = severity)]
     min: Severity,
     /// Exit with status 1 if a finding of at least this severity is found.
     #[arg(long, value_parser = severity)]
     fail_on: Option<Severity>,
-    /// Files inspected at the same time (default: number of CPUs).
-    #[arg(long, value_name = "N")]
-    threads: Option<usize>,
-    /// Also spread the rules of one file over the threads (helps when a few
-    /// large files take most of the time).
+    /// Print one JSON line per file with findings instead of text.
     #[arg(long)]
-    split_rules: bool,
-    /// Measure instead of report: inspect the files with several thread
-    /// settings, check that all give the same findings, and recommend the
-    /// fastest for this machine and these files.
-    #[arg(long)]
-    benchmark: bool,
-    /// With --benchmark: runs per setting (the median counts).
-    #[arg(long, default_value_t = 3, requires = "benchmark", value_parser = clap::value_parser!(u32).range(1..=50))]
-    rounds: u32,
-}
-
-impl InspectArgs {
-    fn scope(&self) -> Scope {
-        if self.all_files {
-            Scope::All
-        } else {
-            Scope::Media
-        }
-    }
+    json: bool,
 }
 
 #[derive(clap::Args)]
 pub struct RulesArgs {
-    /// Load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
-    #[arg(long, value_name = "PATH")]
-    rules: Vec<PathBuf>,
-    /// Run the test cases in DIR (a checkout of FILia-detect or its tests/ folder)
-    /// against the loaded rules; exit status 1 if one fails.
-    #[arg(long, value_name = "DIR")]
-    test: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: RulesCmd,
+}
+
+#[derive(clap::Subcommand)]
+enum RulesCmd {
+    /// List the rules (bundled ones and those of `inspect.rules`).
+    List {
+        #[command(flatten)]
+        cfg: ConfigArgs,
+    },
+    /// Run the test cases in DIR (a checkout of FILia-detect or its tests/
+    /// folder) against the rules; exit status 1 if one fails.
+    Test {
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        #[command(flatten)]
+        cfg: ConfigArgs,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct BenchArgs {
+    /// Files or folders (searched recursively), like the ones you inspect.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Runs per setting (the median counts).
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=50))]
+    rounds: u32,
+}
+
+/// The configuration of an inspection-only command, checked, with its rules
+/// loaded and its process-wide settings applied.
+pub(crate) fn prepare(cfg: &ConfigArgs) -> Result<(Effective, Ruleset)> {
+    let e = crate::config::effective(cfg, None, false)?;
+    crate::config::check_inspect(&e)?;
+    let rules = load_rules(&e.config.inspect.rules)?;
+    crate::config::apply_inspect_settings(&e.config);
+    Ok((e, rules))
+}
+
+pub(crate) fn collect(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for p in paths {
+        if !p.exists() {
+            bail!("{} does not exist", p.display());
+        }
+        files_in(p, &mut files);
+    }
+    Ok(files)
 }
 
 /// Loads the rules and tells about replaced bundled rulesets (on stderr).
@@ -131,27 +135,20 @@ pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+pub fn bench(a: BenchArgs) -> Result<()> {
+    let (e, rules) = prepare(&a.cfg)?;
+    let files = collect(&a.paths)?;
+    crate::bench::run(&files, &rules, crate::config::scope(&e.config), a.rounds)
+}
+
 pub fn inspect(a: InspectArgs) -> Result<()> {
-    let rules = load_rules(&a.rules)?;
-    set_time_limit(a.time_limit);
-    filia_inspect::containers::set_open(a.open_archives);
-    let mut files = Vec::new();
-    for p in &a.paths {
-        if !p.exists() {
-            bail!("{} does not exist", p.display());
-        }
-        files_in(p, &mut files);
-    }
-    if a.benchmark {
-        return crate::bench::run(&files, &rules, a.scope(), a.rounds);
-    }
-    let par = Parallelism {
-        threads: a.threads,
-        split_rules: a.split_rules,
-    };
+    let (e, rules) = prepare(&a.cfg)?;
+    let files = collect(&a.paths)?;
+    let scope = crate::config::scope(&e.config);
+    let par = crate::config::parallelism(&e.config);
     let (mut checked, mut shown, mut worst) = (0u64, 0u64, None::<Severity>);
     // results arrive in path order, so the output is the same for every setting
-    filia_inspect::inspect_files(&files, &rules, a.scope(), par, |f, res| {
+    filia_inspect::inspect_files(&files, &rules, scope, par, |f, res| {
         checked += 1;
         let hits = match res {
             Ok(h) => h,
@@ -173,6 +170,27 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
                 .severity
                 .cmp(&rules.rules[x.rule].info.severity)
         });
+        if a.json {
+            for h in &hits {
+                worst = worst.max(Some(rules.rules[h.rule].info.severity));
+                shown += 1;
+            }
+            let line = serde_json::json!({
+                "path": f.to_string_lossy(),
+                "findings": hits.iter().map(|h| {
+                    let r = &rules.rules[h.rule].info;
+                    serde_json::json!({
+                        "rule": r.id,
+                        "severity": r.severity,
+                        "title": r.title,
+                        "detail": h.detail,
+                        "offset": h.offset,
+                    })
+                }).collect::<Vec<_>>(),
+            });
+            println!("{line}");
+            return;
+        }
         println!("{}", shown_path(f));
         for h in &hits {
             let r = &rules.rules[h.rule].info;
@@ -196,7 +214,7 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
     .context("cannot start the inspection threads")?;
     eprintln!(
         "Checked {checked} files ({}) with {} rules ({}): {shown} finding(s).",
-        if a.all_files {
+        if scope == Scope::All {
             "all by name and content"
         } else {
             "photos, videos, PDFs and archives by name and content, others by name"
@@ -213,7 +231,11 @@ pub fn inspect(a: InspectArgs) -> Result<()> {
 }
 
 pub fn rules(a: RulesArgs) -> Result<()> {
-    let rules = load_rules(&a.rules)?;
+    let (cfg, test) = match &a.cmd {
+        RulesCmd::List { cfg } => (cfg, None),
+        RulesCmd::Test { dir, cfg } => (cfg, Some(dir)),
+    };
+    let (_, rules) = prepare(cfg)?;
     println!("Rulesets: {}", rules.names.join(", "));
     for r in &rules.rules {
         let i = &r.info;
@@ -224,7 +246,7 @@ pub fn rules(a: RulesArgs) -> Result<()> {
             i.title
         );
     }
-    if let Some(dir) = &a.test {
+    if let Some(dir) = test {
         let r =
             filia_inspect::cases::run_cases(&rules, dir).context("cannot read the test cases")?;
         println!();
@@ -248,7 +270,7 @@ pub fn rules(a: RulesArgs) -> Result<()> {
     Ok(())
 }
 
-/// The findings of `scan --inspect`, before the read issues.
+/// The findings of a scan with `inspect.enabled`, before the read issues.
 pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
     let Some(i) = &r.inspection else { return };
     let count = |s: Severity| i.findings.iter().filter(|f| f.severity == s).count();

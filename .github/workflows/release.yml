@@ -185,8 +185,8 @@ jobs:
         run: |
           name="filia-${{ needs.check.outputs.version }}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
-          [[ "${{ matrix.target }}" == *linux* ]] && cp packaging/systemd/filia-manager.service "dist/$name/"
+          cp README.md LICENSE-MIT LICENSE-APACHE docs/filia.example.toml "dist/$name/"
+          [[ "${{ matrix.target }}" == *linux* ]] && cp packaging/systemd/filia-scan@.service packaging/systemd/filia-scan@.timer "dist/$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/filia.exe" "dist/$name/"
             (cd dist && 7z a -tzip -bso0 "$name.zip" "$name")
@@ -249,7 +249,8 @@ jobs:
         run: |
           pacman -U --noconfirm dist/filia-bin-*-x86_64.pkg.tar.zst
           filia --version | grep -qx "filia ${{ needs.check.outputs.version }}"
-          test -f /usr/lib/systemd/user/filia-manager.service
+          test -f /usr/lib/systemd/user/filia-scan@.service
+          test -f /usr/lib/systemd/user/filia-scan@.timer
           test -f /usr/share/licenses/filia-bin/LICENSE-MIT
           pacman -Ql filia-bin
           pacman -R --noconfirm filia-bin

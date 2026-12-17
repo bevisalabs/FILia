@@ -29,7 +29,9 @@ sha256sums_aarch64=('SKIP')
 package() {
   local dir="$_name-$_version-$CARCH-unknown-linux-musl"
   install -Dm755 "$dir/filia" "$pkgdir/usr/bin/filia"
-  install -Dm644 "$dir/filia-manager.service" "$pkgdir/usr/lib/systemd/user/filia-manager.service"
+  install -Dm644 "$dir/filia-scan@.service" "$pkgdir/usr/lib/systemd/user/filia-scan@.service"
+  install -Dm644 "$dir/filia-scan@.timer" "$pkgdir/usr/lib/systemd/user/filia-scan@.timer"
+  install -Dm644 "$dir/filia.example.toml" "$pkgdir/usr/share/doc/$pkgname/filia.example.toml"
   install -Dm644 "$dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "$dir/LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 "$dir/LICENSE-APACHE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"

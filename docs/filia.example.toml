@@ -1,0 +1,61 @@
+# FILia scan configuration. Run it with: filia scan -c filia.toml
+# A file named filia.toml in the current folder is used automatically
+# (`--no-config` ignores it; `-c FILE` names another one).
+#
+# Every key except `version` is optional; a missing key has the default shown.
+# What a run will do:  filia config show filia.toml
+# Check without scan:  filia config check filia.toml
+# One-off changes:     filia scan --set inspect.enabled=true --set 'scan.exclude=["*.tmp"]'
+version = 1                     # required; the format version, not FILia's
+
+[scan]
+# Folders scanned together (duplicates are found across all of them), e.g.
+#   paths = ["~/Pictures", "/mnt/backup/Pictures"]
+# Relative paths are resolved against this file's folder; a leading ~/ is
+# expanded. PATHS on the command line replace this list.
+paths = []
+# Skip files and folders matching these patterns. Without `/` a pattern
+# matches a name at any depth ("node_modules", "*.tmp"); with `/` a path
+# relative to the scan root ("Photos/cache", "backup/**/*.bak").
+exclude = []
+exclude_from = []               # files with one pattern per line, # for comments
+ignore_files = true             # apply the .filiaignore file at the top of each root
+follow_symlinks = false
+min_size = 0                    # ignore smaller files: bytes, or "4KiB", "1M" (binary units)
+prefix_size = "50KiB"           # bytes compared in the first stage
+
+[output]
+# .filia (SQLite, for `filia serve` and `filia export`) or .json; relative
+# paths are resolved against this file's folder. `-o` on the command line
+# replaces it.
+file = "filia-report.filia"
+keep = 1                        # with --rescan: result files kept (current + older copies)
+json_pretty = false             # pretty-print a .json result
+
+[inspect]                       # the anomaly add-on
+enabled = false
+# "media": photos, videos, PDFs and archives by content, every other file by
+# name; "all": every file by name and content.
+scope = "media"
+rules = []                      # more rules: a FILia-detect checkout, a ruleset folder, a .toml file
+time_limit = "5m"               # per file, with everything inside it; 0 = no limit; a number = seconds
+# Unpack archives, compressed files and PDF attachments and check the files
+# inside. Off by default: unpackers are a favourite target of exploits, and
+# opening does not run in a sandbox yet. Archives are never skipped silently:
+# each one gets its own finding either way.
+open_archives = false
+
+# Reserved for add-ons of later versions. These tables parse, but anything but
+# the defaults below is refused for now, so files written today stay valid.
+[inspect.yara]                  # YARA rulesets installed offline with `filia models` (planned)
+rulesets = []
+[inspect.magika]                # file type model installed offline with `filia models` (planned)
+enabled = false
+[inspect.model]                 # stage 4: tree model on the features (planned)
+enabled = false
+[inspect.sandbox]               # stage 5: "off", "landlock" or "gvisor" (planned)
+mode = "off"
+
+[performance]                   # does not change results; not part of the result hash
+threads = 0                     # 0 = number of CPUs
+split_rules = false             # also spread the rules of one file over the threads (see `filia bench`)

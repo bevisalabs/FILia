@@ -14,8 +14,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+filia-config.workspace = true
 filia-core.workspace = true
-filia-manager.workspace = true
 filia-inspect.workspace = true
 filia-store.workspace = true
 filia-web.workspace = true

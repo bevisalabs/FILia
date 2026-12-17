@@ -8,16 +8,20 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod bench;
+mod config;
 mod features;
 mod inspect;
 mod progress;
-mod watch;
+mod rescan;
 
 #[derive(Parser)]
 #[command(
     name = "filia",
     version = filia_core::VERSION,
-    about = "Find duplicate files and folders (read-only: nothing is ever modified)"
+    about = "Find duplicate files and folders (read-only: nothing is ever modified)",
+    after_help = "Settings of a scan live in a configuration file (`filia config init`); \
+./filia.toml is used automatically. Recurring scans: `filia scan -c FILE --rescan` \
+from a systemd timer, cron, launchd or the Task Scheduler."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,20 +30,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Scan folders for duplicates and write a result file.
+    /// Scan folders for duplicates (and, if configured, anomalies) and write a result file.
     Scan(ScanArgs),
+    /// Write, check or show a scan configuration file.
+    Config(config::ConfigCmd),
     /// Browse a result file in the web browser (local, read-only server).
     Serve(ServeArgs),
     /// Convert a result file to a self-contained HTML page or to JSON.
     Export(ExportArgs),
-    /// Manage watched folder sets that `filia manager` rescans on a schedule.
-    Watch(watch::WatchArgs),
-    /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
-    Manager(watch::ManagerArgs),
     /// Add-on: check file names, and photos, videos, PDFs and archives by content, for anomalies, without a scan.
     Inspect(inspect::InspectArgs),
-    /// Add-on: list the rules of the anomaly checks.
+    /// Add-on: list the rules of the anomaly checks, or test them.
     Rules(inspect::RulesArgs),
+    /// Add-on: time the inspection with several thread settings and recommend the fastest.
+    Bench(inspect::BenchArgs),
     /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
     #[command(hide = true)]
     Features(features::FeaturesArgs),
@@ -47,71 +51,30 @@ enum Command {
 
 #[derive(clap::Args)]
 struct ScanArgs {
-    /// Folders to scan. With --update and no paths, the folders of the previous scan.
-    #[arg(required_unless_present = "update")]
+    /// Folders to scan; they replace `scan.paths` of the configuration.
     paths: Vec<PathBuf>,
+    #[command(flatten)]
+    cfg: config::ConfigArgs,
+    /// Result file: `.filia` (SQLite, for `serve`/`export`), `.json`, or `-` for
+    /// JSON on stdout. Replaces `output.file` of the configuration.
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
     /// Rescan after changes on disk: reuse the results of this earlier .filia file for
     /// unchanged and moved files, read only new and changed ones, and report what changed.
-    #[arg(long, value_name = "PREVIOUS.filia")]
+    /// Without a configuration file, the configuration stored in it is repeated.
+    #[arg(long, value_name = "PREVIOUS.filia", conflicts_with = "rescan")]
     update: Option<PathBuf>,
-    /// With --update: still classify changes, but read every file again.
-    #[arg(long, requires = "update")]
+    /// Rescan the result file (`output.file`) in place: like --update with it,
+    /// then replace it (older copies kept up to `output.keep`). A lock keeps two
+    /// runs apart. For scheduled scans.
+    #[arg(long)]
+    rescan: bool,
+    /// With --update or --rescan: still classify changes, but read every file again.
+    #[arg(long)]
     rehash: bool,
-    /// Add-on: also check for anomalies: tricks in file names (shell commands,
-    /// Unicode, fake extensions) in every file; disguised formats, appended
-    /// data, broken structures and code in metadata of photos and videos;
-    /// active content in PDFs; and the same in every file inside archives.
-    #[arg(long)]
-    inspect: bool,
-    /// With --inspect: most seconds one file may take, with everything inside
-    /// it (0: no limit). A file that takes longer gets a finding.
-    #[arg(long, value_name = "SECS", requires = "inspect", default_value_t = inspect::DEFAULT_TIME_LIMIT)]
-    time_limit: u64,
-    /// With --inspect: open archives, compressed files and PDF attachments and
-    /// check the files inside. Off by default: unpackers are a favourite target
-    /// of exploits, and opening does not run in a sandbox yet.
-    #[arg(long, requires = "inspect")]
-    open_archives: bool,
-    /// With --inspect: load more rules (repeatable): a checkout of FILia-detect, a ruleset folder, a folder of .toml files, or one file. A ruleset with the name of a bundled one replaces it.
-    #[arg(long, value_name = "PATH", requires = "inspect")]
-    rules: Vec<PathBuf>,
-    /// With --inspect: also spread the rules of one file over the threads
-    /// (see `filia inspect --benchmark` for whether it helps here).
-    #[arg(long, requires = "inspect")]
-    split_rules: bool,
-    /// Skip files and folders matching PATTERN (repeatable). Without `/` it matches a
-    /// name at any depth (`node_modules`, `*.tmp`); with `/` a path relative to the
-    /// scan root (`Photos/cache`, `backup/**/*.bak`).
-    #[arg(short = 'x', long, value_name = "PATTERN")]
-    exclude: Vec<String>,
-    /// Read exclude patterns from FILE, one per line, `#` for comments (repeatable).
-    #[arg(long, value_name = "FILE")]
-    exclude_from: Vec<PathBuf>,
-    /// Do not apply the `.filiaignore` file at the top of each scan root.
-    #[arg(long)]
-    no_ignore_file: bool,
-    /// Result file: `.filia` (SQLite, for `serve`/`export`), `.json`, or `-` for JSON on stdout.
-    #[arg(short, long, default_value = "filia-report.filia")]
-    output: PathBuf,
     /// Overwrite an existing result file.
     #[arg(long)]
     force: bool,
-    /// Bytes hashed in the prefix stage (suffixes: K, KiB, M, MiB). Default 50KiB,
-    /// or that of the previous scan with --update.
-    #[arg(long, value_parser = size_bytes)]
-    prefix_size: Option<u64>,
-    /// Follow symbolic links (off by default).
-    #[arg(long)]
-    follow_symlinks: bool,
-    /// Ignore files smaller than this many bytes (suffixes allowed).
-    #[arg(long, default_value = "0", value_parser = size_bytes)]
-    min_size: u64,
-    /// Number of worker threads for hashing and for --inspect (default: number of CPUs).
-    #[arg(long)]
-    threads: Option<usize>,
-    /// Pretty-print JSON output.
-    #[arg(long)]
-    pretty: bool,
     /// No progress and no summary on stderr.
     #[arg(short, long)]
     quiet: bool,
@@ -151,32 +114,15 @@ struct ExportArgs {
     force: bool,
 }
 
-/// Accepts `51200`, `50K`, `50KiB`, `1M`, `1MiB` (binary units).
-pub(crate) fn size_bytes(s: &str) -> Result<u64, String> {
-    let s = s.trim();
-    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let (num, unit) = s.split_at(split);
-    let n: u64 = num.parse().map_err(|_| format!("invalid size: {s:?}"))?;
-    let mult = match unit.trim().to_ascii_lowercase().as_str() {
-        "" | "b" => 1,
-        "k" | "kb" | "kib" => 1024,
-        "m" | "mb" | "mib" => 1024 * 1024,
-        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
-        u => return Err(format!("unknown size unit {u:?}")),
-    };
-    n.checked_mul(mult)
-        .ok_or_else(|| format!("size too large: {s:?}"))
-}
-
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Scan(args) => scan(args),
         Command::Serve(args) => serve(args),
         Command::Export(args) => export(args),
-        Command::Watch(args) => watch::watch(args),
-        Command::Manager(args) => watch::manager(args),
+        Command::Config(args) => config::run(args),
         Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
+        Command::Bench(args) => inspect::bench(args),
         Command::Features(args) => features::run(args),
     }
 }
@@ -188,7 +134,7 @@ fn is_json(p: &Path) -> bool {
 }
 
 /// Writes via a temp file next to `path` and renames it: never a half-written file.
-fn write_atomic(
+pub(crate) fn write_atomic(
     path: &Path,
     force: bool,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
@@ -220,12 +166,50 @@ fn refuse_overwrite(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+fn now_ns() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+}
+
 fn scan(a: ScanArgs) -> Result<()> {
-    let to_stdout = a.output.as_os_str() == "-";
-    if !to_stdout {
-        refuse_overwrite(&a.output, a.force)?;
+    let cwd = std::env::current_dir().context("cannot read the current folder")?;
+    let resolve = |p: &Path| {
+        if p.as_os_str() == "-" {
+            p.to_path_buf()
+        } else {
+            filia_config::resolve_path(p, &cwd)
+        }
+    };
+    let cli_output = a.output.as_deref().map(resolve);
+    if a.rehash && a.update.is_none() && !a.rescan {
+        bail!("--rehash needs --update PREVIOUS.filia or --rescan");
     }
-    let previous = match &a.update {
+
+    // --rescan: the result file is the previous result; it is known from -o,
+    // or from the configuration file / the defaults
+    let mut lock = None;
+    let mut rescan_output = None;
+    let previous_path = if a.rescan {
+        let output = match &cli_output {
+            Some(o) => o.clone(),
+            // the file of -c / ./filia.toml / the defaults, with --set
+            None => config::effective(&a.cfg, None, true)?.config.output.file,
+        };
+        if output.as_os_str() == "-" || is_json(&output) {
+            bail!(
+                "--rescan needs a .filia result file, not {}",
+                output.display()
+            );
+        }
+        lock = Some(rescan::lock(&output)?);
+        rescan_output = Some(output.clone());
+        output.exists().then_some(output)
+    } else {
+        a.update.clone()
+    };
+    let previous = match &previous_path {
         Some(p) => Some(
             open_store(p)?
                 .load_report()
@@ -233,71 +217,130 @@ fn scan(a: ScanArgs) -> Result<()> {
         ),
         None => None,
     };
-    let mut exclude = a.exclude.clone();
-    for f in &a.exclude_from {
-        let text =
-            std::fs::read_to_string(f).with_context(|| format!("cannot read {}", f.display()))?;
-        exclude.extend(text.lines().map(str::to_string));
+
+    let stored = previous
+        .as_ref()
+        .zip(previous_path.as_deref())
+        .and_then(|(r, p)| r.config.as_ref().map(|c| (p, c)));
+    let mut eff = config::effective(&a.cfg, stored, a.quiet)?;
+    if !a.paths.is_empty() {
+        eff.config.scan.paths = a.paths.iter().map(|p| resolve(p)).collect();
     }
-    // a rescan without paths repeats the previous scan: same folders, same excludes
-    let paths = match (&previous, a.paths.is_empty()) {
-        (Some(prev), true) => {
-            if exclude.is_empty() {
-                exclude = prev.exclude.clone();
-            }
-            prev.roots.clone()
+    // repeating a stored configuration writes a new result, not over the old
+    // one: the default output file, as without a configuration
+    if eff.source.kind == "result"
+        && !a
+            .cfg
+            .set
+            .iter()
+            .any(|s| s.trim_start().starts_with("output.file"))
+    {
+        eff.config.output.file = resolve(Path::new(filia_config::DEFAULT_OUTPUT));
+    }
+    if let Some(o) = rescan_output.or(cli_output) {
+        eff.config.output.file = o;
+    }
+    // no folders anywhere: those of the previous scan
+    if let Some(prev) = &previous
+        && eff.config.scan.paths.is_empty()
+    {
+        eff.config.scan.paths = prev.roots.clone();
+        // a result of FILia 0.1 has no stored configuration: its excludes too
+        if prev.config.is_none()
+            && eff.config.scan.exclude.is_empty()
+            && eff.config.scan.exclude_from.is_empty()
+        {
+            eff.config.scan.exclude = prev.exclude.clone();
         }
-        _ => a.paths.clone(),
-    };
+    }
+    // and its prefix size, unless one is configured
+    if let Some(prev) = previous.as_ref().filter(|p| p.config.is_none())
+        && eff.source.kind == "defaults"
+        && !a
+            .cfg
+            .set
+            .iter()
+            .any(|s| s.trim_start().starts_with("scan.prefix_size"))
+    {
+        eff.config.scan.prefix_size = prev.prefix_size;
+    }
+    let c = &eff.config;
+    config::fail_on(&c.validate(), &eff)?;
+    if !a.quiet
+        && let Some(old) = previous.as_ref().and_then(|p| p.config.as_ref())
+        && old.sha256 != c.sha256()
+    {
+        eprintln!(
+            "Note: settings changed since {}; changes are classified, results are reused only where they do not depend on the changed settings.",
+            previous_path
+                .as_deref()
+                .unwrap_or(Path::new("the previous scan"))
+                .display()
+        );
+    }
+
+    let output = c.output.file.clone();
+    let to_stdout = output.as_os_str() == "-";
+    if !to_stdout && !a.rescan {
+        refuse_overwrite(&output, a.force)?;
+    }
     let opts = ScanOptions {
-        prefix_size: a
-            .prefix_size
-            .or(previous.as_ref().map(|p| p.prefix_size))
-            .unwrap_or(filia_core::DEFAULT_PREFIX_SIZE),
-        follow_symlinks: a.follow_symlinks,
-        min_size: a.min_size,
-        threads: a.threads,
-        exclude,
-        ignore_files: !a.no_ignore_file,
+        prefix_size: c.scan.prefix_size,
+        follow_symlinks: c.scan.follow_symlinks,
+        min_size: c.scan.min_size,
+        threads: (c.performance.threads > 0).then_some(c.performance.threads),
+        exclude: c.exclude_patterns()?,
+        ignore_files: c.scan.ignore_files,
         rehash: a.rehash,
     };
     // invalid rules stop the scan before it starts
-    let rules = a
+    let rules = c
         .inspect
-        .then(|| inspect::load_rules(&a.rules))
+        .enabled
+        .then(|| inspect::load_rules(&c.inspect.rules))
         .transpose()?;
-    let bars = progress::Bars::new(a.quiet, a.inspect);
+    let bars = progress::Bars::new(a.quiet, c.inspect.enabled);
     let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
     let mut report = match &previous {
-        Some(prev) => filia_core::rescan_with(&paths, &opts, prev, &hasher, &scorer, &bars),
-        None => filia_core::scan_with(&paths, &opts, &hasher, &scorer, &bars),
+        Some(prev) => filia_core::rescan_with(&c.scan.paths, &opts, prev, &hasher, &scorer, &bars),
+        None => filia_core::scan_with(&c.scan.paths, &opts, &hasher, &scorer, &bars),
     }
     .context("scan failed")?;
     if let Some(rules) = &rules {
-        inspect::set_time_limit(a.time_limit);
-        filia_inspect::containers::set_open(a.open_archives);
-        let par = filia_inspect::Parallelism {
-            threads: a.threads,
-            split_rules: a.split_rules,
-        };
-        filia_inspect::inspect_report_with(&mut report, rules, previous.as_ref(), &bars, par)
-            .context("cannot start the inspection threads")?;
+        config::apply_inspect_settings(c);
+        filia_inspect::inspect_report_scoped(
+            &mut report,
+            rules,
+            previous.as_ref(),
+            &bars,
+            config::parallelism(c),
+            config::scope(c),
+        )
+        .context("cannot start the inspection threads")?;
     }
+    let previous_started = previous.as_ref().and_then(|p| p.started_ns);
     drop(previous);
     bars.finish();
+    report.finished_ns = now_ns();
+    let rulesets = rules.as_ref().map(|r| r.names.clone()).unwrap_or_default();
+    report.config = Some(eff.record(&rulesets));
 
+    let pretty = c.output.json_pretty;
     if to_stdout {
         let mut out = std::io::stdout().lock();
-        write_json(&mut out, &report, a.pretty)?;
-    } else if is_json(&a.output) {
-        write_atomic(&a.output, a.force, |w| write_json(w, &report, a.pretty))?;
+        write_json(&mut out, &report, pretty)?;
+    } else if a.rescan {
+        rescan::replace(&report, &output, c.output.keep, previous_started)?;
+    } else if is_json(&output) {
+        write_atomic(&output, a.force, |w| write_json(w, &report, pretty))?;
     } else {
-        refuse_overwrite(&a.output, a.force)?;
-        filia_store::write_report(&report, &a.output)
-            .with_context(|| format!("cannot write {}", a.output.display()))?;
+        refuse_overwrite(&output, a.force)?;
+        filia_store::write_report(&report, &output)
+            .with_context(|| format!("cannot write {}", output.display()))?;
     }
+    drop(lock);
     if !a.quiet {
-        print_summary(&report, (!to_stdout).then_some(&a.output));
+        print_summary(&report, (!to_stdout).then_some(&output));
     }
     Ok(())
 }
@@ -312,7 +355,7 @@ fn write_json(w: &mut dyn Write, r: &impl serde::Serialize, pretty: bool) -> Res
     Ok(())
 }
 
-fn open_store(p: &Path) -> Result<filia_store::Store> {
+pub(crate) fn open_store(p: &Path) -> Result<filia_store::Store> {
     if is_json(p) {
         bail!(
             "{} is a JSON report; scan with `-o <name>.filia` to browse or export it",
@@ -508,21 +551,5 @@ pub(crate) fn print_issues(r: &ScanReport, out: Option<&PathBuf>) {
             o.display()
         ),
         None => eprintln!("   All of them: \"errors\" in the report"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::size_bytes;
-
-    #[test]
-    fn sizes() {
-        assert_eq!(size_bytes("51200"), Ok(51_200));
-        assert_eq!(size_bytes("50K"), Ok(51_200));
-        assert_eq!(size_bytes("50KiB"), Ok(51_200));
-        assert_eq!(size_bytes("1 MiB"), Ok(1_048_576));
-        assert!(size_bytes("12 parsecs").is_err());
-        assert!(size_bytes("-1").is_err());
-        assert!(size_bytes("99999999999999G").is_err());
     }
 }
