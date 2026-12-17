@@ -433,10 +433,11 @@ fn results_are_deterministic_across_runs_and_thread_counts() {
         threads: Some(8),
         ..Default::default()
     };
-    // everything but the start time must be identical
+    // everything but the start and finish times must be identical
     let run = |o: &ScanOptions| {
         let mut r = scan_opts(&lib.tree, o);
         r.started_ns = None;
+        r.finished_ns = None;
         serde_json::to_string(&r).unwrap()
     };
     let (a, b, c) = (run(&one), run(&many), run(&many));

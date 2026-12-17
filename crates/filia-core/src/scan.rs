@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 50 KiB, as specified.
 pub const DEFAULT_PREFIX_SIZE: u64 = 50 * 1024;
-const MAX_PREFIX_SIZE: u64 = 64 * 1024 * 1024;
+pub const MAX_PREFIX_SIZE: u64 = 64 * 1024 * 1024;
 /// Read buffer per worker thread for full hashing.
 const READ_BUF: usize = 2 * 1024 * 1024;
 /// A file whose mtime is this close to (or after) the start of the previous
@@ -399,6 +399,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             hasher: self.hasher.name().to_string(),
             prefix_size: self.opts.prefix_size,
             started_ns: self.started_ns,
+            finished_ns: walk::unix_nanos(std::time::SystemTime::now()),
             roots,
             exclude: self.opts.exclude.clone(),
             ignore_files: self.ignore_files,
@@ -411,6 +412,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             stats,
             changes,
             inspection: None,
+            config: None,
         })
     }
 

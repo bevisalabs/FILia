@@ -25,6 +25,7 @@ fn rescan(t: &Tree, o: &ScanOptions, prev: &ScanReport) -> ScanReport {
 fn result_of(r: &ScanReport) -> serde_json::Value {
     let mut v = serde_json::to_value(r).unwrap();
     v["started_ns"] = serde_json::Value::Null;
+    v["finished_ns"] = serde_json::Value::Null;
     v["changes"] = serde_json::Value::Null;
     for f in v["files"].as_array_mut().unwrap() {
         f.as_object_mut().unwrap().remove("change");

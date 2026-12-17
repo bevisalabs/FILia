@@ -28,7 +28,9 @@ pub use folder::{DefaultScorer, FolderScorer, Suggestion};
 pub use hash::{ContentHasher, Digest, Md5Hasher};
 pub use model::*;
 pub use progress::{Event, NoProgress, Phase, Progress};
-pub use scan::{DEFAULT_PREFIX_SIZE, ScanOptions, rescan, rescan_with, scan, scan_with};
+pub use scan::{
+    DEFAULT_PREFIX_SIZE, MAX_PREFIX_SIZE, ScanOptions, rescan, rescan_with, scan, scan_with,
+};
 
 /// FILia's version: the release pipeline sets `FILIA_VERSION` for pre-releases
 /// (e.g. `0.1.2-rc-anomaly-scan`); otherwise the crate version.

@@ -57,6 +57,18 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
     if let Some(s) = r.started_ns {
         meta.push(("started_ns", s.to_string()));
     }
+    if let Some(s) = r.finished_ns {
+        meta.push(("finished_ns", s.to_string()));
+    }
+    if let Some(c) = &r.config {
+        meta.push(("config.toml", c.toml.clone()));
+        meta.push(("config.sha256", c.sha256.clone()));
+        meta.push(("config.inspect_sha256", c.inspect_sha256.clone()));
+        meta.push((
+            "config.source",
+            serde_json::to_string(&c.source).expect("config source serialize"),
+        ));
+    }
     if let Some(i) = &r.inspection {
         meta.push((
             "inspection",

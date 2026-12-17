@@ -731,14 +731,14 @@ dependencies = [
 
 [[package]]
 name = "filia-cli"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
  "console",
+ "filia-config",
  "filia-core",
  "filia-inspect",
- "filia-manager",
  "filia-store",
  "filia-testkit",
  "filia-web",
@@ -750,8 +750,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "filia-config"
+version = "0.2.0"
+dependencies = [
+ "filia-core",
+ "serde",
+ "sha2",
+ "strsim",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "filia-core"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dunce",
  "filia-testkit",
@@ -768,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "filia-inspect"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "brush-parser",
  "bzip2",
@@ -793,24 +805,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "filia-manager"
-version = "0.1.5"
-dependencies = [
- "filia-core",
- "filia-inspect",
- "filia-store",
- "filia-testkit",
- "filia-web",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
-]
-
-[[package]]
 name = "filia-store"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "filia-core",
  "filia-inspect",
@@ -820,11 +816,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
 name = "filia-testkit"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dunce",
  "same-file",
@@ -833,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "filia-web"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64",

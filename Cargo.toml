@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit"]
+members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-config", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -14,7 +14,7 @@ filia-core = { path = "crates/filia-core" }
 filia-testkit = { path = "crates/filia-testkit" }
 filia-store = { path = "crates/filia-store" }
 filia-web = { path = "crates/filia-web" }
-filia-manager = { path = "crates/filia-manager" }
+filia-config = { path = "crates/filia-config" }
 filia-inspect = { path = "crates/filia-inspect" }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -36,6 +36,7 @@ same-file = "1.0.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+strsim = "0.11.1"
 tempfile = "3.27.0"
 # inspection stage 1 (type identification) and 2 (containers, compressed streams, PDF)
 file-format = { version = "0.29.0", default-features = false }

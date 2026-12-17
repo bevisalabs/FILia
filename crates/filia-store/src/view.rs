@@ -9,7 +9,14 @@ pub struct Overview {
     pub tool_version: String,
     pub hasher: String,
     pub prefix_size: u64,
+    /// When the result was written (Unix seconds).
     pub created_unix: u64,
+    /// When the scan started and finished (with the inspection), nanoseconds
+    /// since the Unix epoch; `None` where an older FILia did not record it.
+    pub started_ns: Option<i64>,
+    pub finished_ns: Option<i64>,
+    /// The configuration of the scan; `None` for results of FILia 0.1.
+    pub config: Option<ConfigView>,
     pub roots: Vec<String>,
     /// Exclude patterns of the scan.
     pub exclude: Vec<String>,
@@ -24,6 +31,18 @@ pub struct Overview {
     pub top_groups: Vec<GroupRow>,
     /// Folder pairs with the most files in common.
     pub top_pairs: Vec<PairRow>,
+}
+
+/// The configuration a result was made with.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConfigView {
+    /// As stored: resolved TOML.
+    pub toml: String,
+    /// The same as JSON, for display.
+    pub values: serde_json::Value,
+    pub sha256: String,
+    pub inspect_sha256: String,
+    pub source: filia_core::ConfigSource,
 }
 
 /// Counts of a rescan; the lists are queried with [`ChangeQuery`].
