@@ -310,10 +310,12 @@ pub fn inspect_report_scoped<P: Progress + ?Sized>(
             .into_iter()
             .flatten()
         {
-            findings.push(Finding {
+            let f = Finding {
                 file: id,
                 ..(*f).clone()
-            });
+            };
+            progress.finding(&report.files[id].path, &f);
+            findings.push(f);
         }
     }
     progress.event(Event::PhaseStarted {
@@ -338,13 +340,17 @@ pub fn inspect_report_scoped<P: Progress + ?Sized>(
                     bytes: 0,
                 });
                 let hits = res.unwrap_or_default();
-                hits.into_iter().map(move |h| Finding {
-                    file: id,
-                    rule: rules.rules[h.rule].info.id.clone(),
-                    severity: rules.rules[h.rule].info.severity,
-                    detail: h.detail,
-                    offset: h.offset,
-                    evidence: h.evidence,
+                hits.into_iter().map(move |h| {
+                    let found = Finding {
+                        file: id,
+                        rule: rules.rules[h.rule].info.id.clone(),
+                        severity: rules.rules[h.rule].info.severity,
+                        detail: h.detail,
+                        offset: h.offset,
+                        evidence: h.evidence,
+                    };
+                    progress.finding(&f.path, &found);
+                    found
                 })
             })
             .collect()

@@ -654,7 +654,36 @@ impl Store {
             inspection: self.inspection_summary()?,
             top_groups,
             top_pairs,
+            sandbox: self.sandbox_view()?,
         })
+    }
+
+    /// Phase 5 as stored, with the paths of its files.
+    pub fn sandbox_view(&self) -> Result<Option<crate::view::SandboxView>> {
+        let Some(p) = self.json_meta::<filia_core::SandboxPhase>("sandbox")? else {
+            return Ok(None);
+        };
+        let mut files = Vec::new();
+        for f in p.files.iter().take(crate::view::SandboxView::MAX_FILES) {
+            let path = self
+                .file_location(f.file as u64)?
+                .map(|l| l.display)
+                .unwrap_or_default();
+            files.push(crate::view::SandboxFileRow {
+                file_id: f.file as u64,
+                path,
+                reason: f.reason.clone(),
+            });
+        }
+        Ok(Some(crate::view::SandboxView {
+            select: p.select,
+            selection: p.selection,
+            status: p.status,
+            message: p.message,
+            matched: p.matched,
+            total: p.files.len() as u64,
+            files,
+        }))
     }
 
     pub fn groups(&self, q: &GroupQuery) -> Result<Page<GroupRow>> {
@@ -1481,6 +1510,7 @@ impl Store {
             changes,
             inspection: self.load_inspection()?,
             config: self.config_record()?,
+            sandbox: self.json_meta("sandbox")?,
         })
     }
 

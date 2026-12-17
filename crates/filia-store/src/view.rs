@@ -31,6 +31,33 @@ pub struct Overview {
     pub top_groups: Vec<GroupRow>,
     /// Folder pairs with the most files in common.
     pub top_pairs: Vec<PairRow>,
+    /// Phase 5, the sandbox, when it was enabled.
+    pub sandbox: Option<SandboxView>,
+}
+
+/// Phase 5 of the scan: the files selected for the sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxView {
+    pub select: String,
+    pub selection: String,
+    /// `not-available`, `done` or `failed`.
+    pub status: String,
+    pub message: String,
+    pub matched: u64,
+    /// All selected files (the first [`SandboxView::MAX_FILES`]).
+    pub total: u64,
+    pub files: Vec<SandboxFileRow>,
+}
+
+impl SandboxView {
+    pub const MAX_FILES: usize = 1000;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxFileRow {
+    pub file_id: u64,
+    pub path: String,
+    pub reason: String,
 }
 
 /// The configuration a result was made with.

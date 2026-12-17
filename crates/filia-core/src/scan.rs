@@ -413,6 +413,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             changes,
             inspection: None,
             config: None,
+            sandbox: None,
         })
     }
 
@@ -788,6 +789,15 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             .map(|j| {
                 let (start, end) = span(&j);
                 let f = &files[j.id];
+                // large files report their bytes while they are read
+                let reported = std::cell::Cell::new(0u64);
+                let on_read = |n: u64| {
+                    let n = n.min((end - start).saturating_sub(reported.get()));
+                    if n > 0 {
+                        reported.set(reported.get() + n);
+                        progress.event(Event::Read { phase, bytes: n });
+                    }
+                };
                 let r = read_range(
                     hasher,
                     &f.path,
@@ -797,10 +807,11 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
                     &j.checkpoints,
                     end,
                     bytes,
+                    &on_read,
                 );
                 progress.event(Event::Advanced {
                     phase,
-                    bytes: end - start,
+                    bytes: (end - start).saturating_sub(reported.get()),
                 });
                 (j.id, j.full, r)
             })
@@ -983,7 +994,7 @@ fn read_prefix<H: ContentHasher>(
     let mut file = File::open(path)?;
     let mut state = hasher.begin();
     let want = size.min(prefix);
-    let read = stream(hasher, &mut state, &mut file, want, bytes)?;
+    let read = stream(hasher, &mut state, &mut file, want, bytes, &|_| {})?;
     if read != want {
         return Err(io::Error::other(
             "file changed during scan (shorter than reported)",
@@ -1008,6 +1019,7 @@ fn read_range<H: ContentHasher>(
     checkpoints: &[u64],
     end: u64,
     bytes: &AtomicU64,
+    on_read: &dyn Fn(u64),
 ) -> io::Result<FullOut> {
     let changed = || io::Error::other("file changed during scan (size differs)");
     let mut file = File::open(path)?;
@@ -1024,7 +1036,7 @@ fn read_range<H: ContentHasher>(
         if cp <= pos || cp >= size || cp > end {
             continue;
         }
-        if stream(hasher, &mut state, &mut file, cp - pos, bytes)? != cp - pos {
+        if stream(hasher, &mut state, &mut file, cp - pos, bytes, on_read)? != cp - pos {
             return Err(changed());
         }
         pos = cp;
@@ -1036,7 +1048,7 @@ fn read_range<H: ContentHasher>(
             checkpoints: out,
         });
     }
-    pos += stream(hasher, &mut state, &mut file, u64::MAX, bytes)?;
+    pos += stream(hasher, &mut state, &mut file, u64::MAX, bytes, on_read)?;
     if pos != size {
         return Err(changed());
     }
@@ -1059,17 +1071,26 @@ fn same_file_state(old: &FileEntry, new: &FileEntry) -> bool {
 }
 
 /// Feeds up to `limit` bytes into the hash state; returns the number of bytes read.
+/// Bytes read before `stream` reports them (`on_read`).
+const REPORT_EVERY: u64 = 16 << 20;
+
 fn stream<H: ContentHasher>(
     hasher: &H,
     state: &mut H::State,
     file: &mut File,
     limit: u64,
     bytes: &AtomicU64,
+    on_read: &dyn Fn(u64),
 ) -> io::Result<u64> {
     BUF.with(|buf| {
         let mut buf = buf.borrow_mut();
         let mut total = 0u64;
+        let mut unreported = 0u64;
         while total < limit {
+            if unreported >= REPORT_EVERY {
+                on_read(unreported);
+                unreported = 0;
+            }
             let want = (limit - total).min(buf.len() as u64) as usize;
             let n = match file.read(&mut buf[..want]) {
                 Ok(0) => break,
@@ -1079,6 +1100,7 @@ fn stream<H: ContentHasher>(
             };
             hasher.update(state, &buf[..n]);
             total += n as u64;
+            unreported += n as u64;
         }
         bytes.fetch_add(total, Ordering::Relaxed);
         Ok(total)

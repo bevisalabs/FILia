@@ -544,6 +544,37 @@ pub struct ScanReport {
     /// The configuration the scan ran with (`None` in results of FILia 0.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigRecord>,
+    /// Phase 5, the sandbox (`sandbox.enabled`): which files were selected
+    /// and what became of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxPhase>,
+}
+
+/// Phase 5 of a scan: the files selected for the sandbox, and its outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPhase {
+    /// `suspicious`, `containers` or `all`.
+    pub select: String,
+    /// The selection in words.
+    pub selection: String,
+    /// `not-available` (no sandbox runner in this build: nothing was opened),
+    /// `done` or `failed`.
+    pub status: String,
+    /// What happened, for people.
+    pub message: String,
+    /// Files that matched the selection (before `max_files`).
+    pub matched: u64,
+    /// The files sent (or, without a runner, that would be sent), most
+    /// severe first.
+    pub files: Vec<SandboxFile>,
+}
+
+/// One file of phase 5.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxFile {
+    pub file: FileId,
+    /// Why it was selected, e.g. "FM-001 (high)", "zip archive", "all files".
+    pub reason: String,
 }
 
 /// The fully resolved scan configuration stored with a result, so the result

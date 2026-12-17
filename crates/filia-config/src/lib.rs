@@ -56,6 +56,10 @@ pub struct Config {
     #[serde(default)]
     pub inspect: Inspect,
     #[serde(default)]
+    pub sandbox: Sandbox,
+    #[serde(default)]
+    pub serve: Serve,
+    #[serde(default)]
     pub performance: Performance,
 }
 
@@ -66,6 +70,8 @@ impl Default for Config {
             scan: Scan::default(),
             output: Output::default(),
             inspect: Inspect::default(),
+            sandbox: Sandbox::default(),
+            serve: Serve::default(),
             performance: Performance::default(),
         }
     }
@@ -157,8 +163,6 @@ pub struct Inspect {
     pub magika: Toggle,
     /// Reserved: stage 4, the tree model.
     pub model: Toggle,
-    /// Reserved: stage 5, the sandbox.
-    pub sandbox: Sandbox,
 }
 
 impl Default for Inspect {
@@ -172,7 +176,6 @@ impl Default for Inspect {
             yara: Yara::default(),
             magika: Toggle::default(),
             model: Toggle::default(),
-            sandbox: Sandbox::default(),
         }
     }
 }
@@ -191,20 +194,185 @@ pub struct Toggle {
     pub enabled: bool,
 }
 
-/// `[inspect.sandbox]` (reserved).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Sandbox {
-    pub mode: SandboxMode,
-}
-
+/// Which files phase 5 (the sandbox) opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SandboxMode {
+pub enum SandboxSelect {
+    /// Files with a static finding of at least `min_severity`, or of one of
+    /// `also_rules` (needs `inspect.enabled`).
     #[default]
-    Off,
-    Landlock,
-    Gvisor,
+    Suspicious,
+    /// Archives, compressed files and PDFs, by their first bytes.
+    Containers,
+    /// Every file.
+    All,
+}
+
+impl SandboxSelect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Suspicious => "suspicious",
+            Self::Containers => "containers",
+            Self::All => "all",
+        }
+    }
+}
+
+/// A finding severity, as in the rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MinSeverity {
+    Info,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl MinSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// The severity of the rules.
+    pub fn severity(self) -> filia_core::Severity {
+        match self {
+            Self::Info => filia_core::Severity::Info,
+            Self::Low => filia_core::Severity::Low,
+            Self::Medium => filia_core::Severity::Medium,
+            Self::High => filia_core::Severity::High,
+        }
+    }
+}
+
+/// The programs the sandbox can open files with (`filia sandbox open --tool`).
+pub const SANDBOX_TOOLS: &[&str] = &["unzip", "7z", "bsdtar", "unrar", "pdfdetach", "pdftotext"];
+
+/// Rules whose findings send a file to the sandbox at any severity, by
+/// default the archive findings: an archive disguised as a photo, appended
+/// to one or inside its metadata, archives and compressed files (FM-060…),
+/// files attached to PDFs. (Disguised programs and documents are high
+/// findings anyway.)
+pub const DEFAULT_SANDBOX_RULES: &[&str] = &["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"];
+
+/// `[sandbox]`: phase 5, after the static scan: open the selected files with
+/// the real programs in throw-away VMs or containers (the `filia sandbox`
+/// add-on). Off by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sandbox {
+    pub enabled: bool,
+    pub select: SandboxSelect,
+    /// `select = "suspicious"`: files with a finding at least this severe.
+    pub min_severity: MinSeverity,
+    /// `select = "suspicious"`: also files with a finding of one of these
+    /// rules, at any severity. A trailing `*` matches any rest of the id.
+    pub also_rules: Vec<String>,
+    /// At most this many files go to the sandbox (the most severe first);
+    /// 0 = no limit.
+    pub max_files: u64,
+    /// `"auto"` (podman if installed, else docker), `"podman"` or `"docker"`.
+    pub engine: String,
+    /// OCI runtime: `"auto"` (Kata Containers, a VM per run), or a name such
+    /// as `"kata"`, `"runsc"` (gVisor), `"runc"`.
+    pub runtime: String,
+    /// Also run without a VM per run (gVisor or the host kernel).
+    pub allow_shared_kernel: bool,
+    /// Programs to open the files with; `[]` = the usual ones for each type.
+    pub tools: Vec<String>,
+    /// Seconds one program run may take.
+    #[serde(deserialize_with = "de_sandbox_timeout")]
+    pub timeout: u64,
+    /// Memory limit per run, e.g. `"2g"`; `"none"` = the engine's default.
+    pub memory: String,
+    /// Stop a run that writes more than this many bytes; 0 = no limit.
+    #[serde(deserialize_with = "de_disk")]
+    pub disk: u64,
+    /// Runs at the same time; 0 = number of CPUs.
+    pub parallel: usize,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            select: SandboxSelect::Suspicious,
+            min_severity: MinSeverity::Medium,
+            also_rules: DEFAULT_SANDBOX_RULES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            max_files: 0,
+            engine: "auto".into(),
+            runtime: "auto".into(),
+            allow_shared_kernel: false,
+            tools: Vec::new(),
+            timeout: 300,
+            memory: "2g".into(),
+            disk: 20 << 30,
+            parallel: 0,
+        }
+    }
+}
+
+impl Sandbox {
+    /// Whether a finding of `rule` matches `also_rules`.
+    pub fn matches_rule(&self, rule: &str) -> bool {
+        self.also_rules.iter().any(|p| match p.strip_suffix('*') {
+            Some(prefix) => rule.starts_with(prefix),
+            None => rule == p,
+        })
+    }
+
+    /// The selection in words, e.g. "suspicious: a finding of at least
+    /// medium severity, or of FM-00*, FM-06*".
+    pub fn describe_selection(&self) -> String {
+        match self.select {
+            SandboxSelect::Suspicious if self.also_rules.is_empty() => format!(
+                "suspicious: a static finding of at least {} severity",
+                self.min_severity.as_str()
+            ),
+            SandboxSelect::Suspicious => format!(
+                "suspicious: a static finding of at least {} severity, or of {}",
+                self.min_severity.as_str(),
+                self.also_rules.join(", ")
+            ),
+            SandboxSelect::Containers => {
+                "containers: archives, compressed files and PDFs".to_string()
+            }
+            SandboxSelect::All => "all files".to_string(),
+        }
+    }
+}
+
+/// `[serve]`: the live progress page of `filia scan --serve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Serve {
+    /// Serve the live progress page during every scan (as `--serve`).
+    pub enabled: bool,
+    /// Loopback address to listen on (`127.0.0.1` or `::1`).
+    pub bind: std::net::IpAddr,
+    /// Port; 0 = any free port.
+    pub port: u16,
+    /// Open the browser at the start.
+    pub open: bool,
+}
+
+impl Default for Serve {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            port: 0,
+            open: true,
+        }
+    }
 }
 
 /// `[performance]`: speed only, never results.
@@ -244,8 +412,25 @@ pub const KEYS: &[&str] = &[
     "inspect.magika.enabled",
     "inspect.model",
     "inspect.model.enabled",
-    "inspect.sandbox",
-    "inspect.sandbox.mode",
+    "sandbox",
+    "sandbox.enabled",
+    "sandbox.select",
+    "sandbox.min_severity",
+    "sandbox.also_rules",
+    "sandbox.max_files",
+    "sandbox.engine",
+    "sandbox.runtime",
+    "sandbox.allow_shared_kernel",
+    "sandbox.tools",
+    "sandbox.timeout",
+    "sandbox.memory",
+    "sandbox.disk",
+    "sandbox.parallel",
+    "serve",
+    "serve.enabled",
+    "serve.bind",
+    "serve.port",
+    "serve.open",
     "performance",
     "performance.threads",
     "performance.split_rules",
@@ -258,7 +443,8 @@ const TABLES: &[&str] = &[
     "inspect.yara",
     "inspect.magika",
     "inspect.model",
-    "inspect.sandbox",
+    "sandbox",
+    "serve",
     "performance",
 ];
 
@@ -326,6 +512,17 @@ fn de_min_size<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
 
 fn de_prefix_size<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"50KiB\""))
+}
+
+fn de_sandbox_timeout<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(
+        parse_duration,
+        "a duration: seconds or \"5m\"",
+    ))
+}
+
+fn de_disk<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"20GiB\""))
 }
 
 fn de_time_limit<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
@@ -530,6 +727,19 @@ pub fn resolve_path(p: &Path, base: &Path) -> PathBuf {
         .collect()
 }
 
+/// A memory limit as container engines take it: digits with an optional
+/// b/k/m/g unit, or "none".
+fn valid_memory(s: &str) -> bool {
+    if s == "none" {
+        return true;
+    }
+    let digits = s.trim_end_matches(|c: char| "bkmgBKMG".contains(c));
+    s.len() - digits.len() <= 1
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u64>().is_ok_and(|n| n > 0)
+}
+
 impl Config {
     /// Range checks that serde's types cannot express.
     fn check_values(&self) -> Result<(), String> {
@@ -540,6 +750,55 @@ impl Config {
             return Err(format!(
                 "scan.prefix_size: must be between 1 and {} bytes",
                 filia_core::MAX_PREFIX_SIZE
+            ));
+        }
+        if !self.serve.bind.is_loopback() {
+            return Err(format!(
+                "serve.bind: {} is not a loopback address; the live page of a scan is local only (127.0.0.1 or ::1)",
+                self.serve.bind
+            ));
+        }
+        let sb = &self.sandbox;
+        if !matches!(sb.engine.as_str(), "auto" | "podman" | "docker") {
+            return Err(format!(
+                "sandbox.engine: {:?} is not an engine (use \"auto\", \"podman\" or \"docker\")",
+                sb.engine
+            ));
+        }
+        let name = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        };
+        if !name(&sb.runtime) {
+            return Err(format!(
+                "sandbox.runtime: {:?} is not a runtime name (\"auto\", \"kata\", \"runsc\", \"runc\", …)",
+                sb.runtime
+            ));
+        }
+        for t in &sb.tools {
+            if !SANDBOX_TOOLS.contains(&t.as_str()) {
+                return Err(format!(
+                    "sandbox.tools: unknown program {t:?} (use {})",
+                    SANDBOX_TOOLS.join(", ")
+                ));
+            }
+        }
+        for r in &sb.also_rules {
+            let id = r.strip_suffix('*').unwrap_or(r);
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(format!(
+                    "sandbox.also_rules: {r:?} is not a rule id (e.g. \"FM-063\", or \"FM-06*\" for every id that starts so)"
+                ));
+            }
+        }
+        if sb.timeout == 0 {
+            return Err("sandbox.timeout: must be at least 1 second".into());
+        }
+        if !valid_memory(&sb.memory) {
+            return Err(format!(
+                "sandbox.memory: {:?} is not a memory limit (e.g. \"2g\", \"512m\", or \"none\")",
+                sb.memory
             ));
         }
         Ok(())
@@ -619,18 +878,20 @@ impl Config {
     }
 
     /// SHA-256 of everything that can change results: the canonical form
-    /// without `[output]` and `[performance]`.
+    /// without `[output]`, `[serve]` and `[performance]`.
     pub fn sha256(&self) -> String {
         #[derive(Serialize)]
         struct Results<'a> {
             version: u32,
             scan: &'a Scan,
             inspect: &'a Inspect,
+            sandbox: &'a Sandbox,
         }
         let t = toml::to_string(&Results {
             version: self.version,
             scan: &self.scan,
             inspect: &self.inspect,
+            sandbox: &self.sandbox,
         })
         .expect("a configuration serializes");
         hex(&Sha256::digest(t.as_bytes()))
@@ -664,8 +925,9 @@ impl Config {
 
     /// Every check possible without scanning (except loading the rules, which
     /// the caller does when it needs them): the folders exist, the exclude
-    /// patterns compile, the reserved tables are at their defaults. Returns
-    /// all problems, not only the first.
+    /// patterns compile, the sandbox selection has what it needs, the
+    /// reserved tables are at their defaults. Returns all problems, not only
+    /// the first.
     pub fn validate(&self) -> Vec<String> {
         let mut v = Vec::new();
         if self.scan.paths.is_empty() {
@@ -692,6 +954,15 @@ impl Config {
                 v.push(format!("inspect.rules: {} does not exist", p.display()));
             }
         }
+        if self.sandbox.enabled
+            && self.sandbox.select == SandboxSelect::Suspicious
+            && !self.inspect.enabled
+        {
+            v.push(
+                "sandbox.select = \"suspicious\" needs the static findings: set inspect.enabled = true, or select \"containers\" or \"all\""
+                    .to_string(),
+            );
+        }
         v.extend(self.reserved());
         v
     }
@@ -713,9 +984,6 @@ impl Config {
         }
         if i.model.enabled {
             v.push(format!("inspect.model.enabled {later} (stage 4, planned)"));
-        }
-        if i.sandbox.mode != SandboxMode::Off {
-            v.push(format!("inspect.sandbox.mode {later} (stage 5, planned)"));
         }
         v
     }

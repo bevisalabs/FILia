@@ -53,8 +53,39 @@ rulesets = []
 enabled = false
 [inspect.model]                 # stage 4: tree model on the features (planned)
 enabled = false
-[inspect.sandbox]               # stage 5: "off", "landlock" or "gvisor" (planned)
-mode = "off"
+
+[sandbox]                       # phase 5, after the static scan (the `filia sandbox` add-on)
+# Open the selected files with the real programs (unzip, 7z, bsdtar, unrar,
+# poppler) in throw-away VMs or containers, offline, and report what opening
+# them tried to change, start or connect to. Not available in this build:
+# with enabled = true the scan lists the files it would send, and says so.
+enabled = false
+# "suspicious": files with a static finding of at least min_severity, or of
+#               one of also_rules (needs inspect.enabled = true);
+# "containers": archives, compressed files and PDFs, by their first bytes;
+# "all":        every file (slow: about a second per file and program).
+select = "suspicious"
+min_severity = "medium"         # "info", "low", "medium" or "high"
+# Also files with a finding of these rules, at any severity; a trailing *
+# matches the rest of the id. Default: the archive findings (an archive
+# disguised as a photo, appended to one or inside its metadata, archives and
+# compressed files, files attached to PDFs).
+also_rules = ["FM-005", "FM-012", "FM-031", "FM-06*", "FM-073"]
+max_files = 0                   # at most this many files, most severe first; 0 = no limit
+engine = "auto"                 # "auto" (podman, else docker), "podman" or "docker"
+runtime = "auto"                # "auto" (Kata Containers: a VM per run), "kata", "runsc", "runc", …
+allow_shared_kernel = false     # also run without a VM per run (gVisor or the host kernel)
+tools = []                      # programs to use; [] = the usual ones per file type
+timeout = "5m"                  # per program run
+memory = "2g"                   # per run; "none" = the engine's default
+disk = "20GiB"                  # writes per run before it is stopped; 0 = no limit
+parallel = 0                    # runs at the same time; 0 = number of CPUs
+
+[serve]                         # the live page of `filia scan --serve`
+enabled = false                 # true: every scan serves it, as --serve does
+bind = "127.0.0.1"              # loopback only: 127.0.0.1 or ::1
+port = 0                        # 0 = any free port
+open = true                     # open the browser at the start
 
 [performance]                   # does not change results; not part of the result hash
 threads = 0                     # 0 = number of CPUs

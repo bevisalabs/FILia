@@ -75,6 +75,12 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             serde_json::json!({ "rulesets": i.rulesets, "inspected": i.inspected, "reused": i.reused }).to_string(),
         ));
     }
+    if let Some(sb) = &r.sandbox {
+        meta.push((
+            "sandbox",
+            serde_json::to_string(sb).expect("sandbox serialize"),
+        ));
+    }
     if let Some(c) = &r.changes {
         meta.push((
             "changes",

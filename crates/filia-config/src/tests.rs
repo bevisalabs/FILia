@@ -54,8 +54,25 @@ rulesets = []
 enabled = false
 [inspect.model]
 enabled = false
-[inspect.sandbox]
-mode = "off"
+[sandbox]
+enabled = true
+select = "containers"
+min_severity = "high"
+also_rules = ["FM-063", "FM-00*"]
+max_files = 50
+engine = "podman"
+runtime = "runsc"
+allow_shared_kernel = true
+tools = ["7z", "pdfdetach"]
+timeout = "2m"
+memory = "512m"
+disk = "1GiB"
+parallel = 2
+[serve]
+enabled = true
+bind = "::1"
+port = 7777
+open = false
 [performance]
 threads = 4
 split_rules = true
@@ -66,6 +83,15 @@ split_rules = true
     assert_eq!(c.inspect.scope, Scope::All);
     assert_eq!(c.output.keep, 3);
     assert_eq!(c.performance.threads, 4);
+    assert!(c.sandbox.enabled);
+    assert_eq!(c.sandbox.select, SandboxSelect::Containers);
+    assert_eq!(c.sandbox.min_severity, MinSeverity::High);
+    assert_eq!(c.sandbox.timeout, 120);
+    assert_eq!(c.sandbox.disk, 1 << 30);
+    assert_eq!(c.sandbox.tools, ["7z", "pdfdetach"]);
+    assert_eq!(c.serve.bind.to_string(), "::1");
+    assert_eq!(c.serve.port, 7777);
+    assert!(!c.serve.open);
     assert_eq!(
         ok("version = 1\n[inspect]\ntime_limit = 0")
             .inspect
@@ -137,11 +163,14 @@ fn unknown_keys_are_errors_with_a_suggestion() {
         e,
         "t.toml:4:1: unknown key `scan.exlude` (did you mean `scan.exclude`?)"
     );
-    let e = err("version = 1\n[inspect.sandbox]\nmdoe = \"off\"\n");
+    let e = err("version = 1\n[sandbox]\nselcet = \"all\"\n");
     assert!(
-        e.contains("unknown key `inspect.sandbox.mdoe` (did you mean `inspect.sandbox.mode`?)"),
+        e.contains("unknown key `sandbox.selcet` (did you mean `sandbox.select`?)"),
         "{e}"
     );
+    // the reserved table of 0.2.0 development builds is gone
+    let e = err("version = 1\n[inspect.sandbox]\nmode = \"off\"\n");
+    assert!(e.contains("unknown key `inspect.sandbox`"), "{e}");
     let e = err("version = 1\n[scna]\n");
     assert!(
         e.contains("unknown key `scna` (did you mean `scan`?)"),
@@ -174,7 +203,7 @@ fn values_are_range_checked() {
 #[test]
 fn reserved_tables_parse_but_are_refused_when_set() {
     let c = ok(
-        "version = 1\n[inspect.yara]\nrulesets = [\"signature-base\"]\n[inspect.sandbox]\nmode = \"gvisor\"\n",
+        "version = 1\n[inspect.yara]\nrulesets = [\"signature-base\"]\n[inspect.model]\nenabled = true\n",
     );
     let r = c.reserved();
     assert_eq!(r.len(), 2, "{r:?}");
@@ -332,6 +361,135 @@ fn validation_reports_every_problem() {
     c.scan.exclude_from.clear();
     let v = c.validate();
     assert!(v.iter().any(|m| m.starts_with("scan.exclude:")), "{v:?}");
+}
+
+#[test]
+fn sandbox_and_serve_defaults() {
+    let c = Config::default();
+    let s = &c.sandbox;
+    assert!(!s.enabled);
+    assert_eq!(s.select, SandboxSelect::Suspicious);
+    assert_eq!(s.min_severity, MinSeverity::Medium);
+    assert_eq!(s.also_rules, DEFAULT_SANDBOX_RULES);
+    assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("auto", "auto"));
+    assert!(!s.allow_shared_kernel);
+    assert_eq!(
+        (s.timeout, s.memory.as_str(), s.disk),
+        (300, "2g", 20 << 30)
+    );
+    assert!(!c.serve.enabled);
+    assert!(c.serve.bind.is_loopback());
+    assert_eq!(c.serve.port, 0);
+    assert!(c.serve.open);
+}
+
+#[test]
+fn sandbox_and_serve_values_are_checked() {
+    for (text, want) in [
+        ("[sandbox]\nselect = \"some\"", "sandbox.select"),
+        (
+            "[sandbox]\nmin_severity = \"critical\"",
+            "sandbox.min_severity",
+        ),
+        (
+            "[sandbox]\nengine = \"lxc\"",
+            "sandbox.engine: \"lxc\" is not an engine",
+        ),
+        ("[sandbox]\nruntime = \"\"", "sandbox.runtime"),
+        ("[sandbox]\nruntime = \"a b\"", "sandbox.runtime"),
+        (
+            "[sandbox]\ntools = [\"winrar\"]",
+            "sandbox.tools: unknown program \"winrar\"",
+        ),
+        ("[sandbox]\nalso_rules = [\"*\"]", "sandbox.also_rules"),
+        ("[sandbox]\nalso_rules = [\"FM 1\"]", "sandbox.also_rules"),
+        ("[sandbox]\ntimeout = 0", "sandbox.timeout"),
+        ("[sandbox]\ntimeout = \"forever\"", "is not a duration"),
+        ("[sandbox]\nmemory = \"lots\"", "sandbox.memory"),
+        ("[sandbox]\nmemory = \"0g\"", "sandbox.memory"),
+        ("[sandbox]\ndisk = \"big\"", "is not a size"),
+        ("[sandbox]\nmax_files = -1", "sandbox.max_files"),
+        (
+            "[serve]\nbind = \"0.0.0.0\"",
+            "serve.bind: 0.0.0.0 is not a loopback address",
+        ),
+        ("[serve]\nbind = \"localhost\"", "serve.bind"),
+        ("[serve]\nport = 70000", "serve.port"),
+    ] {
+        let e = err(&format!("version = 1\n{text}\n"));
+        assert!(e.contains(want), "{text}: {e}");
+    }
+    for m in ["none", "2g", "512m", "1024", "2G"] {
+        assert!(valid_memory(m), "{m}");
+    }
+    let mut c = Config::default();
+    assert!(
+        c.apply_set("serve.bind=\"10.0.0.1\"", Path::new("/"))
+            .is_err()
+    );
+    c.apply_set("sandbox.select=all", Path::new("/")).unwrap();
+    assert_eq!(c.sandbox.select, SandboxSelect::All);
+    c.apply_set("sandbox.disk=\"2GiB\"", Path::new("/"))
+        .unwrap();
+    assert_eq!(c.sandbox.disk, 2 << 30);
+}
+
+#[test]
+fn sandbox_selection_needs_the_static_findings_when_suspicious() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Config::default();
+    c.scan.paths = vec![dir.path().to_path_buf()];
+    assert!(c.validate().is_empty());
+    c.sandbox.enabled = true;
+    let v = c.validate();
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0].contains("needs the static findings"), "{v:?}");
+    c.inspect.enabled = true;
+    assert!(c.validate().is_empty());
+    c.inspect.enabled = false;
+    c.sandbox.select = SandboxSelect::All;
+    assert!(c.validate().is_empty());
+}
+
+#[test]
+fn sandbox_rules_match_exactly_or_by_prefix() {
+    let s = Sandbox::default();
+    for (rule, want) in [
+        ("FM-001", false),
+        ("FM-005", true),
+        ("FM-007", false),
+        ("FM-012", true),
+        ("FM-013", false),
+        ("FM-063", true),
+        ("FM-073", true),
+        ("FM-070", false),
+        ("FM-0", false),
+        ("XX-001", false),
+    ] {
+        assert_eq!(s.matches_rule(rule), want, "{rule}");
+    }
+    assert!(
+        s.describe_selection()
+            .starts_with("suspicious: a static finding of at least medium")
+    );
+    let none = Sandbox {
+        also_rules: Vec::new(),
+        ..Sandbox::default()
+    };
+    assert!(!none.matches_rule("FM-060"));
+}
+
+#[test]
+fn sandbox_settings_change_the_result_hash_but_serve_does_not() {
+    let a = Config::default();
+    let mut b = a.clone();
+    b.serve.enabled = true;
+    b.serve.port = 8080;
+    assert_eq!(a.sha256(), b.sha256());
+    b.sandbox.enabled = true;
+    assert_ne!(a.sha256(), b.sha256());
+    // the inspection's findings do not depend on the sandbox
+    assert_eq!(a.inspect_sha256(&[]), b.inspect_sha256(&[]));
 }
 
 #[test]
