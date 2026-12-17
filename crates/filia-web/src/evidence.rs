@@ -76,11 +76,46 @@ pub fn mark(f: &FindingRow, e: Option<&Evidence>) -> Option<(u64, u64)> {
             len,
             ..
         }) => Some((o + u64::from(*start), u64::from(*len).max(1))),
-        _ => f.offset.map(|o| (o, 1)),
+        // bytes that are not a copy of the file (a name, decoded text): their
+        // offset is not a place in the file
+        Some(_) => None,
+        None => f.offset.map(|o| (o, 1)),
     }
 }
 
 /// The window start for a mark at `o`: a few rows before it.
 pub fn window_start(o: u64) -> u64 {
     o.saturating_sub(64) / 16 * 16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(offset: Option<u64>) -> FindingRow {
+        FindingRow {
+            id: 1,
+            file_id: 1,
+            path: "p".into(),
+            size: 100,
+            rule: "R".into(),
+            severity: "high".into(),
+            title: "t".into(),
+            detail: "d".into(),
+            offset,
+            has_evidence: true,
+        }
+    }
+
+    #[test]
+    fn mark_only_points_into_the_file_for_copied_bytes() {
+        let copied = Evidence::around("x", Some(40), b"0123456789", 2, 5);
+        assert_eq!(mark(&row(Some(42)), Some(&copied)), Some((42, 3)));
+        // decoded text or a name: the finding's offset is no place to highlight
+        let decoded = Evidence::around("x", None, b"0123456789", 2, 5);
+        assert_eq!(mark(&row(Some(42)), Some(&decoded)), None);
+        // no evidence kept: the offset the check reported
+        assert_eq!(mark(&row(Some(7)), None), Some((7, 1)));
+        assert_eq!(mark(&row(None), None), None);
+    }
 }

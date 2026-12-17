@@ -59,6 +59,8 @@
     <Loading {error} />
   {:else if !data && busy}
     <Loading />
+  {:else if data && (data.finding.rule !== finding.rule || data.finding.path !== finding.path)}
+    <p data-testid="evidence-stale">The result was replaced by a newer scan since this list was loaded. Reload the page to see this finding's bytes.</p>
   {:else if data}
     {#if ev && text}
       <div>

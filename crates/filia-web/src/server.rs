@@ -608,13 +608,13 @@ async fn finding_evidence(
             let (finding, stored) = found;
             let mark = evidence::mark(&finding, stored.as_ref());
             let evidence = stored.as_ref().map(StoredBytes::from);
-            let (file, file_error) = match location.as_ref().map(side) {
+            let (mut file, mut file_error) = match location.as_ref().map(side) {
                 Some(Ok(f)) => (Some(f), None),
                 Some(Err((_, m))) => (None, Some(m)),
                 None => (None, Some("the file is not in this result".into())),
             };
             let at = q.at.or(mark.map(|(o, _)| evidence::window_start(o)));
-            let window = match (at, &file, &location) {
+            let window = match (at, file.clone(), &location) {
                 (Some(at), Some(f), Some(l)) if at < f.size => {
                     let start = at / 16 * 16;
                     let len = q
@@ -622,12 +622,23 @@ async fn finding_evidence(
                         .unwrap_or(evidence::WINDOW)
                         .clamp(16, evidence::MAX_WINDOW)
                         .min(f.size - start);
-                    Some(FileWindow {
-                        start,
-                        len,
-                        hex: hexdiff::read_hex(&l.path, start, len)
-                            .map_err(|e| unreadable(e, l))?,
-                    })
+                    // the stored evidence stays available if the file cannot be read now
+                    match hexdiff::read_hex(&l.path, start, len) {
+                        Ok(hex) => {
+                            // changed while it was read: say so
+                            if let Ok(after) = side(l)
+                                && (after.changed || after.size != f.size)
+                                && let Some(f) = file.as_mut()
+                            {
+                                f.changed = true;
+                            }
+                            Some(FileWindow { start, len, hex })
+                        }
+                        Err(e) => {
+                            file_error = Some(unreadable(e, l).1);
+                            None
+                        }
+                    }
                 }
                 _ => None,
             };

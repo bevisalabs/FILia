@@ -1517,15 +1517,20 @@ fn finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRow> {
 
 /// The evidence stored in columns `i..i + 5` (location, offset, bytes, start, len).
 fn evidence_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Evidence>> {
-    let Some(bytes) = r.get::<_, Option<Vec<u8>>>(i + 2)? else {
+    let Some(mut bytes) = r.get::<_, Option<Vec<u8>>>(i + 2)? else {
         return Ok(None);
     };
+    // FILia writes at most `Evidence::MAX` bytes; a result file from elsewhere may not
+    bytes.truncate(Evidence::MAX);
+    let n = bytes.len() as u32;
+    let start = r.get::<_, u32>(i + 3)?.min(n);
+    let len = r.get::<_, u32>(i + 4)?.min(n - start);
     Ok(Some(Evidence {
         location: r.get(i)?,
         offset: ou(r, i + 1)?,
         bytes,
-        start: r.get(i + 3)?,
-        len: r.get(i + 4)?,
+        start,
+        len,
     }))
 }
 
