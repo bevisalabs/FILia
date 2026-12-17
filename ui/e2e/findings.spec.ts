@@ -21,6 +21,8 @@ test("findings are listed, counted and explained", async ({ page, open }) => {
 test("findings can be filtered by severity, rule and text", async ({ page, open }) => {
   await open("/findings");
   const rows = page.getByTestId("finding");
+  // the list loads after the page (one page of rows at once): count it once it is there
+  await expect(rows.first()).toBeVisible();
   const all = await rows.count();
   await page.getByTestId("sev-high").click();
   await expect(page).toHaveURL(/severity=high/);
