@@ -70,6 +70,8 @@ pub struct Analysis {
     /// For content FILia's own table doesn't know: the format name from the
     /// `file-format` crate (stage 1 fallback), e.g. "Windows Shortcut".
     pub identified: Option<String>,
+    /// The kind of `identified` ("archive", "executable", "document", …).
+    pub identified_kind: Option<&'static str>,
     /// Lower-case extension, without the dot.
     pub ext: String,
     /// Size of the content in bytes (0 for names only).
@@ -392,8 +394,11 @@ fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Result<
     let in_stream = std::mem::take(&mut ctx.stream_child);
     let head = src.read(0, 4096)?;
     a.detected = detect::detect(&head);
-    if a.detected.is_none() {
-        a.identified = detect::identify(&head).map(|(n, _)| n);
+    if a.detected.is_none()
+        && let Some((n, k)) = detect::identify(&head)
+    {
+        a.identified = Some(n);
+        a.identified_kind = Some(k);
     }
     type_checks(a, &head);
     // the content as text for the code rules; not for PDFs (their compressed

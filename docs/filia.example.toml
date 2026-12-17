@@ -34,7 +34,8 @@ json_pretty = false             # pretty-print a .json result
 
 [inspect]                       # the anomaly add-on
 enabled = true                  # without a file: false (duplicates only)
-# "media": photos, videos, PDFs and archives by content, every other file by
+# "media": photos, videos, PDFs and archives by content (recognised by their
+# extension or by their first bytes, whatever their name), every other file by
 # name; "all": every file by name and content.
 scope = "media"
 rules = []                      # more rules: a FILia-detect checkout, a ruleset folder, a .toml file

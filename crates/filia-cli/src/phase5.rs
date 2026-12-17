@@ -378,6 +378,8 @@ mod tests {
             reused: 0,
             findings: f,
             rules: Vec::new(),
+            coverage: Vec::new(),
+            covered: Default::default(),
         });
         (d, r)
     }

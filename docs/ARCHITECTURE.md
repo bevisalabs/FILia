@@ -388,7 +388,13 @@ and a TOML rule engine that turns them into findings. The rules live in the repo
 the submodule `detect/`; `build.rs` embeds every ruleset folder at build time, and FILia's tests
 run its test cases and compare its vocabulary of signals, regions and types. It runs after the duplicate scan on the scan's file list,
 in parallel, with no size limit but a time limit per file (`inspect.time_limit`, default 300 s); on a rescan, unchanged files keep their findings
-if the same rulesets are loaded. Results go into `findings` and `inspection_rules` (schema 3),
+if the same rulesets and settings are loaded. Photos, videos, PDFs and archives are in scope by extension or by
+their first 4 KiB (`detect::content_in_scope`, the same type table as stage 1), other files by
+name only (`inspect.scope = "media"`, the default; `"all"` reads every file by content, so content
+scope only matters for the default). Every inspected file gets a **coverage** (`full`, `partial` with reasons, `name_only`,
+`none`; module `coverage`, from the signals of the file and everything inside it, `unpack:opened`
+included), stored in the table `coverage` (schema 5) and summed up in one line per run.
+Results go into `findings` and `inspection_rules` (schema 3),
 `/api/findings` and the Findings page. Each finding keeps its **evidence** (schema 4): the
 bytes the rule matched with up to 512 bytes before them, at most 4 KiB in all (for a script in
 a metadata field, the script), where they come from, and their file offset when they are an
