@@ -131,6 +131,7 @@ never changes files and never runs other programs on them. Details:
 filia scan ~/Pictures --inspect -o photos.filia   # duplicates + anomalies; Findings page in serve
 filia inspect ~/Pictures                          # anomalies only, printed to the terminal
 filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
+filia inspect ~/Pictures --benchmark              # find the fastest --threads for this machine
 filia rules                                       # list the bundled rules
 filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
 ```
@@ -140,6 +141,12 @@ The rules come from the separate repository
 the binary. A newer checkout, or your own rule files, load with `--rules PATH` (repeatable) on
 `scan`, `inspect`, `rules` and `watch add`; a checkout replaces the bundled ruleset of the same
 name. Details: [docs/RULES.md](docs/RULES.md).
+
+Files are inspected in parallel: `--threads N` (default: number of CPUs) on `inspect` and
+`scan --inspect`, and `--split-rules` also spreads the rules of one file over the threads, for
+folders where a few large files take most of the time. Every setting finds the same, in the
+same order. `filia inspect PATHS --benchmark [--rounds 3]` times each setting on your files,
+checks that all agree, and prints the recommended flags.
 
 ## Changing the UI
 
