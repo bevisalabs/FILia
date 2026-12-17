@@ -1,13 +1,18 @@
 # Maintainer: The FILia contributors
 #
 # Installs the release binaries of FILia (static, built by the release
-# pipeline). The pipeline fills in pkgver and the checksums for each release
-# and attaches the built package and this file to the GitHub release; the same
-# file can be published on the AUR as `filia-bin`.
+# pipeline). The pipeline fills in the version and the checksums for each
+# release and attaches the built package and this file to the GitHub release;
+# the same file can be published on the AUR as `filia-bin`.
+#
+# _version is the release version (tag without "v"), pkgver its Arch form:
+# 0.1.2-rc-anomaly-scan becomes 0.1.2rc_anomaly_scan, which pacman sorts
+# after 0.1.1 and before 0.1.2.
 
 pkgname=filia-bin
 _name=filia
-pkgver=0.1.1
+_version=0.1.2
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Find duplicate files and folders (read-only) and browse the results in a local web page'
 arch=('x86_64' 'aarch64')
@@ -16,13 +21,13 @@ license=('MIT OR Apache-2.0')
 provides=('filia')
 conflicts=('filia')
 options=('!strip' '!debug')
-source_x86_64=("$_name-$pkgver-x86_64-unknown-linux-musl.tar.gz::$url/releases/download/v$pkgver/$_name-$pkgver-x86_64-unknown-linux-musl.tar.gz")
-source_aarch64=("$_name-$pkgver-aarch64-unknown-linux-musl.tar.gz::$url/releases/download/v$pkgver/$_name-$pkgver-aarch64-unknown-linux-musl.tar.gz")
+source_x86_64=("$_name-$_version-x86_64-unknown-linux-musl.tar.gz::$url/releases/download/v$_version/$_name-$_version-x86_64-unknown-linux-musl.tar.gz")
+source_aarch64=("$_name-$_version-aarch64-unknown-linux-musl.tar.gz::$url/releases/download/v$_version/$_name-$_version-aarch64-unknown-linux-musl.tar.gz")
 sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 
 package() {
-  local dir="$_name-$pkgver-$CARCH-unknown-linux-musl"
+  local dir="$_name-$_version-$CARCH-unknown-linux-musl"
   install -Dm755 "$dir/filia" "$pkgdir/usr/bin/filia"
   install -Dm644 "$dir/filia-manager.service" "$pkgdir/usr/lib/systemd/user/filia-manager.service"
   install -Dm644 "$dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"

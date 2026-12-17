@@ -395,7 +395,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
         self.errors.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(ScanReport {
             schema_version: SCHEMA_VERSION,
-            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            tool_version: crate::VERSION.to_string(),
             hasher: self.hasher.name().to_string(),
             prefix_size: self.opts.prefix_size,
             started_ns: self.started_ns,

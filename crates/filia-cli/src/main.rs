@@ -14,7 +14,7 @@ mod watch;
 #[derive(Parser)]
 #[command(
     name = "filia",
-    version,
+    version = filia_core::VERSION,
     about = "Find duplicate files and folders (read-only: nothing is ever modified)"
 )]
 struct Cli {

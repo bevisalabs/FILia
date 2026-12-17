@@ -27,18 +27,28 @@ exclude patterns, a manager for recurring scans, and release builds.
 Release builds for Linux (x86_64, aarch64; static, any distribution), macOS (Apple silicon,
 Intel) and Windows (x86_64) are attached to each
 [GitHub release](https://github.com/mrwiora/FILia/releases), with `SHA256SUMS.txt`.
-One file, no installation: unpack and run `filia`. To publish a release, push a tag that
-matches the version in `Cargo.toml`, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+One file, no installation: unpack and run `filia`.
+
+**Publishing** (`.github/workflows/release.yml`):
+- **Release:** push a tag that matches the version in `Cargo.toml`, e.g.
+  `git tag v0.1.2 && git push origin v0.1.2`, or create the release on GitHub with that tag.
+- **Pre-release of a feature branch:** Actions → Release → "Run workflow", choose the branch,
+  leave the tag empty. It publishes `v<version>-rc-<branch>` (e.g. `v0.1.2-rc-anomaly-scan`) from
+  the branch's latest commit, marked as pre-release. Any tag `v<version>-<suffix>` works too, also
+  pushed by hand. A tag is never moved: for a newer commit, run it with a tag such as
+  `v0.1.2-rc-anomaly-scan.2`.
+- `filia --version` shows the full version, e.g. `filia 0.1.2-rc-anomaly-scan`.
 
 **Arch Linux:** each release also has a package for x86_64 and aarch64:
 
 ```sh
-sudo pacman -U filia-bin-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U filia-bin-0.1.2-1-x86_64.pkg.tar.zst
 systemctl --user enable --now filia-manager   # optional: run the manager in the background
 journalctl --user -u filia-manager | grep Open:   # its login URL
 ```
 
-It installs `/usr/bin/filia`, a systemd user unit for `filia manager` (not enabled by
+Pre-release packages are named e.g. `filia-bin-0.1.2rc_anomaly_scan-1-x86_64.pkg.tar.zst`
+(Arch versions cannot contain `-`); pacman sorts them after 0.1.1 and before 0.1.2. It installs `/usr/bin/filia`, a systemd user unit for `filia manager` (not enabled by
 installing), the README and the licenses. The release also carries the `PKGBUILD` (with
 checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 ([packaging/arch/PKGBUILD](packaging/arch/PKGBUILD)).
