@@ -73,6 +73,16 @@ Keep hostile samples out of the repositories, in password-protected archives
 | A9 | the `systemd-analyze verify` step of `.github/workflows/ci.yml` | no errors |
 | A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F sandbox build`) | 6 pass on runc (CI job `sandbox`) |
 
+Checks by hand in a real terminal (not covered by CI):
+
+| # | Command | Expected |
+|---|---|---|
+| A11 | `cd /tmp/x && $F config init`, press Enter for every question | writes `filia.toml` with the **analysis** profile (inspection on); `$F scan` in that folder then runs with it and names the file on stderr |
+| A12 | `diff <($F config init --full -o -) docs/filia.example.toml` | no difference |
+| A13 | bare `$F`, and `$F scan` in a folder without `filia.toml` and without paths | helpful messages that say what to do, exit status not 0, no stack trace |
+| A14 | `./filia.toml` present: `$F scan` uses it; `$F scan --no-config ~/x` ignores it; `$F scan` with no file finds duplicates only | as described; `config show` names the source |
+| A15 | `$F scan -c lib.toml --rescan`, change `inspect.open_archives`, `time_limit`, `temp_limit`, `inspect.models` or `scope` in `lib.toml`, rescan again | the second rescan re-inspects every file instead of reusing findings (and says why); an unchanged setting reuses them |
+
 CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
 (no sandbox); a failure there is still a bug, but it does not block the Linux release.
 
@@ -113,6 +123,10 @@ traffic except what you need to administer it) before C3.
 | C15 | Media: a JPEG, PNG, MP4 and MP3 made with `ffmpeg -f lavfi -i testsrc …`, and the same four inside a RAR | each opened by its decoders (djpeg, ImageMagick, ExifTool, ffmpeg/ffprobe), the RAR's members by `contents`; nothing remarkable |
 | C16 | Known-bad archives: the public CVE samples for 7-Zip symlinks (CVE-2025-11001/11002), UnRAR traversal (CVE-2022-30333) and libarchive RAR (CVE-2025-5914) | each gives a high or medium sandbox finding, or a medium "not checked"; never "nothing remarkable" without a finding. Record which sample gave which id |
 | C17 | Verdict wording: open a harmless and a hostile file with `--json` | a quiet result says it is no proof of safety and names tool versions and image id; a sandbox result never lowers or removes a static finding of the same file in `r.filia` |
+| C19 | Phase 5 on a rescan: `$F scan -c lib.toml --rescan` twice with `sandbox.enabled = true` and no file changed | the second run reuses the sandbox results of unchanged files (no new VMs started; `docker ps -a` stays quiet) |
+| C20 | Phase 5 time budget: `--set sandbox.max_time=60` (key name as in `docs/filia.example.toml`) on a selection that needs longer | phase 5 status `partial`, the files not opened listed; the static result written |
+| C21 | `--set sandbox.runtime=kata` with the Kata shim removed (as in C6) | phase 5 status `not-run`, exit status 1, the static result still written and complete |
+| C22 | Live page during phase 5: `$F scan … --set sandbox.enabled=true --serve` | the page shows the sandbox step with files done, rate and ETA, then the result with the Sandbox card |
 | C18 | Escaping: an archive whose member names contain `\e[31m`, a bidi override and a newline | the terminal shows `\u{…}` escapes, never raw control characters; the web page shows them as text |
 
 ## D. Real HDD-scale scans (300,000 files, 1 TB)
@@ -193,6 +207,7 @@ removal; record that, do not remove it.
 |---|---|---|
 | H1 | Push a branch that touches `.github/workflows/release.yml` (dry run) | all targets build; smoke scan passes on each; nothing is published |
 | H2 | `docker run --rm -v $PWD:/src -w /src archlinux:base-devel …` with `packaging/arch/PKGBUILD` | `makepkg` and `namcap` pass; the package installs `filia`, the systemd user units and the example config |
+| H4 | systemd timer on the machine: D10 | as there |
 | H3 | The static musl binary from the release on a clean Debian, Fedora and Arch container | runs `scan`, `inspect`, `serve` with no extra library |
 
 ## I. macOS and Windows (best effort, no sandbox)
@@ -206,6 +221,7 @@ sandbox rows of G and JB are Linux only.
 |---|---|---|
 | I1 | CI A1–A3 on macOS and Windows | pass (the `filia-sandbox` tests do not run there) |
 | I2 | `filia scan`, `inspect`, `serve`, `export` on a real folder on each | work; same duplicates and static findings as on Linux for the same files |
+| I4 | Windows: `filia serve r.filia` while `filia scan -c lib.toml --rescan` replaces `r.filia` | `serve` reads a private copy of the result, so the rescan can replace it; the page shows the new result within about 1 s |
 | I3 | `filia sandbox check` and `filia scan … --set sandbox.enabled=true` on each | a clear message that the sandbox needs Linux; the scan still finishes and records phase 5 as not available, never a crash |
 
 ## J. FILia-detect: the rules
@@ -354,14 +370,14 @@ Kata: <version, hypervisor>   Docker: <version>
 
 | Test | Result | Numbers / notes |
 |---|---|---|
-| A1–A10 | pass / fail | test counts |
+| A1–A15 | pass / fail | test counts |
 | B1–B7 | | |
-| C1–C18 | | C9/C10: s per file at --parallel 1 and 8, cold and warm |
+| C1–C22 | | C9/C10: s per file at --parallel 1 and 8, cold and warm |
 | D1–D10 | | files, bytes, wall time, peak RSS, bytes read, MB/s |
 | E1–E9 | | false alarms of FM-090…092, times and peak memory |
 | F1–F7 | | |
 | G | | detections per component, false alarms per 100k |
-| H1–H3, I1–I3 | | |
+| H1–H4, I1–I4 | | |
 | JA1–JC2 (FILia-detect) | | rules without a real sample, false alarms per rule |
 | KA1–KF6 (filia-detect-train) | | detection matrix, gate results, AWS cost |
 

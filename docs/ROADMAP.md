@@ -46,7 +46,7 @@ design, and the training plan.
 
 | Point | Detail |
 |---|---|
-| Defaults for the analysis machine | `config init` defaults to the duplicates preset; an "analysis" profile (inspection on, archives open, sandbox `containers`) is proposed as the default there |
+| Defaults for the analysis machine | `config init` now defaults to the analysis profile (FILia PR 13); open: archives opened and the sandbox selection in that profile once the Kata tests pass |
 | PDF | Above 64 MiB the structured pass is skipped (keyword scan and FM-066 still run); lopdf and object streams behind non-zlib filters are not size-checked before parsing; move parsing into a confined worker |
 | Temporary files | Spill files go to the default temp folder (often RAM); the budget is per file and per thread |
 | `--verify` | Byte-wise check of full MD5 matches (MD5 collisions can be built on purpose) |
