@@ -172,8 +172,11 @@ the structure to the end of the file: JPEG scans are walked to the real end of t
 ZIP appended behind 100 KiB of other data is found; the extra images of the Multi-Picture Format
 are recognised as part of the photo), GIF blocks to the trailer, TIFF directories wherever they
 are. Only time and memory are guarded: one structure may hold at most 64 MiB in memory at once,
-and a file, with everything inside it, may take `--time-limit` seconds (default 300). Either
-stop is a finding (FM-024), never a silent skip.
+and a file, with everything inside it, may take `--time-limit` seconds (default 300) and write
+`--temp-limit` GiB of unpacked data to temporary files (default 64). Each stop is a finding
+(FM-024) that says which guard stopped it, never a silent skip. PDFs up to 64 MiB are also
+parsed by lopdf; larger ones get the keyword and stream scan through the whole file and a
+finding that scripts and attachments were not extracted.
 
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
 be looked at separately. Opening archives and PDF attachments is **off by default**
@@ -183,7 +186,9 @@ memory-safe Rust and panics are caught, but that is not a sandbox. When it is on
 opened: each file inside goes through stages 1–3 again, archives
 inside archives too (up to 16 levels, FM-065 beyond). Their findings carry the way in, e.g.
 `in backup.tar › x/poly.jpg › data after the end of the JPEG image › payload.jpg: …`. Members
-larger than 32 MiB are unpacked to a temporary file that is deleted right after its check.
+larger than 32 MiB are unpacked to a temporary file that is deleted right after its check. The
+folders on a member's path are checked as names too, and names that are not valid UTF-8 are
+reported. Old tar archives without the `ustar` mark are recognised by their header checksum.
 Encrypted members (FM-061), decompression bombs (more than 100× and 256 MiB, FM-062, still
 unpacked), paths that leave the target folder (FM-063, "Zip Slip") and damaged parts (FM-064)
 are findings. Data appended after an image is opened the same way when it is a file of its own
@@ -192,7 +197,9 @@ are findings. Data appended after an image is opened the same way when it is a f
 **PDF.** A keyword scan in the manner of pdfid runs through the whole file and through every
 compressed stream that holds PDF syntax (so object streams can't hide objects), with `#xx`
 escapes decoded; lopdf then extracts the script text (searched by the code rules) and attached
-files (checked as files of their own). Any JavaScript, launch, submit or import action, attached
+files (checked as files of their own), and checks every parsed dictionary for the same
+keywords, so an action in an object stream with any filter lopdf decodes is found too. Scripts
+are searched whole, in overlapping parts of 1 MiB. Any JavaScript, launch, submit or import action, attached
 file, Flash or XFA form is reported (FM-070…074), escapes used to hide a keyword are high
 (FM-075), automatic actions and encryption are low or info.
 

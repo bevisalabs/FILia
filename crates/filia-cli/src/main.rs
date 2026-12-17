@@ -70,6 +70,10 @@ struct ScanArgs {
     /// it (0: no limit). A file that takes longer gets a finding.
     #[arg(long, value_name = "SECS", requires = "inspect", default_value_t = inspect::DEFAULT_TIME_LIMIT)]
     time_limit: u64,
+    /// With --inspect --open-archives: most temporary disk space, in GiB, that
+    /// what is unpacked from one file may use (0: no limit).
+    #[arg(long, value_name = "GIB", requires = "inspect", default_value_t = inspect::DEFAULT_TEMP_LIMIT_GIB)]
+    temp_limit: u64,
     /// With --inspect: open archives, compressed files and PDF attachments and
     /// check the files inside. Off by default: unpackers are a favourite target
     /// of exploits, and opening does not run in a sandbox yet.
@@ -279,6 +283,7 @@ fn scan(a: ScanArgs) -> Result<()> {
     .context("scan failed")?;
     if let Some(rules) = &rules {
         inspect::set_time_limit(a.time_limit);
+        inspect::set_temp_limit(a.temp_limit);
         filia_inspect::containers::set_open(a.open_archives);
         let par = filia_inspect::Parallelism {
             threads: a.threads,

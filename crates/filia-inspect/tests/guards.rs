@@ -45,4 +45,14 @@ fn bombs_and_time_limits() {
         .find(|(i, _)| i == "FM-024")
         .unwrap_or_else(|| panic!("{f:?}"));
     assert!(stop.1.contains("time limit"), "{}", stop.1);
+
+    // temporary disk space: 300 MiB unpacked, 64 MiB allowed
+    source::set_temp_limit(Some(64 << 20));
+    let f = rule_ids("disk.img.gz", &zeros_gz(300));
+    source::set_temp_limit(Some(source::DEFAULT_TEMP_LIMIT));
+    let stop = f
+        .iter()
+        .find(|(i, _)| i == "FM-024")
+        .unwrap_or_else(|| panic!("{f:?}"));
+    assert!(stop.1.contains("temporary files"), "{}", stop.1);
 }

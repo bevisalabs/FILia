@@ -227,6 +227,10 @@ pub fn settings_tags() -> Vec<String> {
     let mut v = Vec::new();
     if containers::open() {
         v.push("setting:open-archives".to_string());
+        v.push(match source::temp_limit() {
+            Some(l) => format!("setting:temp-limit={}MiB", l >> 20),
+            None => "setting:temp-limit=none".to_string(),
+        });
     }
     v.push(match source::time_limit() {
         Some(l) => format!("setting:time-limit={}s", l.as_secs()),

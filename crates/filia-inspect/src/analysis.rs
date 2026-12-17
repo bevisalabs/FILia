@@ -103,6 +103,8 @@ pub struct Member {
     /// is `a/b.jpg` inside `photos.tar` inside the inspected `photos.tar.gz`
     /// (the inspected file itself is not part of it).
     pub path: Vec<String>,
+    /// Its file name (empty for appended data), as its name checks saw it.
+    pub name: String,
     /// Offset of the member's first byte in the inspected file, if it is
     /// stored there as it is (appended data); `None` if it was unpacked.
     pub base: Option<u64>,
@@ -153,12 +155,20 @@ impl<'s> Ctx<'s> {
     }
 
     /// Analyses `src`, a file inside the current one called `label`, and hands
-    /// it to the sink. `at`: its offset in the current file if stored as it is.
+    /// it to the sink. `path`: its own path inside the current file (an archive
+    /// member's `a/b.jpg`, an attachment's name; empty for appended data),
+    /// whose last part is its file name and whose folders are checked as
+    /// names too; `lossless`: whether that path decoded without loss. `at`: its
+    /// offset in the current file if stored as it is.
+    ///
+    /// A panic while checking it is caught here, so the way in is restored and
+    /// the caller can go on with the next file; it becomes an error.
     pub fn member(
         &mut self,
         src: &mut dyn Bytes,
         label: String,
-        name: &str,
+        path: &str,
+        lossless: bool,
         at: Option<u64>,
     ) -> io::Result<()> {
         let saved = self.base;
@@ -167,18 +177,25 @@ impl<'s> Ctx<'s> {
             _ => None,
         };
         self.path.push(label);
-        let res = analyze_in(src, name, true, self).and_then(|m| {
+        let mut parts: Vec<&str> = path.split(['/', '\\']).collect();
+        let name = parts.pop().unwrap_or("");
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut m = analyze_in(src, name, lossless, self)?;
+            folder_names(&mut m, &parts, lossless);
             let profile = if self.profiles {
                 Some(crate::features::entropy_profile(src)?)
             } else {
                 None
             };
             Ok((m, profile))
-        });
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("the check failed on this file")));
+        self.stream_child = false;
         let out = match res {
             Ok((m, profile)) => {
                 let member = Member {
                     path: self.path.clone(),
+                    name: name.to_string(),
                     base: self.base,
                     analysis: m,
                     profile,
@@ -191,6 +208,25 @@ impl<'s> Ctx<'s> {
         self.path.pop();
         self.base = saved;
         out
+    }
+}
+
+/// The folders on a member's path are names too: their signals and regions
+/// are added to the member's, marked with the folder.
+fn folder_names(m: &mut Analysis, folders: &[&str], lossless: bool) {
+    for f in folders
+        .iter()
+        .filter(|f| !f.is_empty() && **f != "." && **f != "..")
+    {
+        let d = analyze_name(f, lossless);
+        let shown = crate::visible(f);
+        for s in d.signals {
+            m.signal(s.id, format!("folder {shown}: {}", s.detail), None);
+        }
+        for r in d.regions {
+            let location = format!("folder name {shown}");
+            m.push_region(r.kind, location, 0, r.bytes, r.verbatim);
+        }
     }
 }
 
@@ -238,8 +274,8 @@ impl Analysis {
         location: impl Into<String>,
         offset: u64,
         bytes: Vec<u8>,
-    ) {
-        self.push_region(kind, location.into(), offset, bytes, false);
+    ) -> bool {
+        self.push_region(kind, location.into(), offset, bytes, false)
     }
 
     fn push_region(
@@ -249,8 +285,11 @@ impl Analysis {
         offset: u64,
         mut bytes: Vec<u8>,
         verbatim: bool,
-    ) {
-        if self.regions.len() < MAX_ITEMS && !bytes.is_empty() {
+    ) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        if self.regions.len() < MAX_ITEMS {
             bytes.truncate(MAX_REGION);
             self.regions.push(Region {
                 kind,
@@ -259,7 +298,9 @@ impl Analysis {
                 bytes,
                 verbatim,
             });
+            return true;
         }
+        false
     }
 
     pub fn has_signal(&self, id: &str) -> bool {
@@ -398,7 +439,7 @@ fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Result<
             start: e.start,
             len: e.len,
         };
-        ctx.member(&mut w, e.label, "", Some(e.start))?;
+        ctx.member(&mut w, e.label, "", true, Some(e.start))?;
     }
     Ok(())
 }

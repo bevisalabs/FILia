@@ -287,7 +287,11 @@ impl Rule {
     /// The hit of rule number `i` on `a`, if it fires.
     fn evaluate(&self, i: usize, a: &Analysis) -> Option<Hit> {
         let r = self;
-        if !r.types.is_empty() && !a.detected.is_some_and(|t| r.types.iter().any(|x| x == t)) {
+        if !r.types.is_empty()
+            && !a
+                .detected
+                .is_some_and(|t| r.types.iter().any(|x| type_matches(x, t)))
+        {
             return None;
         }
         let mut detail = Vec::new();
@@ -637,4 +641,10 @@ pub fn load_dirs<P: AsRef<Path>>(dirs: &[P]) -> Result<Ruleset, RuleError> {
             .map(|d| d.as_ref().to_path_buf())
             .collect::<Vec<_>>(),
     )
+}
+
+/// Whether a rule's `types` entry matches a detected type. `archive` (the only
+/// archive type before 0.1.5) still matches every archive and compressed file.
+fn type_matches(rule_type: &str, detected: &str) -> bool {
+    rule_type == detected || (rule_type == "archive" && crate::detect::is_container(detected))
 }

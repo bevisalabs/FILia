@@ -10,6 +10,14 @@ use std::path::{Path, PathBuf};
 /// Default of `--time-limit`, in seconds.
 pub const DEFAULT_TIME_LIMIT: u64 = filia_inspect::source::DEFAULT_TIME_LIMIT.as_secs();
 
+/// Default of `--temp-limit`, in GiB.
+pub const DEFAULT_TEMP_LIMIT_GIB: u64 = filia_inspect::source::DEFAULT_TEMP_LIMIT >> 30;
+
+/// Sets the temporary disk space per file, in GiB; 0: none.
+pub fn set_temp_limit(gib: u64) {
+    filia_inspect::source::set_temp_limit((gib > 0).then(|| gib.saturating_mul(1 << 30)));
+}
+
 /// Sets the time limit per file of the checks; 0: none.
 pub fn set_time_limit(secs: u64) {
     filia_inspect::source::set_time_limit((secs > 0).then(|| std::time::Duration::from_secs(secs)));
@@ -35,6 +43,10 @@ pub struct InspectArgs {
     /// limit). A file that takes longer gets a finding.
     #[arg(long, value_name = "SECS", default_value_t = DEFAULT_TIME_LIMIT)]
     time_limit: u64,
+    /// With --open-archives: most temporary disk space, in GiB, that what is
+    /// unpacked from one file may use (0: no limit). Reaching it is a finding.
+    #[arg(long, value_name = "GIB", default_value_t = DEFAULT_TEMP_LIMIT_GIB)]
+    temp_limit: u64,
     /// Open archives, compressed files and PDF attachments and check the files
     /// inside. Off by default: unpackers are a favourite target of exploits,
     /// and opening does not run in a sandbox yet.
@@ -151,24 +163,38 @@ fn colored(s: Severity, text: &str) -> String {
 }
 
 pub(crate) fn files_in(p: &Path, out: &mut Vec<PathBuf>) {
+    files_in_noting(p, out, &mut Vec::new());
+}
+
+/// Like [`files_in`], and notes the folders and entries that could not be read.
+pub(crate) fn files_in_noting(p: &Path, out: &mut Vec<PathBuf>, unreadable: &mut Vec<String>) {
     match std::fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        Ok(m) if m.is_dir() => match std::fs::read_dir(p) {
+            Ok(rd) => {
+                let mut v = Vec::new();
+                for e in rd {
+                    match e {
+                        Ok(e) => v.push(e.path()),
+                        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+                    }
+                }
                 v.sort();
                 for c in v {
-                    files_in(&c, out);
+                    files_in_noting(&c, out, unreadable);
                 }
             }
-        }
+            Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
+        },
         Ok(m) if m.is_file() => out.push(p.to_path_buf()),
-        _ => {}
+        Ok(_) => {}
+        Err(e) => unreadable.push(format!("{}: {e}", shown_path(p))),
     }
 }
 
 pub fn inspect(a: InspectArgs) -> Result<()> {
     let rules = load_rules(&a.rules)?;
     set_time_limit(a.time_limit);
+    set_temp_limit(a.temp_limit);
     filia_inspect::containers::set_open(a.open_archives);
     let mut files = Vec::new();
     for p in &a.paths {

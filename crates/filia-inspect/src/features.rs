@@ -188,35 +188,45 @@ pub struct Profile {
     pub low_in_high: u64,
 }
 
+/// Computed in one pass with constant memory, whatever the file's size
+/// (Welford's method for the variance; the last two windows for `low_in_high`).
 pub fn entropy_profile(src: &mut dyn Bytes) -> io::Result<Profile> {
-    let mut e = Vec::new();
+    let mut p = Profile {
+        min: f64::INFINITY,
+        ..Profile::default()
+    };
+    let (mut m2, mut prev2, mut prev1) = (0.0f64, None::<f64>, None::<f64>);
     let mut pos = 0;
     while pos < src.len() {
         let w = src.read(pos, WINDOW)?;
         if w.is_empty() {
             break;
         }
-        e.push(source::entropy(&w));
+        let x = source::entropy(&w);
+        p.windows += 1;
+        let d = x - p.mean;
+        p.mean += d / p.windows as f64;
+        m2 += d * (x - p.mean);
+        p.min = p.min.min(x);
+        p.max = p.max.max(x);
+        if x < 6.0 {
+            p.low += 1;
+        }
+        if let (Some(a), Some(b)) = (prev2, prev1)
+            && b < 6.0
+            && a > 7.5
+            && x > 7.5
+        {
+            p.low_in_high += 1;
+        }
+        (prev2, prev1) = (prev1, Some(x));
         pos += w.len() as u64;
     }
-    if e.is_empty() {
+    if p.windows == 0 {
         return Ok(Profile::default());
     }
-    let n = e.len() as f64;
-    let mean = e.iter().sum::<f64>() / n;
-    let var = e.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
-    let low_in_high = (1..e.len().saturating_sub(1))
-        .filter(|&i| e[i] < 6.0 && e[i - 1] > 7.5 && e[i + 1] > 7.5)
-        .count() as u64;
-    Ok(Profile {
-        windows: e.len() as u64,
-        mean,
-        min: e.iter().copied().fold(f64::INFINITY, f64::min),
-        max: e.iter().copied().fold(0.0, f64::max),
-        std: var.sqrt(),
-        low: e.iter().filter(|&&x| x < 6.0).count() as u64,
-        low_in_high,
-    })
+    p.std = (m2 / p.windows as f64).sqrt();
+    Ok(p)
 }
 
 #[cfg(test)]

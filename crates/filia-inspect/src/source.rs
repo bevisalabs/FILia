@@ -1,10 +1,11 @@
 //! Read-only access to a file's bytes, with no limit on the file size.
 //!
-//! The checks follow each file's structure through the whole file. Only time
-//! and memory are guarded: a check that runs past the time limit of its file, or
-//! a single read that would need more than [`MAX_READ`] bytes of memory, stops
-//! with a [`guard_error`], which the analysis reports as the signal `limit`
-//! (never a silent skip).
+//! The checks follow each file's structure through the whole file. Only time,
+//! memory and temporary disk space are guarded: a check that runs past the
+//! time limit of its file, a single read that would need more than
+//! [`MAX_READ`] bytes of memory, or unpacking that would write more than the
+//! temporary-space limit of its file stops with a [`guard_error`], which the
+//! analysis reports as the signal `limit` (never a silent skip).
 
 use std::cell::Cell;
 use std::fs::File;
@@ -21,8 +22,48 @@ pub const MAX_READ: usize = 64 << 20;
 /// archives, embedded files). `None` in [`set_time_limit`] turns it off.
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(300);
 
+/// Default temporary disk space one file may use for what is unpacked from
+/// it (members larger than [`SPOOL_MEMORY`] go to temporary files).
+pub const DEFAULT_TEMP_LIMIT: u64 = 64 << 30;
+
 thread_local! {
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Bytes written to temporary files for the current file.
+    static SPOOLED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Temporary disk space per file in bytes; 0: none.
+static TEMP_LIMIT: AtomicU64 = AtomicU64::new(DEFAULT_TEMP_LIMIT);
+
+/// The temporary disk space one file may use, for inspections started from
+/// now on (all threads); `None`: no limit.
+pub fn set_temp_limit(limit: Option<u64>) {
+    TEMP_LIMIT.store(limit.map_or(0, |l| l.max(1)), Ordering::Relaxed);
+}
+
+/// The temporary disk space per file.
+pub fn temp_limit() -> Option<u64> {
+    match TEMP_LIMIT.load(Ordering::Relaxed) {
+        0 => None,
+        b => Some(b),
+    }
+}
+
+/// Counts `n` more bytes written to temporary files for the current file;
+/// fails with a [`guard_error`] past the limit.
+fn spend_temp(n: u64) -> io::Result<()> {
+    let used = SPOOLED.with(|s| {
+        let v = s.get() + n;
+        s.set(v);
+        v
+    });
+    match temp_limit() {
+        Some(l) if used > l => Err(guard_error(format!(
+            "stopped after writing {} MiB of unpacked data to temporary files, the limit per file (--temp-limit)",
+            l >> 20
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Time limit per file in milliseconds; 0: none.
@@ -51,6 +92,7 @@ pub fn start_clock() -> Clock {
             false
         } else {
             d.set(time_limit().map(|l| Instant::now() + l));
+            SPOOLED.with(|s| s.set(0));
             true
         }
     });
@@ -65,6 +107,7 @@ impl Drop for Clock {
     fn drop(&mut self) {
         if self.started {
             DEADLINE.with(|d| d.set(None));
+            SPOOLED.with(|s| s.set(0));
         }
     }
 }
@@ -374,8 +417,10 @@ impl Write for Spool {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         check_time()?;
         if let Some(f) = &mut self.file {
+            spend_temp(buf.len() as u64)?;
             f.write_all(buf)?;
         } else if self.mem.len() + buf.len() > SPOOL_MEMORY {
+            spend_temp((self.mem.len() + buf.len()) as u64)?;
             let mut f = tempfile::NamedTempFile::new()?;
             f.write_all(&self.mem)?;
             f.write_all(buf)?;

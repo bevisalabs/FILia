@@ -119,6 +119,7 @@ pub const TYPES: &[&str] = &[
     "xz",
     "zstd",
     "tar",
+    "archive",
 ];
 
 /// Whether a rule's signal pattern (exact, or a prefix ending in `*`) can match.

@@ -1,6 +1,10 @@
 //! `filia features`: the facts the checks find in each file, as numbers, one
 //! JSON line per file and per file inside it. FILia-detect-train builds its
 //! training data with this command, so models see exactly what FILia computes.
+//!
+//! The lines of the files inside a file come as they are found, before the
+//! line of the file itself (nothing is held back, however many there are).
+//! The exit status is an error when any file or folder could not be read.
 
 use anyhow::{Context, Result, bail};
 use filia_inspect::{Ruleset, features, source};
@@ -23,6 +27,9 @@ pub struct FeaturesArgs {
     /// Most seconds one file may take (0: no limit).
     #[arg(long, value_name = "SECS", default_value_t = crate::inspect::DEFAULT_TIME_LIMIT)]
     time_limit: u64,
+    /// Most temporary disk space per file in GiB, as for `filia inspect`.
+    #[arg(long, value_name = "GIB", default_value_t = crate::inspect::DEFAULT_TEMP_LIMIT_GIB)]
+    temp_limit: u64,
     /// Open archives, compressed files and PDF attachments (off by default, as
     /// for `filia inspect`).
     #[arg(long)]
@@ -48,13 +55,18 @@ struct Line<'a> {
 pub fn run(a: FeaturesArgs) -> Result<()> {
     let rules = crate::inspect::load_rules(&a.rules)?;
     crate::inspect::set_time_limit(a.time_limit);
+    crate::inspect::set_temp_limit(a.temp_limit);
     filia_inspect::containers::set_open(a.open_archives);
     let mut files = Vec::new();
+    let mut unreadable = Vec::new();
     for p in &a.paths {
         if !p.exists() {
             bail!("{} does not exist", p.display());
         }
-        crate::inspect::files_in(p, &mut files);
+        crate::inspect::files_in_noting(p, &mut files, &mut unreadable);
+    }
+    for u in &unreadable {
+        eprintln!("{u}: cannot read");
     }
     let mut out: Box<dyn Write> = match &a.output {
         Some(f) => Box::new(std::io::BufWriter::new(
@@ -62,7 +74,7 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
         )),
         None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
     };
-    let (mut n, mut failed) = (0u64, 0u64);
+    let (mut n, mut failed) = (0u64, unreadable.len() as u64);
     for f in &files {
         let path = f.to_string_lossy().into_owned();
         let (name, lossless) = match f.file_name() {
@@ -80,26 +92,25 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
                 continue;
             }
         };
-        let mut lines: Vec<String> = Vec::new();
+        let mut write_err: Option<std::io::Error> = None;
         let res =
             filia_inspect::analysis::analyze_for_features(&mut src, &name, lossless, &mut |m| {
-                let file_name = m
-                    .path
-                    .last()
-                    .map_or("", |p| p.rsplit(['/', '\\']).next().unwrap_or(p));
                 let line = Line {
                     path: path.clone(),
                     inside: &m.path,
                     rules: fired(&rules, &m.analysis),
-                    features: features::of(
-                        &m.analysis,
-                        file_name,
-                        m.path.len(),
-                        m.profile.as_ref(),
-                    ),
+                    features: features::of(&m.analysis, &m.name, m.path.len(), m.profile.as_ref()),
                 };
-                lines.push(serde_json::to_string(&line).expect("features serialize"));
+                if write_err.is_none() {
+                    let json = serde_json::to_string(&line).expect("features serialize");
+                    if let Err(e) = writeln!(out, "{json}") {
+                        write_err = Some(e);
+                    }
+                }
             });
+        if let Some(e) = write_err {
+            return Err(e).context("cannot write the features");
+        }
         match res {
             Ok((top, profile)) => {
                 let line = Line {
@@ -109,9 +120,6 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
                     features: features::of(&top, &name, 0, Some(&profile)),
                 };
                 writeln!(out, "{}", serde_json::to_string(&line)?)?;
-                for l in lines {
-                    writeln!(out, "{l}")?;
-                }
                 n += 1;
             }
             Err(e) => {
@@ -130,6 +138,9 @@ pub fn run(a: FeaturesArgs) -> Result<()> {
             String::new()
         }
     );
+    if failed > 0 {
+        bail!("{failed} file(s) or folder(s) could not be read; the output is incomplete");
+    }
     Ok(())
 }
 

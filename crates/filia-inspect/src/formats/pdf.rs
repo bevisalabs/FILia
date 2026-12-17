@@ -1,6 +1,7 @@
-//! PDF: active content. A normal PDF holds text, pictures and fonts; it has
-//! no JavaScript, no actions that start programs or send data, no attached
-//! files and no forms with scripts. Any of these is reported.
+//! PDF: active content. Most PDFs hold only text, pictures and fonts.
+//! JavaScript, actions that start programs or send data, attached files and
+//! forms with scripts have legitimate uses too, but they are how a PDF attacks
+//! its reader, so each one is reported for review.
 //!
 //! Two passes, so a damaged or deliberately malformed file can't hide them:
 //!
@@ -13,7 +14,7 @@
 //!    files of their own.
 
 use crate::analysis::{Analysis, Ctx, RegionKind};
-use crate::source::{self, Bytes, Reader, SliceBytes};
+use crate::source::{self, Bytes, Reader, SliceBytes, SpoolBytes};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read};
 
@@ -85,8 +86,13 @@ const CHUNK: usize = 1 << 20;
 const OVERLAP: usize = 128;
 
 /// PDFs up to this size are also parsed by lopdf (which needs the whole file
-/// in memory); larger ones get the keyword scan and the stream scan only.
-pub const PARSE_MAX: u64 = 256 << 20;
+/// in memory, and can't be stopped by the time limit); larger ones get the
+/// keyword scan and the stream scan only, and a finding that says so.
+pub const PARSE_MAX: u64 = source::MAX_READ as u64;
+
+/// Streams with filters other than FlateDecode are decoded by lopdf in memory,
+/// so only when they are at most this large.
+const OTHER_FILTER_MAX: usize = 1 << 20;
 
 #[derive(Default)]
 struct Found {
@@ -101,10 +107,27 @@ impl Found {
         let e = self.hits.entry(sig).or_insert((what, 0, at));
         e.1 += 1;
     }
+
+    /// Found by the structured pass: counted only when the keyword scan
+    /// missed it (otherwise the same name would be counted twice).
+    fn structured(&mut self, sig: &'static str, what: &'static str) {
+        self.hits.entry(sig).or_insert((what, 1, None));
+    }
 }
 
 pub fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Result<()> {
     let mut found = Found::default();
+    let res = scan(src, a, ctx, &mut found);
+    report(&found, a);
+    res
+}
+
+fn scan(
+    src: &mut dyn Bytes,
+    a: &mut Analysis,
+    ctx: &mut Ctx<'_>,
+    found: &mut Found,
+) -> io::Result<()> {
     let size = src.len();
     let mut streams = Vec::new();
     let mut pos = 0u64;
@@ -124,19 +147,33 @@ pub fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Res
         } else {
             buf.len().saturating_sub(OVERLAP)
         };
-        scan_names(&buf, scan_to, Some(base), &mut found);
+        scan_names(&buf, scan_to, Some(base), found);
         stream_starts(&buf, scan_to, base, &mut streams);
         carry = buf[scan_to..].to_vec();
         pos += chunk.len() as u64;
-    }
-    // compressed streams: object streams and scripts hide keywords there
-    for at in streams {
-        source::check_time()?;
-        scan_stream(src, at, &mut found)?;
+        // compressed streams: object streams and scripts hide keywords there;
+        // scanned chunk by chunk, so the list of starts stays small
+        for at in streams.drain(..) {
+            source::check_time()?;
+            scan_stream(src, at, found)?;
+        }
     }
     if size <= PARSE_MAX {
-        parse(src, a, ctx, &mut found)?;
+        parse(src, a, ctx, found)?;
+    } else {
+        a.signal(
+            "limit",
+            format!(
+                "the PDF is larger than {} MiB: the keyword and stream scan covered the whole file, but scripts and attached files were not extracted",
+                PARSE_MAX >> 20
+            ),
+            None,
+        );
     }
+    Ok(())
+}
+
+fn report(found: &Found, a: &mut Analysis) {
     for (sig, (what, n, at)) in &found.hits {
         let times = if *n > 1 {
             format!(" ({n} times)")
@@ -155,7 +192,6 @@ pub fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Res
             *at,
         );
     }
-    Ok(())
 }
 
 fn is_delim(c: u8) -> bool {
@@ -344,6 +380,7 @@ fn parse(
         }
     }
     let mut attached = 0usize;
+    let mut too_deep = 0usize;
     for (id, obj) in &doc.objects {
         source::check_time()?;
         let dict = match obj {
@@ -351,38 +388,38 @@ fn parse(
             Object::Stream(s) => &s.dict,
             _ => continue,
         };
+        // the parsed names, whatever filter or object stream held them
+        structured_names(dict, f, 0);
         // script text: /JS (string or stream)
         if let Ok(js) = dict.get(b"JS") {
-            let text = match get(js) {
-                Some(Object::String(s, _)) => Some(s),
-                Some(Object::Stream(s)) => s.decompressed_content().ok().or(Some(s.content)),
-                _ => None,
-            };
-            if let Some(t) = text {
-                f.add("pdf:javascript", "JavaScript", None);
-                a.region_decoded(
-                    RegionKind::Content,
-                    format!("PDF JavaScript (object {} {})", id.0, id.1),
-                    0,
-                    t,
-                );
+            let label = format!("PDF JavaScript (object {} {})", id.0, id.1);
+            match get(js) {
+                Some(Object::String(s, _)) => {
+                    f.add("pdf:javascript", "JavaScript", None);
+                    text_regions(a, &label, &mut SliceBytes(&s))?;
+                }
+                Some(Object::Stream(s)) => {
+                    f.add("pdf:javascript", "JavaScript", None);
+                    if let Some(mut d) = decoded(&s, a)? {
+                        text_regions(a, &label, &mut d)?;
+                    }
+                }
+                _ => {}
             }
         }
         // XFA forms: XML that can hold scripts
         if let Ok(x) = dict.get(b"XFA") {
-            let mut xml = Vec::new();
-            let mut push = |o: &Object| {
-                if let Some(Object::Stream(s)) = get(o) {
-                    xml.extend(s.decompressed_content().unwrap_or(s.content));
-                }
+            let parts: Vec<Object> = match get(x) {
+                Some(Object::Array(items)) => items.iter().filter_map(&get).collect(),
+                Some(o) => vec![o],
+                None => Vec::new(),
             };
-            match get(x) {
-                Some(Object::Array(items)) => items.iter().for_each(&mut push),
-                Some(o) => push(&o),
-                None => {}
-            }
-            if !xml.is_empty() {
-                a.region_decoded(RegionKind::Content, "PDF XFA form", 0, xml);
+            for o in parts {
+                if let Object::Stream(s) = o
+                    && let Some(mut d) = decoded(&s, a)?
+                {
+                    text_regions(a, "PDF XFA form", &mut d)?;
+                }
             }
         }
         // attached files: checked as files of their own
@@ -390,24 +427,141 @@ fn parse(
             && (s.dict.has_type(b"EmbeddedFile") || names.contains_key(id))
         {
             attached += 1;
-            let data = s
-                .decompressed_content()
-                .unwrap_or_else(|_| s.content.clone());
+            if !crate::containers::open() {
+                continue;
+            }
+            if ctx.depth() >= crate::analysis::MAX_NESTING {
+                too_deep += 1;
+                continue;
+            }
             let name = names
                 .get(id)
                 .filter(|n| !n.is_empty())
                 .cloned()
                 .unwrap_or_else(|| format!("attached file {attached}"));
-            let file_name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string();
-            if crate::containers::open() && ctx.depth() < crate::analysis::MAX_NESTING {
-                ctx.member(
-                    &mut SliceBytes(&data),
-                    format!("attached file {name}"),
-                    &file_name,
-                    None,
-                )?;
+            let label = format!("attached file {name}");
+            match decoded(s, a)? {
+                Some(mut d) => ctx.member(&mut d, label, &name, true, None)?,
+                // not decodable: the stored bytes, as they are
+                None => ctx.member(&mut SliceBytes(&s.content), label, &name, true, None)?,
             }
         }
+    }
+    if too_deep > 0 {
+        a.signal(
+            "unpack:depth",
+            format!(
+                "{too_deep} attached file(s) were not opened: they are more than {} levels deep",
+                crate::analysis::MAX_NESTING
+            ),
+            None,
+        );
+    }
+    Ok(())
+}
+
+/// Checks the keys and name values of a parsed dictionary (and the
+/// dictionaries inside it) against the keywords: lopdf has already undone
+/// escapes, filters and object streams, so nothing hides from this pass.
+fn structured_names(d: &lopdf::Dictionary, f: &mut Found, depth: usize) {
+    use lopdf::Object;
+    if depth > 8 {
+        return;
+    }
+    for (k, v) in d.iter() {
+        structured_name(k, f);
+        match v {
+            Object::Name(n) => structured_name(n, f),
+            Object::Dictionary(inner) => structured_names(inner, f, depth + 1),
+            _ => {}
+        }
+    }
+}
+
+fn structured_name(name: &[u8], f: &mut Found) {
+    if let Some((_, sig, what)) = KEYWORDS.iter().find(|(k, _, _)| *k == name) {
+        f.structured(sig, what);
+    }
+}
+
+/// The decoded data of a stream, without unbounded memory: FlateDecode is
+/// inflated piece by piece into a spool (memory up to 32 MiB, then a temporary
+/// file) under the time limit. Other filters are decoded by lopdf, in memory,
+/// only for small streams. `None` when the stream can't be decoded.
+fn decoded(s: &lopdf::Stream, a: &mut Analysis) -> io::Result<Option<SpoolBytes>> {
+    let filters = s.filters().unwrap_or_default();
+    if filters.is_empty() {
+        return Ok(Some(SpoolBytes::Mem(s.content.clone())));
+    }
+    if filters.len() == 1 && filters[0] == b"FlateDecode" && !s.dict.has(b"DecodeParms") {
+        let mut z = flate2::read::ZlibDecoder::new(s.content.as_slice());
+        let (sp, err) = source::spool(&mut z);
+        // damaged data: what was decoded before the damage is checked
+        if let Some(e) = err
+            && source::guard_reason(&e).is_some()
+        {
+            return Err(e);
+        }
+        return sp.finish().map(Some);
+    }
+    if s.content.len() > OTHER_FILTER_MAX {
+        let names: Vec<String> = filters
+            .iter()
+            .map(|f| String::from_utf8_lossy(f).into_owned())
+            .collect();
+        a.signal(
+            "limit",
+            format!(
+                "a stream with the filters {} is larger than {} MiB and was not decoded",
+                names.join(", "),
+                OTHER_FILTER_MAX >> 20
+            ),
+            None,
+        );
+        return Ok(None);
+    }
+    Ok(s.decompressed_content().ok().map(SpoolBytes::Mem))
+}
+
+/// Text kept from one region in the next, so code across the border is found.
+const REGION_OVERLAP: usize = 4096;
+
+/// Script or form text as `content` regions: 1 MiB each, overlapping, so a
+/// script of any length is searched by the code rules.
+fn text_regions(a: &mut Analysis, label: &str, src: &mut dyn Bytes) -> io::Result<()> {
+    let size = src.len();
+    let max = crate::analysis::MAX_REGION;
+    let step = (max - REGION_OVERLAP) as u64;
+    let mut pos = 0u64;
+    let mut part = 0;
+    while pos < size {
+        source::check_time()?;
+        let b = src.read(pos, max)?;
+        if b.is_empty() {
+            break;
+        }
+        part += 1;
+        let at = if size <= max as u64 {
+            label.to_string()
+        } else {
+            format!("{label}, part {part}")
+        };
+        // at most MAX_READ of one text is held in memory
+        if part > source::MAX_READ / max || !a.region_decoded(RegionKind::Content, at, 0, b) {
+            a.signal(
+                "limit",
+                format!(
+                    "{label}: only the first {} MiB of the text were searched",
+                    pos >> 20
+                ),
+                None,
+            );
+            break;
+        }
+        if pos + max as u64 >= size {
+            break;
+        }
+        pos += step;
     }
     Ok(())
 }
