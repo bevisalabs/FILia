@@ -32,6 +32,7 @@ impl Bars {
             Phase::Prefix => "Hashing first bytes",
             Phase::Full => "Comparing candidates",
             Phase::FolderAnalysis => "Analyzing folders",
+            Phase::Inspect => "Inspecting photos and videos",
         };
         let bar = if total_bytes > 0 {
             let b = ProgressBar::new(total_bytes);

@@ -108,6 +108,24 @@ folded hex dump shows the bytes (with `filia serve` / `filia manager`).
 `filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
 `--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
 
+### Anomalies in photos and videos (optional add-on)
+
+FILia can check photos and videos for anomalies that can be dangerous for programs which
+process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
+metadata, data appended after the end of the image, broken length fields. It only reports; it
+never changes files and never runs other programs on them. Details:
+[docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
+
+```sh
+filia scan ~/Pictures --inspect -o photos.filia   # duplicates + anomalies; Findings page in serve
+filia inspect ~/Pictures                          # anomalies only, printed to the terminal
+filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
+filia rules                                       # list the bundled rules
+filia watch add photos ~/Pictures --inspect       # recurring scans with the add-on
+```
+
+Own rule files: `--rules DIR` (repeatable) on `scan`, `inspect`, `rules` and `watch add`.
+
 ## Changing the UI
 
 The UI lives in `ui/` (Svelte 5, TypeScript, Vite, Tailwind). Its build output

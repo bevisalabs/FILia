@@ -20,7 +20,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use filia_store::Store;
-use filia_store::view::{ChangeQuery, GroupQuery, PairQuery, SetQuery, SetRootQuery};
+use filia_store::view::{ChangeQuery, FindingQuery, GroupQuery, PairQuery, SetQuery, SetRootQuery};
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -207,6 +207,7 @@ pub fn router_with(reports: Arc<dyn Reports>, token: String, hosts: Vec<String>)
         .route("/groups/{id}/set", get(group_set))
         .route("/hexdiff", get(hexdiff))
         .route("/blockdiff", get(blockdiff))
+        .route("/findings", get(findings))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -573,4 +574,8 @@ async fn hexdiff(State(st): St, Query(w): W, Query(q): Query<HexQuery>) -> Respo
         Ok(Err((code, msg))) => (code, msg).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "comparison failed").into_response(),
     }
+}
+
+async fn findings(State(st): St, Query(w): W, Query(q): Query<FindingQuery>) -> Response {
+    query(st, w, move |s| s.findings(&q).map(Some)).await
 }

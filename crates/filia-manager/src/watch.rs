@@ -118,6 +118,12 @@ pub struct Watch {
     /// Number of result files kept (the oldest are deleted).
     #[serde(default = "default_keep")]
     pub keep: usize,
+    /// Add-on: check photos and videos for anomalies on every scan.
+    #[serde(default)]
+    pub inspect: bool,
+    /// More rule folders for the anomaly checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<PathBuf>,
 }
 
 /// Watch names become file names: letters, digits, `-`, `_`, `.`; at most 64.
@@ -149,6 +155,8 @@ impl Watch {
             min_size: 0,
             follow_symlinks: false,
             keep: default_keep(),
+            inspect: false,
+            rules: Vec::new(),
         }
     }
 
@@ -190,7 +198,8 @@ impl Watch {
              # Change it with `filia watch add {} ... --force` or edit this file;\n\
              # the manager picks up changes on its next check.\n\
              # every: 30m, 6h, 1d, 1w | exclude: patterns as `filia scan --exclude`\n\
-             # prefix_size, min_size: bytes | keep: result files kept\n\n{body}",
+             # prefix_size, min_size: bytes | keep: result files kept\n\
+             # inspect: check photos and videos for anomalies | rules: more rule folders\n\n{body}",
             self.name, self.name
         )
     }

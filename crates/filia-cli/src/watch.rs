@@ -93,6 +93,12 @@ struct AddArgs {
     /// Replace an existing watch of the same name.
     #[arg(long)]
     force: bool,
+    /// Add-on: check photos and videos for anomalies on every scan.
+    #[arg(long)]
+    inspect: bool,
+    /// With --inspect: more rule folders (repeatable).
+    #[arg(long, value_name = "DIR", requires = "inspect")]
+    rules: Vec<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -169,7 +175,12 @@ fn add(home: &Home, a: AddArgs) -> Result<()> {
         min_size: a.min_size,
         follow_symlinks: a.follow_symlinks,
         keep: a.keep,
+        inspect: a.inspect,
+        rules: a.rules,
     };
+    if w.inspect {
+        filia_inspect::Ruleset::load(&w.rules).context("cannot load the inspection rules")?;
+    }
     let path = w.save(home, a.force)?;
     eprintln!("Saved watch {:?} to {}", w.name, path.display());
     eprintln!(

@@ -57,6 +57,12 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
     if let Some(s) = r.started_ns {
         meta.push(("started_ns", s.to_string()));
     }
+    if let Some(i) = &r.inspection {
+        meta.push((
+            "inspection",
+            serde_json::json!({ "rulesets": i.rulesets, "inspected": i.inspected, "reused": i.reused }).to_string(),
+        ));
+    }
     if let Some(c) = &r.changes {
         meta.push((
             "changes",
@@ -234,6 +240,34 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             tx.prepare("INSERT INTO errors (path, display, message) VALUES (?1, ?2, ?3)")?;
         for e in &r.errors {
             st.execute(params![to_bytes(&e.path), display(&e.path), e.message])?;
+        }
+        if let Some(i) = &r.inspection {
+            let mut st = tx.prepare(
+                "INSERT INTO findings (file_id, rule, severity, sev_rank, detail, offset) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for f in &i.findings {
+                st.execute(params![
+                    f.file as i64,
+                    f.rule,
+                    f.severity.as_str(),
+                    3 - f.severity as i64,
+                    f.detail,
+                    f.offset.map(|o| o as i64)
+                ])?;
+            }
+            let mut st = tx.prepare(
+                "INSERT INTO inspection_rules (id, severity, title, description, refs, ruleset) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for x in &i.rules {
+                st.execute(params![
+                    x.id,
+                    x.severity.as_str(),
+                    x.title,
+                    x.description,
+                    serde_json::to_string(&x.references).expect("refs"),
+                    x.ruleset
+                ])?;
+            }
         }
         if let Some(c) = &r.changes {
             let mut st = tx.prepare(

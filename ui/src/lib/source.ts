@@ -1,5 +1,5 @@
 import type {
-  BlockDiff, BlockQuery, ChangeQuery, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
+  BlockDiff, BlockQuery, ChangeQuery, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet, ManagerStatus,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
   Snapshot, VariantView,
 } from "./types";
@@ -23,6 +23,7 @@ export interface DataSource {
   /** Byte comparison; reads the files, so only with a server (null in an export). */
   blockdiff(q: BlockQuery): Promise<BlockDiff | null>;
   hexdiff(q: HexQuery): Promise<HexDiff | null>;
+  findings(q: FindingQuery): Promise<Page<FindingRow>>;
 }
 
 export class ApiError extends Error {
@@ -77,6 +78,7 @@ export class ApiSource implements DataSource {
   groupSet(group: number, q: SetQuery) { return this.orNull(this.get<GroupSet>(`groups/${group}/set`, { ...q })); }
   blockdiff(q: BlockQuery) { return this.orNull(this.get<BlockDiff>("blockdiff", { ...q })); }
   hexdiff(q: HexQuery) { return this.orNull(this.get<HexDiff>("hexdiff", { ...q })); }
+  findings(q: FindingQuery) { return this.get<Page<FindingRow>>("findings", { ...q }); }
 
   private async orNull<T>(p: Promise<T>): Promise<T | null> {
     try { return await p; }
@@ -241,6 +243,19 @@ export class LocalSource implements DataSource {
         relation: p.rel as SetFolder["relation"], keep_this: p.pair.keep_folder === p.other.id, reason: p.pair.reason });
     }
     return { root: rootRef, partners: all.length, offset, folders };
+  }
+
+  async findings(q: FindingQuery) {
+    // the snapshot is sorted like the SQL query: severity, rule, path
+    const rank: Record<string, number> = { high: 0, medium: 1, low: 2, info: 3 };
+    const sev = q.severity ?? "";
+    const min = sev.startsWith("atleast-") ? rank[sev.slice(8)] : undefined;
+    const needle = q.q?.trim().toLowerCase();
+    const rows = this.snap.findings.filter((f) =>
+      (!sev || (min !== undefined ? rank[f.severity]! <= min : f.severity === sev))
+      && (!q.rule || f.rule === q.rule)
+      && (!needle || f.path.toLowerCase().includes(needle) || f.detail.toLowerCase().includes(needle)));
+    return page(rows, q.offset, q.limit);
   }
 
   // the export holds no file contents

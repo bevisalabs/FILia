@@ -20,7 +20,7 @@
   --color-zinc-900: #0b1726; --color-zinc-950: #050b14;
   --color-blue-700: #0a6f92; --color-blue-400: #5ee7ff;
   --cat-1: #0a9cc4; --cat-2: #e0661f; --cat-3: #0a9a6a; --cat-4: #b58900;
-  --critical: #dc3c3d; --warning: #fbb315; --meter-track: #d3e2ee;
+  --critical: #dc3c3d; --serious: #f18a59; --warning: #fbb315; --meter-track: #d3e2ee;
   --glow: 0 0 0 1px rgba(10, 156, 196, 0.25), 0 6px 18px rgba(10, 126, 164, 0.10);
   --n-bg: #ffffff; --n-panel: #f4f8fc; --n-panel2: #eaf3f9; --n-line: #d3e2ee; --n-line2: #a9c6db;
   --n-text: #1b2a3a; --n-strong: #050b14; --n-muted: #4b6075; --n-dim: #5f7389; --n-accent: #0a6f92;

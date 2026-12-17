@@ -9,6 +9,8 @@ pub enum Phase {
     /// Full comparison of files whose prefixes match.
     Full,
     FolderAnalysis,
+    /// The optional inspection add-on: looking for anomalies in photos and videos.
+    Inspect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

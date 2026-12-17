@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-cli", "crates/filia-testkit"]
+members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-manager", "crates/filia-inspect", "crates/filia-cli", "crates/filia-testkit"]
 
 [workspace.package]
 version = "0.1.1"
@@ -15,6 +15,7 @@ filia-testkit = { path = "crates/filia-testkit" }
 filia-store = { path = "crates/filia-store" }
 filia-web = { path = "crates/filia-web" }
 filia-manager = { path = "crates/filia-manager" }
+filia-inspect = { path = "crates/filia-inspect" }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
@@ -27,6 +28,7 @@ indicatif = "0.18.6"
 jwalk = "0.9.0"
 md-5 = "0.11.0"
 rayon = "1.12.0"
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 same-file = "1.0.6"
 serde = { version = "1.0.230", features = ["derive"] }

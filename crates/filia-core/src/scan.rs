@@ -410,6 +410,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             errors: self.errors,
             stats,
             changes,
+            inspection: None,
         })
     }
 

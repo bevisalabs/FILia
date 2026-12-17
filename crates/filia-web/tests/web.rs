@@ -475,3 +475,55 @@ async fn hexdiff_compares_two_files_of_the_report() {
         .collect();
     assert!(tiles.contains(&(movie as u64)) && tiles.contains(&(part as u64)));
 }
+
+#[tokio::test]
+async fn findings_endpoint() {
+    let t = filia_testkit::Tree::new();
+    t.write(
+        "a/invoice.jpg",
+        b"AT&TFORM\0\0\x01\0DJVU(metadata \"\\c${system('id')};\")",
+    );
+    let mut r = filia_core::scan(&[t.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    filia_inspect::inspect_report(
+        &mut r,
+        &filia_inspect::Ruleset::bundled(),
+        None,
+        &filia_core::NoProgress,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    let app =
+        filia_web::server::router(Store::open(&path).unwrap(), TOKEN.into(), vec![HOST.into()]);
+    let c = session();
+    let (s, _, body) = send(
+        &app,
+        "GET",
+        "/api/findings?severity=high",
+        Some(HOST),
+        Some(&c),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["items"][0]["rule"], "FM-001");
+    let (_, _, ov) = send(&app, "GET", "/api/overview", Some(HOST), Some(&c)).await;
+    assert!(ov.contains("\"inspection\":{"));
+    assert_eq!(
+        send(
+            &app,
+            "GET",
+            "/api/findings?severity=bad",
+            Some(HOST),
+            Some(&c)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&app, "GET", "/api/findings", Some(HOST), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}

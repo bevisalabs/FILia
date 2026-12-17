@@ -1,7 +1,10 @@
-# FILia – Anomaly scanning of photo and video files (proposal)
+# FILia – Anomaly scanning of photo and video files
 
-Status: **proposal** on branch `anomaly-scan`. Nothing is implemented yet; the decisions at the
-end are open. The duplicate scan, rescans, the web UI and the byte comparison stay as they are.
+Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`filia scan --inspect`,
+`filia inspect`, `filia rules`, `watch add --inspect`, Findings page in the web UI). The rule
+format is described in [RULES.md](RULES.md). The duplicate scan, rescans, the web UI and the
+byte comparison stay as they are. Sections 1–5 are the original evaluation; section 6 lists what
+was built and where it differs from the proposal.
 
 ## 1. What can be dangerous in a photo or video file
 
@@ -97,7 +100,32 @@ decodes no pixels or video frames, never executes or interprets content, caps si
 and nesting depth, and its parsers get fuzz tests (cargo-fuzz) in CI. YARA-X is a memory-safe
 Rust engine; rules run in its own limits (timeouts per file).
 
-## 6. Plan
+## 6. What was built
+
+| Part | State |
+|---|---|
+| Opt-in add-on | nothing runs unless `--inspect` (scan, watch) or `filia inspect` is used |
+| Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; type detection for further formats incl. Matroska, BMP, JPEG XL |
+| Legitimate trailers | Google/Samsung motion photos, Samsung `SEFT`, zero padding |
+| Rules | own TOML format (see below), bundled `filia-media` ruleset with 24 rules, `--rules DIR` |
+| Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
+| Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
+| Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
+
+**Own rule format instead of YARA-X.** YARA-X would add wasmtime and a large build to FILia, and
+YARA rules see only bytes: they cannot ask "is there data after the end of this JPEG" without
+re-implementing format parsing in the rule language. FILia's format checks already know the
+structure and pass it to the rules as signals and text regions, so short TOML rules are enough.
+YARA could still be added later as a second rule kind for byte signatures.
+
+**Measured on real files.** Genuine files written by PIL, ffmpeg and ImageMagick (JPEG baseline,
+progressive, with EXIF and XMP; PNG with text; GIF still and animated; WebP lossy, lossless and
+animated; TIFF; BMP; AVIF; MP4 normal, fast-start, fragmented and HEVC; MOV; MKV; WebM; AVI; 3GP)
+and 122 system PNG icons gave **0 findings**. Attack variants built from the same files were all
+found: JPEG+ZIP, JPEG+PHP, MP4+ELF, a PNG named `.jpg`, a shell command in a PNG text chunk,
+script in an MP4 comment, DjVu named `.jpg`, a file name ending in `|`.
+
+## 7. Original plan
 
 1. **A1** – type detection and extension mismatch, trailing data, embedded signatures for
    JPEG, PNG, GIF, WebP, HEIC/AVIF, TIFF/RAW, MP4/MOV; findings in report, CLI and UI.
@@ -107,10 +135,10 @@ Rust engine; rules run in its own limits (timeouts per file).
 3. **A3** – YARA-X with external variables, bundled rules, `--rules DIR`, per-watch setting.
 4. **A4** – Matroska/AVI, more RAW formats, rescan reuse of findings, `--fail-on`, optional ClamAV.
 
-## 7. Decisions needed
+## 8. Decisions (answered)
 
-1. Default depth: `quick` for every scan, or only on request?
-2. Rules: bundled defaults + user folder (recommended), or also a documented command to fetch a
-   public ruleset (still no automatic downloads)?
-3. Scope: photos and videos first (recommended), or also documents (PDF, Office) and scripts?
-4. ClamAV integration if installed: yes or no?
+1. **Add-on, only on request**, but easy to apply (one option).
+2. **Bundled ruleset**, prepared to move to a separate git repository later (`--rules DIR`).
+3. **Photos and videos first.**
+4. **No ClamAV** and no antivirus scanning: FILia reports anomalies; how to examine them further
+   is decided later.

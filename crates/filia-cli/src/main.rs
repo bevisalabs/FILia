@@ -7,6 +7,7 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+mod inspect;
 mod progress;
 mod watch;
 
@@ -33,6 +34,10 @@ enum Command {
     Watch(watch::WatchArgs),
     /// Rescan the watched folder sets on schedule and serve their results (runs in the foreground).
     Manager(watch::ManagerArgs),
+    /// Add-on: check photos and videos for anomalies, without a scan.
+    Inspect(inspect::InspectArgs),
+    /// Add-on: list the rules of the anomaly checks.
+    Rules(inspect::RulesArgs),
 }
 
 #[derive(clap::Args)]
@@ -47,6 +52,13 @@ struct ScanArgs {
     /// With --update: still classify changes, but read every file again.
     #[arg(long, requires = "update")]
     rehash: bool,
+    /// Add-on: also check photos and videos for anomalies (disguised formats,
+    /// appended data, broken structures, code in metadata).
+    #[arg(long)]
+    inspect: bool,
+    /// With --inspect: load more rules from a folder of .toml rule files (repeatable).
+    #[arg(long, value_name = "DIR", requires = "inspect")]
+    rules: Vec<PathBuf>,
     /// Skip files and folders matching PATTERN (repeatable). Without `/` it matches a
     /// name at any depth (`node_modules`, `*.tmp`); with `/` a path relative to the
     /// scan root (`Photos/cache`, `backup/**/*.bak`).
@@ -143,6 +155,8 @@ fn main() -> Result<()> {
         Command::Export(args) => export(args),
         Command::Watch(args) => watch::watch(args),
         Command::Manager(args) => watch::manager(args),
+        Command::Inspect(args) => inspect::inspect(args),
+        Command::Rules(args) => inspect::rules(args),
     }
 }
 
@@ -226,13 +240,22 @@ fn scan(a: ScanArgs) -> Result<()> {
         ignore_files: !a.no_ignore_file,
         rehash: a.rehash,
     };
+    // invalid rules stop the scan before it starts
+    let rules = a
+        .inspect
+        .then(|| filia_inspect::Ruleset::load(&a.rules))
+        .transpose()
+        .context("cannot load the inspection rules")?;
     let bars = progress::Bars::new(a.quiet);
     let (hasher, scorer) = (filia_core::Md5Hasher, filia_core::DefaultScorer::default());
-    let report = match &previous {
+    let mut report = match &previous {
         Some(prev) => filia_core::rescan_with(&paths, &opts, prev, &hasher, &scorer, &bars),
         None => filia_core::scan_with(&paths, &opts, &hasher, &scorer, &bars),
     }
     .context("scan failed")?;
+    if let Some(rules) = &rules {
+        filia_inspect::inspect_report(&mut report, rules, previous.as_ref(), &bars);
+    }
     drop(previous);
     bars.finish();
 
@@ -415,6 +438,7 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
             eprintln!("Browse it with: filia serve {}", o.display());
         }
     }
+    inspect::print_findings(r, out);
     print_issues(r, out);
 }
 

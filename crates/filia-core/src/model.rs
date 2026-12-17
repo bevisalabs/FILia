@@ -125,6 +125,75 @@ pub struct Removed {
     pub size: u64,
 }
 
+/// How serious an anomaly found by the inspection add-on is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Info, Self::Low, Self::Medium, Self::High]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
+/// An anomaly in a file, reported by a rule of the inspection add-on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub file: FileId,
+    /// Id of the rule that fired.
+    pub rule: String,
+    pub severity: Severity,
+    /// What was found and where (location, matched text, sizes).
+    pub detail: String,
+    /// Byte offset of the anomaly, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+}
+
+/// A rule that fired, as described by its ruleset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleInfo {
+    pub id: String,
+    pub severity: Severity,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub references: Vec<String>,
+    /// `name@version` of the ruleset it comes from.
+    pub ruleset: String,
+}
+
+/// Result of the optional inspection add-on (`scan --inspect`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inspection {
+    /// `name@version` of every ruleset used.
+    pub rulesets: Vec<String>,
+    /// Photo and video files inspected (others are skipped).
+    pub inspected: u64,
+    /// Of those, results taken over from the previous scan (rescans).
+    #[serde(default)]
+    pub reused: u64,
+    /// Sorted by severity (highest first), then file.
+    pub findings: Vec<Finding>,
+    /// The rules that fired.
+    pub rules: Vec<RuleInfo>,
+}
+
 /// What changed since the previous scan (`scan --update`).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Changes {
@@ -339,6 +408,9 @@ pub struct ScanReport {
     /// Set by `scan --update`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
+    /// Set by the inspection add-on (`scan --inspect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Inspection>,
 }
 
 impl ScanReport {

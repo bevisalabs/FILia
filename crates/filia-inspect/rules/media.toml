@@ -1,0 +1,199 @@
+# FILia bundled ruleset: anomalies in photo and video files.
+#
+# Format: see docs/RULES.md. Every rule needs `signals` (facts from the built-in
+# format checks) and/or `text` (a regular expression searched in metadata,
+# trailing data or the file name). This file is self-contained, so it can move
+# to a separate rules repository and be loaded with `--rules DIR`.
+
+[ruleset]
+name = "filia-media"
+version = "2026.12.1"
+description = "Disguised formats, appended payloads, broken structures and code in metadata of photos and videos"
+
+# --- disguised formats -------------------------------------------------------
+
+[[rule]]
+id = "FM-001"
+severity = "high"
+title = "DjVu document disguised as a photo or video"
+description = "The file is a DjVu document with a photo or video extension. ExifTool before 12.24 evaluated DjVu annotations as Perl code; such files were used to run commands on servers that read metadata of uploads (GitLab)."
+references = ["CVE-2021-22204"]
+signals = ["disguised:djvu"]
+
+[[rule]]
+id = "FM-002"
+severity = "high"
+title = "Vector or drawing script disguised as a photo"
+description = "The file is SVG, MVG or XML with a photo or video extension. ImageMagick and similar tools interpret such files and their commands (\"ImageTragick\")."
+references = ["CVE-2016-3714"]
+signals = ["disguised:svg", "disguised:mvg", "disguised:xml"]
+
+[[rule]]
+id = "FM-003"
+severity = "high"
+title = "Document format disguised as a photo"
+description = "The file is PDF, PostScript or JBIG2 with a photo or video extension. Such formats are processed by complex interpreters (Ghostscript, PDF and JBIG2 decoders); the FORCEDENTRY exploit hid a PDF with JBIG2 data in a file named .gif."
+references = ["CVE-2021-30860"]
+signals = ["disguised:pdf", "disguised:postscript", "disguised:jbig2"]
+
+[[rule]]
+id = "FM-004"
+severity = "high"
+title = "Program or script disguised as a photo or video"
+description = "The file is an executable, a script, PHP or HTML with a photo or video extension."
+signals = ["disguised:executable", "disguised:script", "disguised:php", "disguised:html"]
+
+[[rule]]
+id = "FM-005"
+severity = "medium"
+title = "Archive disguised as a photo or video"
+description = "The file is an archive (ZIP, RAR, 7z, gzip) with a photo or video extension."
+signals = ["disguised:archive"]
+
+[[rule]]
+id = "FM-006"
+severity = "info"
+title = "Photo or video format differs from the extension"
+description = "The file is a different photo or video format than its extension says (e.g. a PNG named .jpg). Usually harmless, but tools that trust the extension may handle it wrongly."
+signals = ["mismatch"]
+
+[[rule]]
+id = "FM-007"
+severity = "low"
+title = "Not a known photo or video format"
+description = "The content matches no known photo or video format although the extension says so."
+signals = ["unknown-type"]
+
+# --- appended data (polyglots) ----------------------------------------------
+
+[[rule]]
+id = "FM-010"
+severity = "high"
+title = "Program appended to a photo or video"
+description = "An executable follows the end of the image or video data. Viewers ignore it, other tools may extract or run it."
+signals = ["trailing:executable"]
+
+[[rule]]
+id = "FM-011"
+severity = "high"
+title = "Script appended to a photo or video"
+description = "A script, PHP or HTML follows the end of the image data (e.g. GIF89a…<?php web shells uploaded as pictures)."
+signals = ["trailing:script"]
+
+[[rule]]
+id = "FM-012"
+severity = "medium"
+title = "Archive appended to a photo or video"
+description = "A ZIP or other archive follows the image data: the file is a picture and an archive at once (polyglot)."
+signals = ["trailing:archive"]
+
+[[rule]]
+id = "FM-013"
+severity = "low"
+title = "Unexplained data after the end of the image"
+description = "Data follows the end of the image or video that is not a known trailer (motion photo, Samsung data). Often left by editing tools; can also hide content."
+signals = ["trailing:unknown", "trailing:text", "trailing:document", "trailing:image", "trailing:video"]
+
+# --- broken structure ----------------------------------------------------------
+
+[[rule]]
+id = "FM-020"
+severity = "medium"
+title = "Length fields point beyond the data"
+description = "A segment, chunk, box or tag claims more bytes than there are. Cameras do not produce this; malformed lengths are how decoder bugs (buffer overflows) are triggered, e.g. in libwebp."
+references = ["CVE-2023-4863"]
+signals = ["bounds"]
+
+[[rule]]
+id = "FM-021"
+severity = "medium"
+title = "Structures nested too deeply"
+description = "Boxes or lists are nested far deeper than any camera or editor produces; deep nesting exhausts parsers."
+signals = ["depth"]
+
+[[rule]]
+id = "FM-022"
+severity = "low"
+title = "Damaged metadata chunk"
+description = "A metadata chunk has a wrong checksum."
+signals = ["crc"]
+
+[[rule]]
+id = "FM-023"
+severity = "info"
+title = "File is cut off"
+description = "The file ends before its format says it should: typically an interrupted download or copy."
+signals = ["truncated"]
+
+[[rule]]
+id = "FM-024"
+severity = "info"
+title = "Inspection stopped early"
+description = "Checking the structure would have needed more than 8 MiB of reads; the rest of the file was not checked."
+signals = ["limit"]
+
+# --- payloads in metadata ------------------------------------------------------
+
+[[rule]]
+id = "FM-030"
+severity = "high"
+title = "Program code inside the metadata"
+description = "Metadata contains an executable (Windows or Linux program)."
+signals = ["embedded:executable"]
+
+[[rule]]
+id = "FM-031"
+severity = "medium"
+title = "Archive inside the metadata"
+description = "Metadata contains a ZIP archive."
+signals = ["embedded:archive"]
+
+[[rule]]
+id = "FM-040"
+severity = "high"
+title = "Shell command hidden in the file"
+description = "Metadata, appended data or a disguised file contains shell command syntax: command substitution, a download piped into a shell, or a shell invocation. Tools that pass metadata to a shell would run it."
+text = '''(?i)(\$\([a-z_./ ][^)\n]{0,200}\)|\b(curl|wget|fetch)\s+[^\s]{1,300}\s*\|\s*(ba|z|da|k)?sh\b|\b(ba|z|da)?sh\s+-c\s|/bin/(ba|z|da)?sh\b|\bnc\s+(-[a-z]*e|-c)\b)'''
+regions = ["metadata", "trailing", "content"]
+
+[[rule]]
+id = "FM-041"
+severity = "high"
+title = "Perl or system call hidden in the file"
+description = "Metadata, appended data or a disguised file contains Perl-style code such as system(), exec() or qx//; the ExifTool DjVu exploit used annotations like \"\\c${system('id')};\"."
+references = ["CVE-2021-22204"]
+text = '''(\$\{\s*(system|exec|qx|`)|\b(system|exec|eval|passthru|shell_exec|popen|proc_open)\s*\(\s*['"$`])'''
+
+[[rule]]
+id = "FM-042"
+severity = "high"
+title = "PHP code hidden in the file"
+description = "Metadata or appended data contains PHP code; images with PHP in comments or EXIF are used as web shells on servers that include uploaded files."
+text = '''(?i)<\?(php|=)'''
+
+[[rule]]
+id = "FM-043"
+severity = "medium"
+title = "Script or HTML event handler hidden in the file"
+description = "Metadata contains HTML script tags or event handlers; web galleries that show metadata unescaped would run them (stored XSS)."
+text = '''(?i)(<script[\s>]|javascript:|\bon(error|load|mouseover|focus)\s*=)'''
+
+[[rule]]
+id = "FM-044"
+severity = "info"
+title = "JSON object in metadata"
+description = "A metadata field holds a JSON object. Some phones write JSON (e.g. Xiaomi settings), but tools that parse embedded JSON have been attacked through it: immich stopped ExifTool from reading the JSON metadata group after an RCE through uploads (Dec 2026)."
+references = ["https://github.com/immich-app/immich/pull/34126"]
+text = '''^\s*\{\s*"[A-Za-z0-9_ -]{1,64}"\s*:'''
+regions = ["metadata"]
+
+# --- file names ------------------------------------------------------------------
+
+[[rule]]
+id = "FM-050"
+severity = "high"
+title = "Shell characters in the file name"
+description = "The file name ends with a pipe or contains command substitution. ExifTool before 12.38 ran file names ending in | as commands."
+references = ["CVE-2022-23935"]
+text = '''(\|\s*$|\$\(|`)'''
+regions = ["name"]

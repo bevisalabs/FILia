@@ -390,6 +390,7 @@ dependencies = [
  "anyhow",
  "clap",
  "filia-core",
+ "filia-inspect",
  "filia-manager",
  "filia-store",
  "filia-testkit",
@@ -419,10 +420,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "filia-inspect"
+version = "0.1.1"
+dependencies = [
+ "filia-core",
+ "filia-testkit",
+ "rayon",
+ "regex",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "filia-manager"
 version = "0.1.1"
 dependencies = [
  "filia-core",
+ "filia-inspect",
  "filia-store",
  "filia-testkit",
  "filia-web",
@@ -438,6 +454,7 @@ name = "filia-store"
 version = "0.1.1"
 dependencies = [
  "filia-core",
+ "filia-inspect",
  "filia-testkit",
  "rusqlite",
  "serde",
@@ -462,6 +479,7 @@ dependencies = [
  "axum",
  "base64",
  "filia-core",
+ "filia-inspect",
  "filia-store",
  "filia-testkit",
  "getrandom",
@@ -852,6 +870,18 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
