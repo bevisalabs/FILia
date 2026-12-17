@@ -224,8 +224,14 @@ file, Flash or XFA form is reported (FM-070…074), escapes used to hide a keywo
 **`filia features`** (hidden command): one JSON line per file and per file inside it, with
 the facts of stages 1–2 as numbers (name statistics, every signal as a count, sizes, metadata
 and trailing data, members and unpack ratio, an entropy profile in 64 KiB windows through the
-whole file) and the rules that fire. FILia-detect-train builds its training data with it, so
-the models see exactly what FILia computes. `schema` is raised when a feature changes meaning.
+whole file), format markers counted in the raw bytes in the manner of pdfid (`bytes.*`: PDF
+objects, streams and action names, image, archive, executable and script signatures, with the
+offset of the first and the distance of the last from the end for some), the files inside it
+summed up all levels down (`inner.*`: how many, how deep, every signal, the largest trailing data
+and name oddities), the rules that fire and their highest severity. The line of a file comes
+after the lines of the files inside it, so a model can score one line per file.
+FILia-detect-train builds its training data with it, so the models see exactly what FILia
+computes. `schema` (now 2) is raised when a feature changes meaning.
 
 **Third-party models and rule sets.** FILia bundles none (their licences stay with the user)
 and downloads nothing while it scans. `filia models bundle` runs on a machine with internet
