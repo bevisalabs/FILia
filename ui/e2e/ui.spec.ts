@@ -1,15 +1,54 @@
 import { expect, groupPaths, test } from "./fixtures";
+import { pathToFileURL } from "node:url";
 import { GROUP_QUERIES } from "./state";
 
 test("overview shows the scan summary", async ({ page, open, mode, state }) => {
   await open("/");
   await expect(page.getByRole("heading", { name: "Scan overview" })).toBeVisible();
   await expect(page.getByTestId("mode")).toContainText(mode === "server" ? "Local server" : "Offline export");
-  await expect(page.getByText(state.root, { exact: true })).toBeVisible();
+  await expect(page.getByText(state.root, { exact: true }).first()).toBeVisible();
   for (const label of ["Reclaimable", "Identical groups", "Partial groups", "Folder pairs"]) {
     await expect(page.getByText(label, { exact: true })).toBeVisible();
   }
   await expect(page.getByText(/truncated copies/)).toBeVisible();
+});
+
+test("overview shows the parameters and times of the scan", async ({ page, open, state }) => {
+  await open("/");
+  const p = page.getByTestId("scan-parameters");
+  await expect(p.getByRole("heading", { name: "Scan parameters" })).toBeVisible();
+  await expect(p.getByTestId("param-started")).not.toContainText("not recorded");
+  await expect(p.getByTestId("param-finished")).toContainText("took");
+  // the rescan repeated the configuration stored in the first result, with overrides
+  await expect(p.getByTestId("param-config")).toContainText(`stored in ${state.first}`);
+  await expect(p.getByTestId("param-overrides")).toContainText("--set inspect.enabled=true");
+  await expect(p.getByTestId("param-paths")).toContainText(state.root);
+  await expect(p.getByTestId("param-exclude")).toHaveText("*.tmp");
+  await expect(p.getByTestId("param-symlinks")).toHaveText("not followed");
+  await expect(p.getByTestId("param-prefix-size")).toHaveText("50.0 KiB");
+  await expect(p.getByTestId("param-inspection")).toContainText("on");
+  await expect(p.getByTestId("param-time-limit")).toHaveText("5 min");
+  await expect(p.getByTestId("param-open-archives")).toHaveText("not opened");
+  await expect(p.getByTestId("param-rulesets")).toContainText("filia-media@");
+  await expect(p.getByTestId("param-rulesets")).not.toContainText("setting:");
+  await expect(p.getByTestId("param-sha256")).toHaveText(/^[0-9a-f]{16}…$/);
+  const toml = p.getByTestId("config-toml");
+  await expect(toml).toBeHidden();
+  await p.getByText("Full configuration (TOML)").click();
+  await expect(toml).toContainText("[inspect]");
+  await expect(toml).toContainText("enabled = true");
+  await expect(toml).toContainText('exclude = ["*.tmp"]');
+});
+
+test("a result without a stored configuration still opens: not recorded", async ({ page, state, problems }) => {
+  void problems;
+  await page.goto(pathToFileURL(state.oldExportFile).href);
+  const p = page.getByTestId("scan-parameters");
+  await expect(p.getByTestId("param-config")).toContainText("not recorded");
+  await expect(p.getByTestId("param-finished")).toHaveText("not recorded");
+  await expect(p.getByTestId("param-started")).not.toContainText("not recorded");
+  await expect(p.getByTestId("config-toml")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Scan overview" })).toBeVisible();
 });
 
 for (const q of GROUP_QUERIES) {

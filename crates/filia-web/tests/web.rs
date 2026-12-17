@@ -298,71 +298,96 @@ async fn real_server_binds_to_loopback_and_shuts_down() {
     handle.await.unwrap().unwrap();
 }
 
-/// Several named reports (the manager): `?w=` selects one, `/api/manager`
-/// shows the status; `filia serve` has neither.
-#[tokio::test]
-async fn named_reports_are_selected_with_w() {
-    use filia_web::{Reports, SharedStore};
-    use std::sync::{Arc, Mutex};
-
-    struct Two(SharedStore, SharedStore);
-    impl Reports for Two {
-        fn store(&self, name: Option<&str>) -> Option<SharedStore> {
-            match name? {
-                "a" => Some(Arc::clone(&self.0)),
-                "b" => Some(Arc::clone(&self.1)),
-                _ => None,
-            }
-        }
-        fn status(&self) -> Option<serde_json::Value> {
-            Some(serde_json::json!({ "watches": [{ "name": "a" }, { "name": "b" }] }))
-        }
+fn config_record(toml: &str) -> filia_core::ConfigRecord {
+    filia_core::ConfigRecord {
+        toml: toml.into(),
+        sha256: "a".repeat(64),
+        inspect_sha256: "b".repeat(64),
+        source: filia_core::ConfigSource {
+            kind: "file".into(),
+            path: Some("/etc/filia/photos.toml".into()),
+            sha256: Some("c".repeat(64)),
+            overrides: vec!["inspect.open_archives=true".into()],
+        },
     }
-    let fa = fixture();
-    let tb = filia_testkit::Tree::new();
-    tb.write("one/x.txt", b"same");
-    tb.write("two/x.txt", b"same");
-    let rb = filia_core::scan(&[tb.root().to_path_buf()], &ScanOptions::default()).unwrap();
-    let pb = fa._dir.path().join("b.filia");
-    write_report(&rb, &pb).unwrap();
-    let open = |p: &std::path::Path| Arc::new(Mutex::new(Store::open(p).unwrap()));
+}
+
+/// The Overview carries what the scan was told to do (the stored
+/// configuration) and when it ran; results without a stored configuration
+/// (FILia 0.1) still open, with `config: null`.
+#[tokio::test]
+async fn overview_shows_the_scan_parameters_and_times() {
+    let lib = generate_library(22, 1);
+    let mut r =
+        filia_core::scan(&[lib.tree.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    assert!(r.finished_ns >= r.started_ns);
+    r.config = Some(config_record(
+        "version = 1\n[scan]\npaths = [\"/photos\"]\nexclude = [\"*.tmp\"]\n[inspect]\nenabled = true\ntime_limit = 300\nopen_archives = true\n",
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    let app =
+        filia_web::server::router(Store::open(&path).unwrap(), TOKEN.into(), vec![HOST.into()]);
+    let (s, _, b) = send(&app, "GET", "/api/overview", Some(HOST), Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["started_ns"], serde_json::json!(r.started_ns));
+    assert_eq!(v["finished_ns"], serde_json::json!(r.finished_ns));
+    let c = &v["config"];
+    assert_eq!(c["values"]["scan"]["exclude"][0], "*.tmp");
+    assert_eq!(c["values"]["inspect"]["open_archives"], true);
+    assert_eq!(c["values"]["inspect"]["time_limit"], 300);
+    assert_eq!(c["source"]["path"], "/etc/filia/photos.toml");
+    assert_eq!(c["source"]["overrides"][0], "inspect.open_archives=true");
+    assert!(c["toml"].as_str().unwrap().contains("[inspect]"));
+    // the offline export has the same overview
+    let html = filia_web::export_html(&Store::open(&path).unwrap().snapshot().unwrap());
+    assert!(
+        html.contains("open_archives"),
+        "the export carries the configuration"
+    );
+
+    // a result without a stored configuration
+    let f = fixture();
+    let (s, _, b) = send(
+        &app_single(&f),
+        "GET",
+        "/api/overview",
+        Some(HOST),
+        Some(&session()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["config"], serde_json::Value::Null);
+}
+
+/// A rescan replaces the result file; `filia serve` opens the new one.
+#[tokio::test]
+async fn a_replaced_result_file_is_reopened() {
+    let t = filia_testkit::Tree::new();
+    t.write("one/x.txt", b"same");
+    t.write("two/x.txt", b"same");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    let scan = || filia_core::scan(&[t.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    write_report(&scan(), &path).unwrap();
     let app = filia_web::server::router_with(
-        Arc::new(Two(open(&fa.path), open(&pb))),
+        filia_web::SingleReport::open(&path).unwrap(),
         TOKEN.into(),
         vec![HOST.into()],
     );
-    let c = session();
-    let get = |uri: &'static str| send(&app, "GET", uri, Some(HOST), Some(&c));
-
-    let (s, _, a) = get("/api/overview?w=a").await;
-    assert_eq!(s, StatusCode::OK);
-    let (_, _, b) = get("/api/overview?w=b").await;
     let files =
-        |j: &str| serde_json::from_str::<serde_json::Value>(j).unwrap()["stats"]["files"].clone();
+        |b: &str| serde_json::from_str::<serde_json::Value>(b).unwrap()["stats"]["files"].clone();
+    let (_, _, b) = send(&app, "GET", "/api/overview", Some(HOST), Some(&session())).await;
     assert_eq!(files(&b), 2);
-    assert_ne!(files(&a), files(&b));
-    assert_eq!(get("/api/groups?w=b&kind=full").await.0, StatusCode::OK);
-    assert_eq!(get("/api/overview?w=c").await.0, StatusCode::NOT_FOUND);
-    assert_eq!(get("/api/overview").await.0, StatusCode::NOT_FOUND);
-    let (s, _, st) = get("/api/manager").await;
-    assert_eq!(s, StatusCode::OK);
-    assert!(st.contains("\"watches\""));
-    assert_eq!(
-        send(&app, "GET", "/api/manager", Some(HOST), None).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-
-    // `filia serve`: no names, no manager status
-    let single = app_single(&fa);
-    let c = session();
-    let (st, _, body) = send(&single, "GET", "/api/manager", Some(HOST), Some(&c)).await;
-    assert_eq!((st, body.as_str()), (StatusCode::OK, "null"));
-    assert_eq!(
-        send(&single, "GET", "/api/overview?w=a", Some(HOST), Some(&c))
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
+    t.write("three/x.txt", b"same");
+    // written next to it and renamed over it, as a rescan does
+    write_report(&scan(), &path).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (_, _, b) = send(&app, "GET", "/api/overview", Some(HOST), Some(&session())).await;
+    assert_eq!(files(&b), 3);
 }
 
 fn app_single(f: &Fixture) -> Router {

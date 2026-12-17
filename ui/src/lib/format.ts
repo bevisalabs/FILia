@@ -46,3 +46,22 @@ export function shortenRoots(text: string, roots: string[]): string {
   }
   return out;
 }
+
+/** A duration given in nanoseconds: "0.4 s", "12 s", "3 min 4 s", "2 h 5 min". */
+export function duration(ns: number): string {
+  const s = ns / 1e9;
+  if (s < 10) return `${s.toFixed(1)} s`;
+  if (s < 60) return `${Math.round(s)} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min ${Math.round(s - m * 60)} s`;
+  const h = Math.floor(m / 60);
+  return `${h} h ${m - h * 60} min`;
+}
+
+/** A time limit in seconds: "5 min", "90 s", "no limit". */
+export function seconds(s: number): string {
+  if (s === 0) return "no limit";
+  if (s % 3600 === 0) return `${s / 3600} h`;
+  if (s % 60 === 0) return `${s / 60} min`;
+  return `${s} s`;
+}

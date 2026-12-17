@@ -15,4 +15,4 @@ mod page;
 pub mod server;
 
 pub use export::export_html;
-pub use server::{Reports, ServeOptions, Server, SharedStore, SingleReport, random_token};
+pub use server::{ServeOptions, Server, SharedStore, SingleReport, random_token};

@@ -1,7 +1,8 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { GROUP_QUERIES, STATE_FILE, type State } from "./state";
 
 const repo = resolve(import.meta.dirname, "..", "..");
@@ -35,18 +36,19 @@ export default async function setup() {
   writeFileSync(p("Desktop/new-note.txt"), "a note written after the first scan");
   appendFileSync(p("Projects/app/logs/error.log"), "\nERROR after the first scan\n");
   writeFileSync(p("Desktop/scratch.tmp"), "excluded");
-  execFileSync(bin, ["scan", root, "--update", first, "--exclude", "*.tmp", "--inspect", "-o", db, "-q"]);
+  execFileSync(bin, ["scan", root, "--update", first, "--set", 'scan.exclude=["*.tmp"]', "--set", "inspect.enabled=true", "-o", db, "-q"]);
   execFileSync(bin, ["export", db, "--html", exportFile]);
+  // a result as FILia 0.1 wrote it: no stored configuration, no finish time
+  const old = join(dir, "old.filia");
+  copyFileSync(first, old);
+  const sql = new DatabaseSync(old);
+  sql.exec("DELETE FROM meta WHERE key LIKE 'config.%' OR key = 'finished_ns'");
+  sql.close();
+  const oldExportFile = join(dir, "old.html");
+  execFileSync(bin, ["export", old, "--html", oldExportFile]);
 
   const { child, loginUrl } = await start(bin, ["serve", db, "--no-open"]);
   const origin = new URL(loginUrl).origin;
-
-  // the manager: two watches, each scanned once; long poll, so nothing is rescanned
-  const home = join(dir, "home");
-  execFileSync(bin, ["watch", "add", "library", root, "--home", home]);
-  execFileSync(bin, ["watch", "add", "docs", p("Documents"), "--every", "6h", "--home", home]);
-  execFileSync(bin, ["watch", "run", "--all", "-q", "--home", home]);
-  const mgr = await start(bin, ["manager", "--home", home, "--port", "0", "--no-open", "--poll", "3600"]);
 
   // reference results straight from the server API (SQL)
   const login = await fetch(loginUrl, { redirect: "manual" });
@@ -59,16 +61,12 @@ export default async function setup() {
   const groupLists: Record<string, string[]> = {};
   for (const q of GROUP_QUERIES) groupLists[q] = (await api(`groups?${q}&limit=20`)).items.map((g: { first_path: string }) => g.first_path);
 
-  const state: State = {
-    dir, root, loginUrl, origin, exportFile, pid: child.pid!, groupLists,
-    manager: { loginUrl: mgr.loginUrl, origin: new URL(mgr.loginUrl).origin, pid: mgr.child.pid! },
-  };
+  const state: State = { dir, root, loginUrl, origin, exportFile, oldExportFile, first, pid: child.pid!, groupLists };
   writeFileSync(STATE_FILE, JSON.stringify(state));
   child.unref();
-  mgr.child.unref();
 }
 
-/** Starts `filia serve` or `filia manager` and waits for its login URL. */
+/** Starts `filia serve` and waits for its login URL. */
 async function start(bin: string, args: string[]): Promise<{ child: ChildProcess; loginUrl: string }> {
   const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], detached: false });
   const loginUrl = await new Promise<string>((ok, fail) => {
