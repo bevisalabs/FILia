@@ -1,4 +1,4 @@
-# FILia scan configuration. Run it with: filia scan -c filia.toml
+# FILia scan configuration (profile {{preset}}). Run it with: filia scan -c filia.toml
 # A file named filia.toml in the current folder is used automatically
 # (`--no-config` ignores it; `-c FILE` names another one).
 #
@@ -85,7 +85,7 @@ enabled = false
 # image (`filia sandbox check`, `filia sandbox build`). When it cannot run,
 # the static result is still written, it says that the dynamic check did not
 # run, and the exit status is 1.
-enabled = {{sandbox}}
+enabled = {{sandbox}}                  # without a file: false
 # "suspicious": files with a static finding of at least min_severity, or of
 #               also_rules / also_signals (needs inspect.enabled = true);
 # "containers": archives, compressed files and PDFs, by their first bytes;
@@ -101,7 +101,7 @@ also_rules = []                 # rule ids at any severity, e.g. ["FM-063", "FM-
 # PDF), everything about unpacking them, archives and PDFs not fully checked.
 also_signals = ["*:archive", "container:*", "unpack:*", "pdf:embedded-file", "pdf:uninspected"]
 max_time = {{max_time}}# time budget: no file starts after it, the rest is listed; 0 = no limit
-engine = "{{engine}}"                 # "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
+engine = "{{engine}}# "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
 # "auto": Kata Containers (a VM per run) if installed, else gVisor, else the
 # engine's default; "kata": Kata Containers or no run; or a runtime name such
 # as "runsc" (gVisor) or "runc".

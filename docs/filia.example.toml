@@ -1,4 +1,4 @@
-# FILia scan configuration. Run it with: filia scan -c filia.toml
+# FILia scan configuration (profile analysis). Run it with: filia scan -c filia.toml
 # A file named filia.toml in the current folder is used automatically
 # (`--no-config` ignores it; `-c FILE` names another one).
 #
@@ -38,7 +38,7 @@ enabled = true                  # without a file: false (duplicates only)
 # other file by name; "content": also every file whose first bytes are a known
 # format (photo, video, PDF, archive, program), whatever its extension;
 # "all": every file by name and content.
-scope = "media"
+scope = "content"
 rules = []                      # more rules: a FILia-detect checkout, a ruleset folder, a .toml file
 time_limit = "5m"               # per file, with everything inside it; 0 = no limit; a number = seconds
 # Unpack archives, compressed files and PDF attachments (with FILia's own
@@ -46,7 +46,7 @@ time_limit = "5m"               # per file, with everything inside it; 0 = no li
 # unpackers are a favourite target of exploits. Archives are never skipped
 # silently: each one gets its own finding either way, and the sandbox
 # (phase 5) can open them with the real programs.
-open_archives = false
+open_archives = true
 
 # With open_archives: most temporary disk space what is unpacked from one file
 # may use ("64GiB"; a number = bytes; 0 = no limit). Reaching it is a finding.
@@ -85,14 +85,14 @@ enabled = false
 # image (`filia sandbox check`, `filia sandbox build`). When it cannot run,
 # the static result is still written, it says that the dynamic check did not
 # run, and the exit status is 1.
-enabled = false
+enabled = true                  # without a file: false
 # "suspicious": files with a static finding of at least min_severity, or of
 #               also_rules / also_signals (needs inspect.enabled = true);
 # "containers": archives, compressed files and PDFs, by their first bytes;
 # "in-scope":   every archive, PDF and media file the inspection reads by
 #               content (inspect.scope); not fully inspected and flagged first;
 # "all":        every file (slow: about a second per file and program).
-select = "suspicious"
+select = "in-scope"
 min_severity = "medium"         # "info", "low", "medium" or "high"
 also_rules = []                 # rule ids at any severity, e.g. ["FM-063", "FM-06*"]
 # Findings raised by these signals select a file at any severity (signals are
@@ -100,12 +100,12 @@ also_rules = []                 # rule ids at any severity, e.g. ["FM-063", "FM-
 # part). Default: archives in any form (disguised, appended, in metadata, in a
 # PDF), everything about unpacking them, archives and PDFs not fully checked.
 also_signals = ["*:archive", "container:*", "unpack:*", "pdf:embedded-file", "pdf:uninspected"]
-max_time = 0                    # time budget: no file starts after it, the rest is listed; 0 = no limit
-engine = "auto"                 # "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
+max_time = "8h"                 # time budget: no file starts after it, the rest is listed; 0 = no limit
+engine = "docker"               # "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
 # "auto": Kata Containers (a VM per run) if installed, else gVisor, else the
 # engine's default; "kata": Kata Containers or no run; or a runtime name such
 # as "runsc" (gVisor) or "runc".
-runtime = "auto"
+runtime = "kata"
 allow_shared_kernel = false     # also run without a VM per run (gVisor or the host kernel)
 tools = []                      # programs to use; [] = the usual ones per file type
 timeout = "5m"                  # per program run
