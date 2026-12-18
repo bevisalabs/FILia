@@ -649,6 +649,8 @@ PHONE_FLAGS=()
 preconfigure() {   # light, realistic settings; Android's network defaults stay
   sh_ 'setprop persist.sys.timezone Europe/Berlin; settings put system screen_off_timeout 1800000; svc power stayon true
        settings put global auto_time 1; settings get global private_dns_mode; settings get global captive_portal_mode' 2>&1 | tr -d '\r' > "$OUT/raw/preconfigure.txt"
+  # BT_OFF=1 (the own launcher has no host Bluetooth: the HAL would crash-loop): Bluetooth off
+  [ "${BT_OFF:-0}" = 1 ] && sh_ 'cmd bluetooth_manager disable; settings put global bluetooth_on 0' >/dev/null 2>&1
   # the helper stays on the phone (the saved state carries it)
   [ -f "$HERE/tools/filia-helper.dex" ] && adb push /tools/filia-helper.dex /data/local/tmp/ >/dev/null 2>&1
 }
@@ -673,6 +675,8 @@ leak_check() {     # names the guest asked the sink for, looked up in the host c
 # Saving the preconfigured phone (owner, 18 Dec 2026): fresh boot (start with
 # --data_policy=always_create), preconfigure, Wi-Fi on and the access point saved (hostnet2
 # keeps QEMU's DHCP here, restrict=on), let it settle, stop cleanly, and keep the whole
+# (the *_fifo_vm FIFOs to the host daemons must stay in it: --resume does not recreate them,
+# and without the sensors FIFOs system_server waits for sensorservice forever)
 # per-run state (/work without the read-only host tree and the guest-RAM file, /var/tmp/cvd)
 # as a sparse tar in SEASON. SEASON_RESTORE=1 starts later runs from it (--resume=true).
 step_season() {
@@ -689,7 +693,7 @@ step_season() {
   x timeout 180 /work/hostout/bin/stop_cvd >/dev/null 2>&1; ensure_stopped
   mkdir -p "$SEASON"
   local t0; t0=$(date +%s)
-  xr sh -c 'cd / && tar -cSf - --exclude=work/hostout --exclude="*/internal/qemu.mem" --exclude="*.sock" --exclude="*_fifo_vm*" var/tmp/cvd work' > "$SEASON/state.tar"
+  xr sh -c 'cd / && tar -cSf - --exclude=work/hostout --exclude="*/internal/qemu.mem" --exclude="*.sock" var/tmp/cvd work' > "$SEASON/state.tar"
   { echo "FILia seasoned Android state ($(date -u +%FT%TZ))"; echo "image: $CF"; [ -f "$CF/FILIA-PREPARED" ] && sed -n 2,4p "$CF/FILIA-PREPARED"
     echo "launch flags: $(base_flags | tr '\n' ' ') (VMM=$VMM CPUS=$CPUS MEM=$MEM)"
     echo "preconfigured: time zone Europe/Berlin, screen stays on, auto time, Wi-Fi on + VirtWifi saved, helper in /data/local/tmp"

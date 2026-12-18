@@ -419,3 +419,92 @@ prepared image from section 13, ext4, QEMU, files in RAM):
 This is the baseline of a quiet phone ("always" list): those four names, the two portal URLs,
 TLS 443, DoT 853, NTP. Wi-Fi is the next variant: Cuttlefish's `virt_wifi` (`androidboot.wifi_impl`)
 or the OpenWRT access point VM; not tried yet.
+
+## 15. Follow-up: Wi-Fi, saved state, PDF helper, own launcher (18 Dec 2026, night)
+
+Owner's list: a Wi-Fi connection besides the mobile one (in case a sample tries Wi-Fi only), save
+the preconfigured phone, a helper for PDFs, the launcher, no fixed waits.
+
+**No fixed waits.** Trigger phases end when the kprobe trace is quiet (`settle`); media ids, `adb
+root`, tombstones and restarts are polled. 12 trigger files: 4.3 min instead of 8.5–10; crash step
+10 s instead of ≈ 2.5 min (tombstone within 1 s, `media.extractor` back within 1 s).
+
+**Wi-Fi.** Cuttlefish's Wi-Fi under QEMU is `virt_wifi`: `wlan0` on top of `eth2` (`hostnet2`),
+access point "VirtWifi" (open). The image's `setup_wifi` (in the `com.google.cf.wifi` APEX) runs
+too early at boot and leaves no `wlan0` (Cuttlefish's own TODO b/202731768); the runner repeats
+it, switches Wi-Fi on and connects (`wifi_on`, `own-qemu.sh wifi`; 7 s). In the phone scenario the
+mobile card (`hostnet0`) and the Wi-Fi card share one QEMU hub with the sink slot and
+`tools/dhcp1.py` (wrapper `net.map` mode `hub`): Wi-Fi gets 10.0.2.15, mobile keeps
+192.168.144.2; whatever a sample uses ends at the sink.
+
+**Saving the preconfigured phone** (`spike.sh season`): a fresh boot, preconfiguration (time
+zone, screen, auto time, Wi-Fi on and the access point saved, the helper on the phone), wait until
+first-boot work is done (≈ 3.6 min of dexopt and package scan after boot), clean stop, and the
+per-run state kept as a sparse tar: 419 MB, saved in 3 s, restored in 1.5 s
+(`SEASON_RESTORE=1`, then `--resume=true`). Two variants: `seasoned/default` (Cuttlefish
+launcher, modem and host Bluetooth on) and `seasoned/vb` (own launcher: `--enable_host_bluetooth=false
+--enable_modem_simulator=false --secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock`).
+The `*_fifo_vm` FIFOs must stay in the tar: `--resume` does not recreate them, and without the
+sensors FIFOs system_server waits for `sensorservice` forever (first attempt: boot timeout).
+
+**PDF helper** (`helper/`): a plain dex run with `app_process`, no APK and no UI, built from
+Ubuntu 22.04's open-source `android-sdk-platform-23` (android.jar) and `dalvik-exchange` (dx), no
+Google SDK. Results on the prepared image:
+
+| API | result |
+|---|---|
+| `PdfRenderer` | **pages=1 rendered=1: pdfium reached** (it was not reached by anything in Phase A) |
+| `ImageDecoder` (by reflection) / `BitmapFactory` | 320×240 for PNG, WebP, HEIC, AVIF, JPEG |
+| `ExifInterface` | make=FILia (needs a context: `ActivityThread.systemMain()`) |
+| `MediaMetadataRetriever` | mime, duration and a 320×240 video frame (codec); needs an fd of a file in shared storage (a path makes mediaserver open it with its own rights) |
+| `MediaExtractor` | tracks and samples for AVC, HEVC, VP9/Opus, MP3, FLAC |
+
+The trigger step runs it as a fourth traced phase.
+
+**Own launcher (variant B), working** (`own-qemu.sh`, `vb-prepare.sh`). Android boots under
+plain QEMU on the host: no `launch_cvd`/`run_cvd` and their ≈ 20 host processes, no container, no
+vsock, no adb. Cuttlefish is only the offline assembler of the disks (bundle step).
+
+* Disks: `tools/cdisk2raw.py` turns crosvm composite disks into raw ones (`super.img` is an
+  Android sparse image, expanded); the saved overlay is folded in (`qemu-img rebase -u` +
+  `convert`): `os-seasoned.raw` (2.2 GB used of 12.3 GiB), read-only; each run gets qcow2
+  overlays in RAM.
+* Guest RAM as `memory-backend-memfd`; 31 virtio consoles in Cuttlefish's order, most of them null.
+* Control: the userdebug console shell (`androidboot.console=hvc1`, written into the bootconfig
+  **in place**: the AVB footer behind it records its length, an appended line is ignored), held
+  open by `tools/conrelay.py`; commands run as root via `su`, with the class path exports loaded
+  (the console starts before `derive_classpath`). A round trip: 1.5 s. Boot completion is
+  `sys.boot_completed` read over the console.
+* What still needs a host counterpart, and what answers it: U-Boot's verified boot asks the
+  oemlock channel (`hvc10`) whether the device is locked: `tools/oemlock.py` (8-byte header
+  protocol) answers "unlocked"; the sensors HAL waits on `hvc18/19` for Cuttlefish's
+  `sensors_simulator`, started standalone from the host package (`tools/sensors-sim.py`, config
+  paths moved into the run dir). Without it system_server blocks on `sensorservice`.
+  Weaver (`weaver.cf`) talks to `secure_env` on `hvc13`: with it, user unlock blocks and the
+  watchdog kills system_server after 188 s; the `vb` variant assembles with Weaver `none`.
+  Bluetooth's HAL needs netsim: without it the Bluetooth app crash-loops (no effect on boot);
+  `BT_OFF=1` at seasoning switches it off.
+* Network: `NET=sink`: the Wi-Fi card on a hub with the sink slot and `dhcp1.py`, the other two
+  cards dead.
+* Sample input: `SAMPLE=` becomes a read-only ext4 disk (`vdd`, like the Linux VM sandbox),
+  mounted and copied into Download over the console (`own-qemu.sh deliver`).
+* Results: after power-off the host reads the userdata straight from the run's disk
+  (overlay flattened in 3.2 s; `debugfs -c 'disk?offset=<userdata>'`): `/data/local/tmp`, the
+  marker file's contents, `/tombstones`. No guest cooperation, no `--use_overlay=false`.
+
+| own launcher, prepared image, `seasoned/vb`, nested | |
+|---|---|
+| boot to `sys.boot_completed` | **43.3–43.4 s** (Cuttlefish launcher with the same image: 79 s) |
+| watchdog kills | 0 (with host Weaver: 2) |
+| `ro.crypto.state` | `unsupported` |
+| Wi-Fi to the sink | connected in 7 s; DNS ×44 (www.google.com, connectivitycheck.gstatic.com, play.googleapis.com, time.android.com), 20 × HTTP, 10 × TLS, 2 × DoT at the sink |
+| PDF via read-only sample disk → Download → scan → helper | `pdf ok pages=1 rendered=1` |
+| host processes besides QEMU | conrelay.py, oemlock.py, sensors_simulator, dhcp1.py (with NET=sink) |
+
+The host's own QEMU (11.1.4) lacks `virtio-gpu-pci` until `qemu-hw-display-virtio-gpu-pci` is
+installed (Arch splits it from `qemu-hw-display-virtio-gpu`); until then the host package's QEMU
+10.2.90 runs on the host as is (`QEMU=…`, `QEMU_SHARE=…`).
+
+Not done yet: the own launcher inside FILia's jail (bubblewrap, seccomp, uid slot), the mobile
+link without the modem simulator (none under the own launcher: Wi-Fi only), the trigger step on
+the own launcher (kprobes over the console), a seasoned `vb` variant with `BT_OFF=1`.

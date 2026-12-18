@@ -132,10 +132,16 @@ Exit: the spike report (numbers, daemon list, device list, FBE result, network b
 > | 3. Security HALs in the guest | `--secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock` | proven |
 > | 4. Audio, display | audio `none`; virtio-gpu as in the spike | as in the spike |
 > | 5. Network | **phone scenario** (owner, 18 Dec 2026): the modem simulator's LTE link straight into a sink slot (sink with `SINK_SAMPLE_IPS=192.168.144.2` and DNS to any server caught), Ethernet dead, Android's network defaults kept; alternatively Ethernet + `tools/dhcp1.py` | **proven** (report section 14): 20 min, 0 restarts, every attempt at the sink, 0 on the host wire; Wi-Fi variant to do |
-> | 6. Control without adb | runner as root (userdebug); first adb/console from the runner, later an init service injected through the vendor ramdisk (`vendor_boot` repack, tools in the host package) | to do |
-> | 7. Helper app | an APK (Android SDK, not AOSP) or a dex run with `app_process`, installed at seasoning | to do |
+> | 6. Control without adb | the userdebug console shell on `hvc1` (`androidboot.console`, set in the bootconfig in place), held open by `tools/conrelay.py` | **proven** with the own launcher (report section 15) |
+> | 7. Helper app | a dex run with `app_process` (`helper/`, built from Ubuntu's open-source android.jar + dx), on the phone from the saved state | **proven**: PdfRenderer reaches pdfium |
 > | 8. Sensor | static binary pushed as root; BPF and BTF kprobes work under enforcing | proven in the spike |
 > | 9. Kept as on a phone | everything else stays stock; dm-verity is off (the cost of the in-place patch) | – |
+>
+> **Variant B (own QEMU) works** (report section 15): `vb-prepare.sh` turns a saved state into raw
+> disks, `own-qemu.sh` boots them with plain QEMU (43 s, no Cuttlefish launcher, no container),
+> sample via a read-only disk, Wi-Fi to the sink, results read by the host from the disk. Host
+> counterparts still needed: oemlock (FILia's `tools/oemlock.py`) and sensors (Cuttlefish's
+> `sensors_simulator`); Weaver off at assembly.
 >
 > Bundle size: one prebuilt (1.4 GB zip + 0.9 GB host package, 3.8 GB unpacked) plus the patched
 > `super.img` (1.9 GB), instead of ≈ 400 GB of AOSP source and build output.
