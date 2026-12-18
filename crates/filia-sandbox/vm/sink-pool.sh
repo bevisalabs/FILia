@@ -10,7 +10,8 @@
 # Env: FILIA_SINK_DIR (its folder, default ${TMPDIR:-/tmp}/filia-sink-$USER;
 #      not under /run/user: the sink's uid must be able to reach it),
 #      SINK_UIDSLOT (its host uid slot, default 65000; empty: the caller's uid),
-#      SINK_MAX_RUNS (500), SINK_MAX_AGE (s, 3600), VERSION/IMG as run-one.sh.
+#      SINK_MAX_RUNS (500), SINK_MAX_AGE (s, 3600), VERSION/IMG as run-one.sh,
+#      SINK_SAMPLE_IPS (extra sample addresses per slot, comma list).
 #
 # Layout (the sink QEMU never gets a folder it can write to that the host
 # trusts; review 18 Dec 2026, A1):
@@ -79,6 +80,10 @@ start() {
   fi
   mem=$((256 + 64 * slots))
   APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 filia.role=sink filia.slots=$slots"
+  # SINK_SAMPLE_IPS: more sample addresses per slot (comma list), e.g. 192.168.144.2 for an
+  # Android guest's mobile link (its gateway and DNS server are then the sink)
+  case ${SINK_SAMPLE_IPS:-} in '') ;; *[!0-9.,]*) echo "SINK_SAMPLE_IPS: IPv4 addresses, comma-separated" >&2; exit 2 ;;
+    *) APPEND="$APPEND filia.sample_ips=$SINK_SAMPLE_IPS" ;; esac
   DEVS="-device $SER $(console 0 io/control.log) $(console 1 io/dns.log) $(console 2 io/tcp.log) \
 -chardev socket,id=c3,path=/vm/sock/ctl.sock,server=on,wait=off -device virtconsole,chardev=c3,nr=3"
   i=0; while [ "$i" -lt "$slots" ]; do

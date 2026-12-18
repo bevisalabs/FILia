@@ -7,8 +7,12 @@
 # routes, nftables, dnsmasq and catch-all, so samples never reach each
 # other. In each slot:
 #   * every IPv4 address is the sink's (AnyIP; ARP answered for all of
-#     10.0.2.0/24), except the sample's own 10.0.2.15;
-#   * dnsmasq answers every DNS name with 10.0.2.1 and logs the query;
+#     10.0.2.0/24), except the sample's own 10.0.2.15 and any extra sample
+#     addresses in filia.sample_ips (comma list; e.g. an Android guest's
+#     mobile link, 192.168.144.2, whose gateway and DNS the sink then is);
+#   * dnsmasq answers every DNS name with 10.0.2.1 and logs the query, also
+#     for queries to any other server (UDP and TCP port 53 to any address are
+#     redirected to it: hard-coded resolvers such as 8.8.8.8 are caught);
 #   * every TCP connection (any address, any port but 53) is redirected to
 #     catchall.py, which logs the original target and the first bytes;
 #   * UDP other than DNS and everything else is seen in the captures.
@@ -20,6 +24,9 @@
 say() { echo "FILIA:$*" >/dev/hvc0; }
 arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^filia\.$1=//p" | head -1; }
 SLOTS=$(arg slots); case $SLOTS in ''|*[!0-9]*) SLOTS=1 ;; esac
+SAMPLE_IPS=$(arg sample_ips); case $SAMPLE_IPS in *[!0-9.,]*) SAMPLE_IPS= ;; esac
+EXTRA_ROUTES=""
+for a in $(echo "$SAMPLE_IPS" | tr ',' ' '); do EXTRA_ROUTES="$EXTRA_ROUTES ip route add $a/32 dev eth0 scope link;"; done
 for m in nf_tables nft_redir nft_chain_nat nf_nat nf_conntrack; do modprobe "$m" 2>/dev/hvc0 || say "error module $m"; done
 # no IPv6 of its own (the samples keep IPv6: their attempts stay visible)
 sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
@@ -49,7 +56,9 @@ slot_up() { # slot run
     ip route add local 0.0.0.0/0 dev lo
     ip route add local 10.0.2.0/24 dev lo
     ip route add 10.0.2.15/32 dev eth0 scope link
+    $EXTRA_ROUTES
     printf '%s\n' 'table ip filia_sink {' ' chain pre {' '  type nat hook prerouting priority dstnat;' \
+      '  iifname \"eth0\" udp dport 53 redirect to :53' '  iifname \"eth0\" tcp dport 53 redirect to :53' \
       '  iifname \"eth0\" tcp dport != 53 redirect to :9' ' }' '}' | nft -f -
   " 2>/dev/hvc0 || { say "error slot $i: network"; return 1; }
   ip netns exec "$ns" dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts --no-poll \

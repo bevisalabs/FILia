@@ -2,7 +2,7 @@
 # FILia Android spike, Phase A (reports/Android integration plan.md, A.2.1-A.2.9).
 #
 #   ./spike.sh [STEP...]       STEP: precheck netproof boot matrix resources parallel daemons
-#                              avx2 triggers crash observe disk network netsink all
+#                              avx2 triggers crash observe disk network netsink phone all
 #                              (default: precheck; "all" = everything in plan order)
 #
 # Everything runs in throwaway containers of the runner image
@@ -584,6 +584,83 @@ step_netsink() {
   local n hits=0; for n in $(awk '{print $3}' "$OUT/raw/sink-names.txt" | sort -u); do
     pcap_read hostcap.pcap | grep -qF " $n." && { echo "LEAK? $n"; hits=$((hits+1)); }; done > "$OUT/raw/host-leaks.txt"
   rep "$hits (must be 0)"; [ -s "$OUT/raw/host-leaks.txt" ] && code < "$OUT/raw/host-leaks.txt"
+}
+
+# The phone scenario (owner, 18 Dec 2026: preconfigured, near a real phone; a simulated mobile
+# connection that catches every attempt). The modem simulator stays on and presents an LTE
+# data connection; its card (hostnet0) is wired straight to a sink slot, and the RIL address
+# is Android's own (see PHONE_FLAGS below).
+# Ethernet (hostnet2) and hostnet1 are dead (link up, nothing behind it): a phone has no
+# Ethernet. Android's own defaults stay (Private DNS automatic, captive portal, NTP).
+# Timeline: boot, PHONE_IDLE min idle, the trigger step (all samples), idle until
+# PHONE_MINUTES. Needs SINK_DIR and the slot socket as for netsink.
+# Android keeps its own carrier defaults (192.168.144.2/30, gateway .1, DNS 8.8.8.8): overriding
+# them does not work (--extra_bootconfig_args ":=" lines land before Cuttlefish's defaults and the
+# kernel rejects the whole bootconfig, Android falls into recovery; androidboot.* on the kernel
+# command line lose against the bootconfig). The sink adapts instead: start it with
+# SINK_SAMPLE_IPS=192.168.144.2, so it is the gateway and catches DNS to 8.8.8.8.
+PHONE_FLAGS=()
+preconfigure() {   # light, realistic settings; Android's network defaults stay
+  sh_ 'setprop persist.sys.timezone Europe/Berlin; settings put system screen_off_timeout 1800000; svc power stayon true
+       settings put global auto_time 1; settings get global private_dns_mode; settings get global captive_portal_mode' 2>&1 | tr -d '\r' > "$OUT/raw/preconfigure.txt"
+}
+leak_check() {     # names the guest asked the sink for, looked up in the host capture
+  local n hits=0; for n in $(awk '{print $3}' "$OUT/raw/sink-names.txt" | sort -u); do
+    pcap_read hostcap.pcap | grep -qF " $n." && { echo "LEAK? $n"; hits=$((hits+1)); }; done > "$OUT/raw/host-leaks.txt"
+  rep "Host capture (all interfaces, DNS/DoT/NTP/mDNS, $(pcap_read hostcap.pcap | wc -l) packets): names the guest asked that appear on the host wire: $hits (must be 0)"
+  [ -s "$OUT/raw/host-leaks.txt" ] && code < "$OUT/raw/host-leaks.txt"
+}
+step_phone() {
+  local total="${PHONE_MINUTES:-20}" idle="${PHONE_IDLE:-5}"
+  rep "## Phone scenario: LTE (modem simulator) to FILia's sink, ${total} min, triggers after ${idle} min"; note_load
+  [ "$VMM" = qemu_cli ] || { rep "needs VMM=qemu_cli (netdev map, filter-dump)"; return; }
+  xr test -S /sink/slot.sock || { rep "no sink socket at /sink/slot.sock: skipped"; return; }
+  [ -n "${SINK_DIR:-}" ] && [ -f "$SINK_DIR/io/dns.log" ] || { rep "SINK_DIR not set: skipped"; return; }
+  stop_dev
+  printf 'hostnet0=sink\nhostnet1=dead\nhostnet2=dead\n' > "$OUT/qemu/net.map"; touch "$OUT/qemu/pcap.on"
+  local s0 t0 start; s0=$(wc -c < "$SINK_DIR/io/dns.log"); t0=$(wc -c < "$SINK_DIR/io/tcp.log")
+  capture_start hostcap "port 53 or port 853 or port 123 or port 5353"
+  boot phone "$VMM" "$CPUS" "$MEM" ${PHONE_FLAGS[@]+"${PHONE_FLAGS[@]}"}; rep "boot rc=$BOOT_RC ${BOOT_S}s"
+  if [ $BOOT_RC = 0 ]; then
+    start=$(date +%s)
+    adb root >/dev/null; sleep 5; reattach; preconfigure
+    rep "Preconfiguration (private_dns_mode, captive_portal_mode as found):"; code < "$OUT/raw/preconfigure.txt"
+    sh_ 'ip -br addr | grep -vE "DOWN|^lo|dummy"; ip route show table all | grep -E "default|10.0.2" | head -6; getprop gsm.operator.alpha; getprop gsm.network.type; getprop ro.boot.ril_ipaddr; getprop ro.boot.ril_dns' 2>&1 | tr -d '\r' > "$OUT/raw/phone-guest.txt"
+    rep "Guest network after boot:"; code < "$OUT/raw/phone-guest.txt"
+    sleep $(( idle*60 - ($(date +%s) - start) > 0 ? idle*60 - ($(date +%s) - start) : 0 ))
+    echo "$(date +%s) triggers start" >> "$OUT/raw/phone-timeline.txt"
+    [ "${PHONE_TRIGGERS:-1}" = 1 ] && step_triggers
+    echo "$(date +%s) triggers end" >> "$OUT/raw/phone-timeline.txt"
+    local left=$(( total*60 - ($(date +%s) - start) )); [ $left -gt 0 ] && sleep $left
+    rep "After ${total} min:"
+    { sh_ 'dumpsys connectivity | grep -E "^  NetworkAgentInfo" | grep -oE "ni\{[^}]*\}|created=[^ ]*|Policies : [A-Z_&]*" | paste - - - '
+      # dropbox survives the trigger step's logcat -c
+      echo "system_server crashes (dropbox): $(sh_ 'dumpsys dropbox' | grep -c 'system_server_crash')"
+      sh_ 'dumpsys dropbox --print system_server_crash' | grep -E 'Lost network stack|Exception' | head -3
+      echo "uptime: $(sh_ 'cut -d" " -f1 /proc/uptime' | tr -d '\r') s"; } 2>&1 | tr -d '\r' | code
+    sh_ 'logcat -d -b all' > "$OUT/raw/logcat-phone-end.txt" 2>&1
+  fi
+  stop_dev; rm -f "$OUT/qemu/pcap.on" "$OUT/qemu/net.map"; capture_stop hostcap
+  tail -c +$((s0+1)) "$SINK_DIR/io/dns.log" > "$OUT/raw/sink-dns.log"; tail -c +$((t0+1)) "$SINK_DIR/io/tcp.log" > "$OUT/raw/sink-tcp.log"
+  cp "$SINK_DIR/io/slot0.pcap" "$OUT/raw/sink-slot0.pcap" 2>/dev/null
+  rep "DNS names the guest asked the sink (count, name):"
+  grep -aoE 'query\[[A-Z0-9]+\] [^ ]+' "$OUT/raw/sink-dns.log" | awk '{print $1, $2}' | sort | uniq -c | sort -rn | head -40 | tee "$OUT/raw/sink-names.txt" | code
+  rep "TCP connections to the sink's catch-all, by target (count):"
+  grep -aoE 'to=[0-9.]+:[0-9]+' "$OUT/raw/sink-tcp.log" | sort | uniq -c | sort -rn | head -20 | code
+  rep "First request line per HTTP connection (decoded):"
+  grep -aoE 'first=[0-9a-f]+' "$OUT/raw/sink-tcp.log" | cut -d= -f2 | python3 -I -c 'import sys,collections
+c=collections.Counter()
+for h in sys.stdin:
+    b=bytes.fromhex(h.strip()[:200] if len(h.strip())%2==0 else h.strip()[:199])
+    l=b.split(b"\r\n")[0]
+    c[l.decode("latin1") if l[:4] in (b"GET ",b"POST",b"HEAD",b"PUT ",b"CONN") else ("TLS ClientHello" if b[:2]==b"\x16\x03" else "other")]+=1
+for k,v in c.most_common(15): print(v, k)' | code
+  local f; for f in "$OUT"/qemu/hostnet0-*.pcap; do [ -s "$f" ] || continue
+    rep "Sample end of the wire, LTE card ($(basename "$f")), destinations (src > dst, count):"
+    pcap_read "../qemu/$(basename "$f")" | awk '{print $3" > "$5}' | sed 's/\.[0-9]*\( >\)/\1/; s/:$//' | sort | uniq -c | sort -rn | head -25 | code
+  done
+  for f in "$OUT"/qemu/hostnet2-*.pcap; do [ -s "$f" ] && rep "Ethernet (dead) frames sent by the guest: $(pcap_read "../qemu/$(basename "$f")" | wc -l)"; done
+  leak_check
 }
 
 step_network() {     # A.2.9 phase 1 (no answers); phase 2 (FILia sink) is manual, see README

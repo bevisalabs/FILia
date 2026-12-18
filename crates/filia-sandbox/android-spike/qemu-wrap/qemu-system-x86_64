@@ -11,6 +11,7 @@
 #   QEMU hub joined to `-netdev stream` to the sink and to a DHCP-only responder
 #   (tools/dhcp1.py on /out/qemu/dhcp.sock, one lease 10.0.2.15). No user-mode
 #   network on that card; the other cards keep restrict=on.
+# - /out/qemu/net.map (see below): per card "sink" or "dead" (the phone scenario).
 REAL=/cf/bin/x86_64-linux-gnu/qemu/qemu-system-x86_64
 D=/out/qemu
 case " $* " in
@@ -18,14 +19,23 @@ case " $* " in
 esac
 SINKNET=""
 if [ -e "$D/sink.on" ] && [ -S /sink/slot.sock ]; then SINKNET=$(head -c 32 "$D/sink.on" | tr -cd 'a-z0-9'); SINKNET=${SINKNET:-hostnet2}; fi
-hub=()
+# /out/qemu/net.map: one "hostnetN=MODE" per line; MODE sink (straight -netdev stream to
+# /sink/slot.sock, no DHCP: for the mobile link, whose address comes from bootconfig) or
+# dead (an isolated hub port: link up, nothing behind it). Cards not named keep restrict=on.
+mode_of() { [ -f "$D/net.map" ] && sed -n "s/^$1=\([a-z]*\)\$/\1/p" "$D/net.map" | head -1; }
+hub=(); deadhub=20
 args=(); prev=""
 for a in "$@"; do
   if [ "$prev" = -netdev ]; then
     case "$a" in
       user,*)
         id=$(sed -n 's/.*\bid=\([^,]*\).*/\1/p' <<<"$a")
-        if [ -n "$SINKNET" ] && [ "$id" = "$SINKNET" ]; then
+        m=$(mode_of "$id")
+        if [ "$m" = sink ] && [ -S /sink/slot.sock ]; then
+          a="stream,id=$id,server=off,addr.type=unix,addr.path=/sink/slot.sock"
+        elif [ "$m" = dead ]; then
+          a="hubport,id=$id,hubid=$deadhub"; deadhub=$((deadhub + 1))
+        elif [ -n "$SINKNET" ] && [ "$id" = "$SINKNET" ]; then
           a="hubport,id=$id,hubid=7"
           hub=(-netdev stream,id=sinkn,server=off,addr.type=unix,addr.path=/sink/slot.sock -netdev hubport,id=hpsink,hubid=7,netdev=sinkn
                -netdev dgram,id=dhcpn,local.type=unix,local.path=$D/q-dhcp.sock,remote.type=unix,remote.path=$D/dhcp.sock -netdev hubport,id=hpdhcp,hubid=7,netdev=dhcpn)

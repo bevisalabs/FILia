@@ -118,6 +118,24 @@ original vbmeta's (`avbtool info_image`). Result: `ro.crypto.state=unsupported`,
 `--use_overlay=false` (to read the data image file on the host) still fails: Cuttlefish's crosvm
 block device cannot lock the file, under QEMU too.
 
+### Prepared image and the phone scenario
+
+`./prepare-image.sh` (after `./fetch.sh`) is the prototype of the Android sub-bundle's preparation:
+checks the downloads against the MANIFEST, unpacks `cf/`, makes `cf-filia/` (encryption off,
+vbmeta with verification disabled) and records the hashes in `cf-filia/FILIA-PREPARED`.
+
+The phone scenario (`spike.sh phone`): Cuttlefish's modem simulator presents its LTE/5G
+connection; its card goes straight to a FILia sink slot, Ethernet and the third card are dead.
+Android keeps its carrier defaults (192.168.144.2/30, gateway .1, DNS 8.8.8.8), the sink adapts:
+
+```sh
+export TMPDIR=~/.cache/filia/tmp; SD=$TMPDIR/filia-sink-$USER
+SINK_UIDSLOT= SINK_SAMPLE_IPS=192.168.144.2 ../vm/sink-pool.sh start 1
+CF=$PWD/cf-filia LAUNCH_EXTRA="--userdata_format=ext4 --data_policy=always_create --blank_data_image_mb=4096" \
+  SINK_DIR=$SD DOCKER_EXTRA="-v $SD/sock/slot0.sock:/sink/slot.sock" PHONE_MINUTES=20 ./spike.sh phone
+../vm/sink-pool.sh stop
+```
+
 ### Runner lessons (already handled in `runner/` and `spike.sh`)
 
 * `launch_cvd` reads `/proc/<ppid>/exe`: under `docker exec` it must run below a non-exec'ing shell.
