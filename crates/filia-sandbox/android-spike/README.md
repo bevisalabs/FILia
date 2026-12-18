@@ -90,6 +90,17 @@ guest boot-loops** (kernel panic → U-Boot → again; stopped by hand after 3 l
 * `spike.sh` now has a **CPU gate**: steps that boot are skipped when the host lacks
   movbe/bmi2/avx2 (`FORCE_CPU=1` overrides).
 
+### Second host (18 Dec 2026, Broadwell, nested KVM): the spike ran
+
+Everything booted; the measurements, the go/no-go and what Phase B must change are in
+[docs/research/Android Phase A spike 2026-12-18.md](../../../docs/research/Android%20Phase%20A%20spike%202026-12-18.md).
+Kit changes from that run: adb is attached by hand (`adb connect 127.0.0.1:6520`), `boot` no
+longer runs in a subshell, leftover launchers/VMMs are stopped before a launch, `--init` reaps
+zombie VMMs, per-run files live in RAM (`RAM=1`, tmpfs in the container), QEMU user-mode
+networks get `restrict=on`, crosvm runs without a network card
+(`LAUNCH_EXTRA="--device_external_network=tap --enable_tap_devices=false"`), new steps
+`netproof` and `netsink`, a kprobe-based trigger step and an in-guest raw-partition disk step.
+
 ### Runner lessons (already handled in `runner/` and `spike.sh`)
 
 * `launch_cvd` reads `/proc/<ppid>/exe`: under `docker exec` it must run below a non-exec'ing shell.
@@ -143,9 +154,20 @@ runner/build-runner.sh          # once, a few minutes
 ./spike.sh resources            # one boot: RSS, QEMU command line, devices, daemons
 ./spike.sh all                  # everything, in plan order (long, see below)
 NET=tap ./spike.sh network      # after `sudo modprobe tun`, Cuttlefish's own networking
+
+# as run on the second host: no network card for everything but the network steps
+NONET="--device_external_network=tap --enable_tap_devices=false"
+./spike.sh netproof                                   # QEMU, slirp restrict=on: proof first
+VMM=crosvm LAUNCH_EXTRA="$NONET" ./spike.sh netproof  # crosvm, no card
+LAUNCH_EXTRA="$NONET" ./spike.sh boot resources parallel triggers crash observe disk
+VMM=crosvm LAUNCH_EXTRA="$NONET" DAEMON_KILLS=0 MATRIX_VMMS=crosvm ./spike.sh daemons matrix
+# network with FILia's sink (vm/sink-pool.sh, one slot, the caller's own uid; no root)
+export TMPDIR=~/.cache/filia/tmp; SINK_UIDSLOT= ../vm/sink-pool.sh start 1
+SD=$TMPDIR/filia-sink-$USER; SINK_DIR=$SD DOCKER_EXTRA="-v $SD/sock/slot0.sock:/sink/slot.sock" ./spike.sh network netsink
+../vm/sink-pool.sh stop
 ```
 
-Steps: `precheck boot matrix resources parallel daemons avx2 triggers crash observe disk network`.
+Steps: `precheck netproof boot matrix resources parallel daemons avx2 triggers crash observe disk network netsink`.
 
 | Step | Plan | What it does |
 |---|---|---|
@@ -160,6 +182,8 @@ Steps: `precheck boot matrix resources parallel daemons avx2 triggers crash obse
 | observe | A.2.7 | adb root, SELinux, BTF, raw_syscalls/syscalls tracepoints, tools present, `bpf-probe` enforcing and permissive, avc count |
 | disk | A.2.8 | boots with f2fs and ext4 userdata (`--use_overlay=false`), crypto props, /data mount, fstab line, then reads the image from outside (debugfs -c / dump.f2fs / fsck.f2fs --dry-run) and checks whether a plaintext marker is visible |
 | network | A.2.9 | `NET_MINUTES`=10 min without answers (container `--network none`); slirp: pcaps from QEMU `filter-dump`; tap: tcpdump in the runner. Destinations and DNS names in the report |
+| netproof | – | before any trigger: host-network tcpdump on every host interface; host control fetch, then guest ICMP/TCP/UDP/DNS/IPv6 to public addresses; guest packets on the host wire must be 0 |
+| netsink | A.2.9 | Ethernet (`hostnet2`) through a QEMU hub to a slot of FILia's sink plus `tools/dhcp1.py` (one lease); sink DNS/TCP logs, both ends of the wire, and a host capture that must not contain any name the guest asked for |
 
 Not automated: the second half of A.2.9 (10 min **with the FILia sink** through a QEMU hub). It
 needs FILia's sink VM, which `spike.sh` must not touch while the Linux work runs. After the Linux

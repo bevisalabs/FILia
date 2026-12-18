@@ -66,6 +66,16 @@ not been measured on real samples. The evaluation corpus (TESTING.md part G, fil
 decides what stays. Kata Containers, its VM cache and HDD-scale scans have not run yet
 (TESTING.md parts C, D and E).
 
+**Android guests, Phase A (18 Dec 2026): go with conditions, pending owner decision.** Stock AOSP
+(Cuttlefish build 17174557, Android 17) on a nested Broadwell host: cold boot crosvm median 53 s
+(10/10), QEMU with per-run files in RAM about 80 s; ≈ 4.6 GiB host RAM per 4 GiB guest without a
+per-run `super.img` copy; MediaProvider scan and thumbnails reach the extractor, codecs and
+ImageDecoder without UI, **pdfium is not reached** (needs the helper app); tombstones and the crash
+buffer are visible; every Cuttlefish host daemon except the launcher's own plumbing is optional;
+userdata is unreadable from outside (metadata encryption plus FBE), so Phase B must turn both off;
+the guest userland needs x86-64-v3 (Haswell or newer). Conditions: Haswell+ analysis hosts, PDF via
+the helper app, per-run files in RAM. Report: [docs/research/Android Phase A spike 2026-12-18.md](research/Android%20Phase%20A%20spike%202026-12-18.md).
+
 ---
 
 ## 1. Goals and constraints

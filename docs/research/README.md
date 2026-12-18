@@ -11,3 +11,4 @@ when they were written (dates inside); the binding state is in ARCHITECTURE and 
 | [Sandbox load distribution](Sandbox%20load%20distribution.md) | Where a run's time goes; scheduler design and measurements (`vm/scheduler.py`) | 18 Dec 2026 |
 | [Android guests for the sandbox](Android%20guests%20for%20the%20sandbox.md) | Feasibility of Android guests (Cuttlefish, emulator, containers; Samsung parsers) | 17 Dec 2026 |
 | [Android integration plan](Android%20integration%20plan.md) | Phases A–D (D, Samsung, deferred by the owner); decisions; tests | 18 Dec 2026 |
+| [Android Phase A spike 2026-12-18](Android%20Phase%20A%20spike%202026-12-18.md) | Phase A measured on a Broadwell host: boot, RAM, host daemons, parser triggers, crashes, observation, encryption, network; go/no-go | 18 Dec 2026 |

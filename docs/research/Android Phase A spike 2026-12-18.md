@@ -1,0 +1,329 @@
+# Android Phase A spike, 18 Dec 2026 (stock AOSP, Cuttlefish)
+
+Phase A of [Android integration plan](Android%20integration%20plan.md) (A.0–A.3), run with the kit in
+`crates/filia-sandbox/android-spike/` on a development machine that is **not** a hardened FILia
+analysis host. Stock AOSP only (owner decision), no Samsung. No sudo was used, nothing on the host
+was changed (no sysctl, module, firewall or udev change). Only harmless files from
+`make-samples.sh` were opened; no malware, and no CVE PoC (no pre-fix build was downloaded, see 6).
+
+**Result: go, with conditions** (section 9). Recorded in ARCHITECTURE section 0.3 as pending owner decision.
+
+## 1. Host
+
+| | |
+|---|---|
+| CPU | Intel Xeon E5-2620 v4 (Broadwell), 20 vCPUs; `movbe`, `bmi2`, `avx2`, `vmx` present |
+| Virtualisation | the host is itself a KVM guest (nested KVM; `kvm_intel nested=Y`, shadow VMCS on); timings below are **nested** |
+| RAM / disk | 31 GiB, no swap; 124 GB disk with 21–46 GB free during the spike (less than the 100 GB the kit asks for; it was enough once the per-run files moved to RAM, section 3) |
+| OS | Arch Linux, kernel 7.3.9; Docker 29.10 usable without sudo; `/dev/kvm` usable by the user |
+| Other load | other containers run on this machine (load 3–9) |
+| Image | ci.android.com build **17174557**, `aosp-android-latest-release`, `aosp_cf_x86_64_only_phone-userdebug` (Android 17, SPL 2026-12-05, guest kernel 6.18.32 GKI); SHA-256 of both downloads equal to `PREBUILT-MANIFEST` |
+| Host packages | `cuttlefish-base`/`cuttlefish-user` **1.60.2** from upstream's apt channel (`DEBS=apt`); the source build was skipped |
+
+The first test host (Sandy Bridge) failed because the Android 17 userland is x86-64-v3 (evidence in
+the kit). Here **no SIGILL** appeared in any host tool (`--help` of every binary) or in any launch log.
+
+## 2. The guest never reaches the internet (proof)
+
+Two barriers, plus a check before the first trigger (`spike.sh netproof`):
+
+1. Every runner container runs with `docker --network none`: its only interface is `lo`, so no
+   VMM process in it has a route anywhere.
+2. **QEMU:** the wrapper `qemu-wrap/qemu-system-x86_64` adds `restrict=on` to every user-mode
+   netdev (Cuttlefish's three cards: `hostnet0` 192.168.144.0/24 mobile, `hostnet1` 10.0.1.0/24,
+   `hostnet2` 10.0.2.0/24 Ethernet). QEMU refuses an out-of-network `dns=` with `restrict=on`
+   (Cuttlefish sets `127.0.0.1` and `8.8.4.4`), so the wrapper drops `dns=`.
+   **crosvm:** Cuttlefish's "slirp" for crosvm is `passt` (outbound NAT), which was not used:
+   crosvm ran with `--device_external_network=tap --enable_tap_devices=false`, i.e. **no network
+   card at all**. The boot, trigger, crash, observation and disk measurements used no network on
+   either VMM; only the network measurement (section 8) had one.
+
+The check, on both VMMs: a host-network container of the runner image ran `tcpdump -i any` on
+every host interface (the real NIC `enp1s0` and all Docker bridges; no sudo), filtered on a
+control address and the test addresses. The host itself fetched `https://1.0.0.1` (control);
+then the guest tried ICMP, TCP 80/443 and UDP 53 to 9.9.9.10 and 149.112.112.10, a DNS name,
+slirp's host address (10.0.2.2:22) and IPv6 (2620:fe::10, `fec0::2`):
+
+| | QEMU, slirp `restrict=on` | crosvm, no card | QEMU, no card |
+|---|---|---|---|
+| guest result | `Network is unreachable` for every target; DNS `unknown host`; slirp host `Connection refused` | `Network is unreachable` | `Network is unreachable` |
+| host capture, control 1.0.0.1 | 21 packets | 24 | 24 |
+| host capture, guest targets (v4 and v6), tcp/853 | **0** | **0** | **0** |
+
+The host has no global IPv6 address, so IPv6 egress is impossible beyond the guest check. The
+network measurement with FILia's sink (section 8) adds the same proof with names: every DNS name
+Android asked the sink for was looked for in a capture of all host interfaces.
+
+## 3. Boot (A.2.1) and resources (A.2.2)
+
+Cold boot = `launch_cvd` start to `sys.boot_completed=1`, fresh userdata every time
+(`--resume=false`), 4 vCPUs / 4 GiB unless stated.
+
+**Per-run files on disk** (the kit's original layout, Cuttlefish default):
+
+| config | n | ok | first | median | worst | VMM RSS |
+|---|---|---|---|---|---|---|
+| QEMU (bundled 10.2.90), no NIC | 10 | 8 (+2 harness) | 251 s | 269 s | 409 s | 4.06 GiB |
+| crosvm, no NIC | 10 | **10** | 61 s | **53 s** | 61 s | 3.4–3.6 GiB |
+| crosvm 2 vCPU / 3 GiB | 3 | 3 | 70 | 69 | 70 | 3.0 GiB |
+| crosvm 2 vCPU / 4 GiB | 3 | 3 | 68 | 68 | 69 | 3.4 GiB |
+| crosvm 4 vCPU / 3 GiB | 3 | 3 | 54 | 54 | 54 | 3.0 GiB |
+| crosvm 4 vCPU / 4 GiB | 3 | 3 | 53 | 53 | 53 | 3.5 GiB |
+
+The two QEMU failures were the harness (a launch 0.2 s after the previous `stop_cvd`, before the
+old VMM had exited; fixed: `ensure_stopped`). No guest failed to boot. No boot of the series had a
+system_server crash.
+
+**Why QEMU was 5× slower:** Cuttlefish gives QEMU its guest RAM as a **file on disk**
+(`memory-backend-file,mem-path=…/qemu.mem,prealloc=on,share=on`), and the disk images are served
+by crosvm vhost-user block processes from files on disk. One instance had 2.0 GiB of dirty page
+cache. **Per-run files in RAM** (`RAM=1`, now the kit's default, on the owner's request: `/work`
+and `/var/tmp/cvd` as tmpfs inside the runner container, no host change):
+
+| config | n | ok | first | median | worst | VMM RSS |
+|---|---|---|---|---|---|---|
+| QEMU, no NIC | 10 | **10** | 83 s | **79 s** | 83 s | 4.06 GiB |
+| crosvm, no NIC | 10 | **10** | 53 s | **51 s** | 53 s | 3.5 GiB |
+| QEMU 2 vCPU / 3 GiB | 3 | 3 | 99 | 99 | 100 | 3.1 GiB |
+| QEMU 2 vCPU / 4 GiB | 3 | 3 | 105 | 103 | 105 | 4.1 GiB |
+| QEMU 4 vCPU / 3 GiB | 3 | 3 | 76 | 75 | 76 | 3.1 GiB |
+
+No failure and no system_server crash in these 29 boots. Two vCPUs cost about 25 s; 3 vs 4 GiB
+makes no difference to the boot time.
+
+Memory of one instance, 4 GiB guest:
+
+| | QEMU, files on disk | QEMU, files in RAM | crosvm (memfd guest RAM) |
+|---|---|---|---|
+| VMM RSS | 4.06 GiB (file-backed) | 4.14 GiB (shmem) | 3.68 GiB (shmem; only touched pages) |
+| anonymous memory, all host processes | ≈ 0.16 GiB | ≈ 0.14 GiB | ≈ 0.05 GiB |
+| container cgroup | 6.8 GiB (4.0 guest file + 2.8 page cache of images, 2.0 dirty) | **6.5 GiB**, dirty 0 (4.0 guest + 1.9 `super.img` copy + ≈0.4 overlay/sdcard) | 6.4 GiB (3.7 guest + page cache) |
+| what Phase B needs | – | ≈ **4.6 GiB** (no `super.img` copy: B opens it read-only) | – |
+
+Two instances in parallel: crosvm both up in 62 s (3.5 GiB VMM RSS each, cgroup 10.4 GB);
+QEMU with files on disk 671 s (cgroup 12 GB, 5 GB dirty); QEMU with files in RAM both up in **87 s** (cgroup 10.6 GiB for both, one shared `super.img` copy included, dirty 0).
+
+Early observations that matter for Phase B: with the container capped at 6 CPUs for 4 vCPUs plus
+the crosvm device processes, and other load on the host, one QEMU boot took 11.5 min with 8 soft
+lockups and two system_server restarts (PersistentDataBlockService init timeout). With the cap at
+10 CPUs this did not recur. Android does not tolerate vCPU starvation: give each guest real cores,
+no tight CFS quota.
+
+## 4. Host stack (A.2.3): command line, devices, daemons
+
+QEMU command line (full copy in the results, `raw/vmm-cmdline.txt`): `-machine pc,nvdimm=on`,
+`-cpu host`, `-accel kvm`, `-smp 4`, guest RAM `memory-backend-file … prealloc=on,share=on`,
+`-nodefaults`, VNC on 127.0.0.1, `-no-user-config`. Devices:
+
+| device | what for |
+|---|---|
+| `virtio-gpu-pci` (720×1348) | display; QEMU's VNC, no WebRTC under QEMU |
+| `virtio-serial-pci` + 31 `virtconsole` (hvc0–hvc30) | kernel log, logcat, keymaster/gatekeeper/keymint/oemlock/weaver fifos (secure_env), bt, gnss, location, uwb, nfc, sensors control/data; the rest `null` |
+| 3 × `vhost-user-blk-pci` | disks: os composite (`overlay.img`), persistent composite, `sdcard.img`, each served by a crosvm `devices --block` process |
+| `nvdimm` + 2 × `virtio-pmem-pci` | ramoops (pstore), access-kregistry, hwcomposer-pmem (2 MiB each) |
+| `vhost-user-vsock-pci` | vsock (adb, fastboot, bt/uwb via netsimd, keymint …) through `vhost_device_vsock` (user space; no kernel vhost) |
+| 3 × `virtio-net-pci` | user-mode networks (with a network only) |
+| `virtio-rng-pci`, `virtio-balloon-pci`, `virtio-mouse/keyboard-pci`, 2 × `vhost-user-input-pci` (switches, rotary), `AC97` (audio `none`), `qemu-xhci`, 2 × pflash (U-Boot) | |
+
+Host processes of one QEMU instance (RSS): QEMU; crosvm block ×3; netsimd; vhost_device_vsock;
+secure_env; casimir (+control); openwrt_control_server; screen_recording_server; gnss_grpc_proxy;
+echo_server; control_env_proxy_server; modem_simulator; sensors_simulator; 2 × cf_vhost_user_input;
+4 × socket_vsock_proxy; tcp_connector; logcat_receiver; kernel_log_monitor; tombstone_receiver;
+process_restarter; ≈ 9 log_tee; run_cvd ×2. crosvm adds `webRTC` (its display/input frontend).
+
+**Kill one at a time:** every kill (tombstone_receiver, logcat_receiver, kernel_log_monitor,
+log_tee, socket_vsock_proxy, modem_simulator, openwrt_control_server, secure_env, netsimd,
+process_restarter) took the **whole device down**: `run_cvd`'s process monitor stops everything
+when any monitored process exits ("Stopping all monitored processes due to unexpected exit of
+critical process"). Under stock `run_cvd` every started daemon is therefore critical; what Android
+needs is shown by the launch flags instead (one boot each):
+
+| launch flags | QEMU | crosvm |
+|---|---|---|
+| `--enable_modem_simulator=false` | boots (208 s, disk layout) | boots (55 s) |
+| `--secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock` | boots | boots |
+| `--enable_wifi=false` | boots | boots |
+| `--enable_minimal_mode=true` | boots | boots |
+| `--enable_kernel_log=false` | **launch never completes** (timeout) | **fails** |
+| all of: modem off, wifi off, minimal mode, host bluetooth off, audio off, keymint/gatekeeper in the guest | (harness: lock of the timed-out launch) | **boots (53 s)** |
+
+So: radio, Wi-Fi (OpenWRT), Bluetooth/netsim, audio, the secure_env keymint/gatekeeper and
+WebRTC are all optional for Android. `kernel_log_monitor` is needed only by the launcher (it
+watches the kernel log for `VIRTUAL_DEVICE_BOOT_COMPLETED`); Phase B replaces it by FILia's own
+console. adb needs vsock plus `socket_vsock_proxy`, and the container's adb server must be
+attached by hand (`adb connect 127.0.0.1:6520`; cvd 1.60 does not).
+
+## 5. Triggers (A.2.5): which processes read each file
+
+Method: kprobes with BTF-typed arguments (`CONFIG_PROBE_EVENTS_BTF_ARGS=y`) on `vfs_read`,
+`vfs_iter_read` and `do_mmap`, filtered on the file name, in a private tracefs instance with tgid,
+as root in the guest. This also sees parsers that only receive an fd over binder. (The kit's
+perfetto capture did not work: this kernel has no `android_fs` tracepoints, `sched` events failed
+to set up, and `adb push` leaves the data in the page cache.) Three phases per file, each traced
+separately: media scan (`content call … scan_file`), thumbnail through MediaProvider
+(`content read …/images|video/media/<id>/thumbnail`, `…/audio/media/<id>/albumart`), VIEW intent
+(`am start -W -a VIEW`). crosvm; the same files on QEMU gave the same readers (7 files checked).
+
+| file | scan: readers (events) | thumbnail via MediaProvider: result, readers | VIEW handler | VIEW: readers |
+|---|---|---|---|---|
+| sample.png | MediaProvider(19) | 11887 B, MediaProvider(24) | Gallery3D GalleryActivity | Gallery3D(3) |
+| sample.webp | MediaProvider(11) | 11674 B, MediaProvider(9) | Gallery3D GalleryActivity | Gallery3D(3) |
+| sample.heic | MediaProvider(80) | 11603 B, mediaserver(5) MediaProvider(4) drmserver(1) | Gallery3D GalleryActivity | none |
+| sample.avif | MediaProvider(79) | 11313 B, MediaProvider(4) mediaserver(3) drmserver(2) | Gallery3D GalleryActivity | Gallery3D(3) |
+| sample_exif.jpg | MediaProvider(4) | 11541 B, MediaProvider(17) | Gallery3D GalleryActivity | Gallery3D(50) |
+| sample_h264.mp4 | mediaserver(160) MediaProvider(99) drmserver(2) | 11915 B, mediaserver(83) drmserver(1) servicemanager(1) | Gallery3D MovieActivity | none |
+| sample_hevc.mp4 | mediaserver(98) MediaProvider(63) drmserver(2) | 11917 B, mediaserver(52) drmserver(1) | Gallery3D MovieActivity | none |
+| sample_vp9.mkv | mediaserver(72) drmserver(1) MediaProvider(1) | 11916 B, mediaserver(146) drmserver(1) | none | – (no handler) |
+| sample.mp3 | drmserver(1) mediaserver(1) MediaProvider(1) (media id not ready in time, see text) | not run | Music AudioPreview (disk-layout run) | not run |
+| sample.flac | mediaserver(31) drmserver(1) MediaProvider(1) | 0 B, mediaserver(31) drmserver(1) | Music AudioPreview | media.extractor(76) drmserver(2) |
+| sample.pdf | none | – | none | – (no handler) |
+| sample.zip | none | – | none | – (no handler) |
+
+`MediaProvider` = `com.android.providers.media.module`; `mediaserver` hosts
+MediaMetadataRetriever, which runs the extractor and the decoders for scan metadata and thumbnails.
+Notes: for MP4/HEIC the VIEW activity read nothing new in its 15 s window (Gallery shows the cached
+thumbnail until playback is started by hand); FLAC has no embedded art (albumart 0 B, the file was
+still parsed by `mediaserver`); for MP3 the scan had not yet given a media id when the script
+queried it (the script now polls for up to 30 s), the earlier run without kprobes saw `mediaserver`
+and MediaProvider on it and Music's AudioPreview as VIEW handler. Thumbnails of 11–12 KB were produced for
+every image and video (JPEG/PNG/WebP decoded inside MediaProvider with ImageDecoder; HEIC, AVIF
+and every video through `mediaserver`, i.e. MediaMetadataRetriever → extractor → codec). Logcat
+of the disk-layout run shows `CCodec`/`Codec2`/`C2SoftMp3` and `makeExtractor` lines. **No process
+read the PDF or the ZIP**, and there is **no VIEW handler** for PDF, ZIP or MKV on this image:
+pdfium/PdfRenderer is not reachable without an app.
+
+During one trigger run system_server restarted once ("Too many Binders sent to SYSTEM" →
+`com.android.networkstack.process` killed → "Lost network stack" → system_server crash), with no
+network card. It did not lose any trigger result, but Phase B must not churn the network stack.
+
+## 6. Crashes (A.2.6)
+
+`kill -SEGV` of a control process and of `media.extractor`: a tombstone in `/data/tombstones`
+within 10 s each (text plus `.pb`), a crash-buffer entry with registers and backtrace (`F DEBUG`),
+and dropbox `SYSTEM_TOMBSTONE` entries; init restarted `media.extractor`. The crash pipeline
+works unchanged. **WebP PoC (CVE-2023-4863): not run.** The only pre-fix build found
+(`aosp-android13-gsi` 17257712, SPL 2022-08-05) needs ≈ 14 GB unpacked plus run space, more
+than this machine's free disk at the time; no PoC file was downloaded.
+
+## 7. Observation (A.2.7) and disk (A.2.8)
+
+* `adb root` works (userdebug), SELinux enforcing, `/sys/kernel/btf/vmlinux` present (7.3 MB),
+  `raw_syscalls` present, per-syscall `syscalls:*` **absent** (`FTRACE_SYSCALLS` off), 139 event
+  groups; `bpftool`, `strace`, `perfetto`, `simpleperf` on the image.
+* A minimal static BPF program (tracepoint on `raw_syscalls/sys_enter` + array map,
+  `tools/bpf-probe`) loads as root **under enforcing** (≈ 128k events/s) and with `setenforce 0`
+  (≈ 141k); 0 avc denials. kprobes with BTF arguments work as root under enforcing (section 5).
+* **Encryption:** `ro.crypto.state=encrypted`, `ro.crypto.type=file`, metadata encryption on.
+  userdata (`/dev/block/vda11`) is under dm `default-key` (aes-xts-plain64, whole partition),
+  with FBE on top (`aes-256-xts` contents, `aes-256-hctr2`/`cts` names, inlinecrypt). Every
+  fstab variant (f2fs/ext4 × cts/hctr2) has `fileencryption=` and `keydirectory=`.
+  The outside view (the raw partition, read as root in the guest; the same bytes a host-side
+  reader of the image file gets) for **both f2fs and ext4**: `file` says `data`, `dumpe2fs` and
+  `debugfs -c` find **no superblock**, a 64-line plaintext marker and a file name were found
+  neither there nor on the dm-decrypted device (FBE also encrypts contents). Nothing on userdata
+  is readable from the host. (`--use_overlay=false`, to read the image file directly on the host,
+  fails with crosvm: "failed to lock file".) The Rust ext4 reader does not exist yet.
+
+## 8. Network (A.2.9)
+
+QEMU, files in RAM, 10 min each; QEMU `filter-dump` captures on every card (the sample end of
+the wire). Android's own traffic, no app started.
+
+**Phase 1: no answers** (slirp `restrict=on` on all three cards, container without network).
+Android uses its **mobile data link** (`hostnet0`, the modem simulator's LTE, "akcell.mobi") as
+the default network, not Ethernet:
+
+| card | what Android sent in 10 min |
+|---|---|
+| `hostnet0` (LTE, 192.168.144.2) | 176 DNS queries to **8.8.8.8:53** (www.google.com A/AAAA 86, connectivitycheck.gstatic.com 70, play.googleapis.com 20), 11 TCP SYN to 8.8.8.8:443, 1 to 8.8.8.8:853 (Private DNS); the only packet back was a TCP RST with TTL 255, IP id 0: made by slirp itself for the refused connection |
+| `hostnet2` (Ethernet, 10.0.2.15 from slirp's DHCP) | mDNS (224.0.0.251/ff02::fb), IGMP/MLD, router solicitations; no unicast |
+| `hostnet1` | IPv6 link-local housekeeping only |
+
+**Phase 2: with FILia's sink.** `vm/sink-pool.sh start 1` ran without root (one slot, the caller's
+own uid instead of a subordinate uid: spike only). The Ethernet card (`hostnet2`) became a port of
+a QEMU hub joined to `-netdev stream` to the sink's slot socket (bind-mounted into the runner) and
+to `tools/dhcp1.py` (DHCP only, one lease: 10.0.2.15/24, router and DNS 10.0.2.1 = the sink). The
+other two cards kept `restrict=on`. Android took the lease at once; Ethernet was evaluated but
+**not validated** (the sink answers `generate_204` with an empty 200, and the HTTPS probes fail),
+so the portal checks kept coming back. The LTE link stayed up beside it, stayed the primary
+network, and repeated its phase-1 pattern into slirp.
+
+| what | seen |
+|---|---|
+| DNS to the sink | www.google.com ×19, connectivitycheck.gstatic.com ×19, time.android.com ×4, play.googleapis.com ×3 |
+| HTTP to the sink's catch-all (port 80) | `GET /generate_204` and `GET /gen_204` (captive-portal checks); intervals doubling from 1 s to 256 s |
+| TLS to 443 | ClientHellos (SNI in the catch-all's first bytes), with each portal check |
+| DoT to 853 | 6 connections (Private DNS "automatic") |
+| NTP | 4 packets to 10.0.2.1:123 (time.android.com) |
+| local | mDNS, ARP, IGMP/MLD |
+| both ends of the wire | 529 frames at the sample end, 480 at the sink end; the hub also carries the DHCP port, so the counts cannot match; a frame-by-frame comparison (`net-report.sh`) was not run for this hub layout |
+
+So the first "always" list for the baseline: DNS for those four names, HTTP `generate_204`/`gen_204`,
+TLS to 443 with them, DoT on 853, NTP, mDNS; plus the LTE link's own DNS to 8.8.8.8 while a modem
+exists.
+
+**No leak:** during phase 2 a host-network container captured DNS, DoT, NTP and mDNS on every host
+interface (310 packets: the host's own resolver, mDNS of the LAN, and NTP of another container on
+this machine, `timecassie` at 10.10.6.2). **None of the names Android asked the sink for appears
+there (0).** The no-internet check of section 2 ran again before phase 1 with the same result
+(control 21 packets, guest targets 0).
+
+## 9. Go / no-go (A.3)
+
+| Criterion | Go | Conditional | No-go | Measured | Verdict |
+|---|---|---|---|---|---|
+| Nested cold boot | ≤ 5 min, ≥ 9/10 | 5–10 min | > 10 min or < 8/10 | crosvm 10/10 + 12/12, median 53 s, worst 70 s; QEMU with files in RAM 10/10 + 9/9, median 79 s, worst 105 s (2 vCPUs); QEMU on disk 8/10 (2 harness), median 269 s | **Go** |
+| RAM (4 GiB guest) | ≤ 5 GiB host RSS | ≤ 6 GiB | more | crosvm 3.7 GiB VMM + 0.05 GiB other anon; QEMU in RAM 4.3 GiB without the `super.img` copy (6.5 GiB cgroup with it) | **Go** (Phase B without per-run `super.img` copy) |
+| Triggers reach native parsers | extractor, codec, ImageDecoder, pdfium for each type | some types only | none without the UI | extractor + codec (video, audio, HEIC/AVIF), ImageDecoder (images) without UI; **pdfium not reached**, ZIP not opened, no VIEW for MKV/PDF/ZIP | **Conditional**: PDF needs the helper app (PdfRenderer) |
+| Crash visible | tombstone + crash buffer | – | not visible | both, ≤ 10 s, plus dropbox | **Go** |
+| Host daemons | only ones that can live in the guest | modem needed but stub-able | WebRTC/display mandatory | modem, Wi-Fi, BT, audio, secure_env optional; no WebRTC under QEMU; only the launcher's kernel-log monitor and vsock/adb plumbing | **Go** |
+| CPU | guest fine | host tools fail, not needed in B | guest needs AVX2 | guest userland is x86-64-v3 (MOVBE, BMI2, AVX2); fine on Broadwell, impossible on Sandy Bridge | **Requirement**: analysis hosts must be Haswell or newer |
+
+**Recommendation: go to Phase B**, with these conditions: analysis hosts are Haswell or newer;
+PDF coverage comes from the helper app; per-run files in RAM.
+
+## 10. What Phase B must change, from these results
+
+1. **Encryption off, ext4 userdata** (B.3): confirmed necessary. Both layers must go: remove
+   `fileencryption=` **and** `keydirectory=` (metadata encryption, dm-default-key) from the fstab.
+2. **Everything per run in RAM:** guest RAM as `memory-backend-memfd` (not a file on disk);
+   per-run disks (overlay/userdata/sdcard) on tmpfs or as qcow2 overlays in RAM; `super.img`,
+   `system`, `vendor` shared **read-only** between runs (no 1.9 GB copy per run). Budget ≈ 4.6 GiB
+   per 4 GiB guest; a 3 GiB guest boots as fast (crosvm 54 s at 4 vCPUs).
+3. **No Cuttlefish host daemons:** modem off (no radio), Wi-Fi off (no OpenWRT VM, no wmediumd),
+   Bluetooth/UWB/NFC off (no netsimd, casimir), audio `none`, keymint/gatekeeper in the guest,
+   no WebRTC, no gnss/sensors/screen-recording servers. Boot detection and control on FILia's own
+   console (hvc) instead of `kernel_log_monitor` and adb over vsock.
+4. **Own QEMU (variant B) is viable:** the bundled QEMU boots in 79 s (4 vCPUs) to 103 s (2 vCPUs) with per-run
+   files in RAM. The device list in section 4 is the starting point; drop the 26 unused
+   virtconsoles, pmem/nvdimm except ramoops, input, balloon, xhci, AC97.
+5. **CPU:** x86-64-v3 guest; real cores per vCPU, no tight CPU quota (starvation gave soft lockups
+   and system_server restarts).
+6. **Triggers:** the helper app must call PdfRenderer (no handler on the image) and open types
+   without a VIEW handler (MKV, ZIP members); MediaProvider scan + thumbnail URIs cover images,
+   video and audio without UI.
+7. **Sensor:** no `syscalls:*` tracepoints: the aya sensor uses `raw_syscalls` plus kprobes; BTF
+   is present, so typed kprobe arguments (file names on `vfs_read`/`do_mmap`) give per-file reader
+   attribution. BPF loads as root under enforcing SELinux.
+8. **Network:** the sink needs DHCP with exactly one lease (prototype `tools/dhcp1.py`, plan
+   0.3 item 6); with a modem Android prefers LTE and sends DNS to 8.8.8.8 regardless of the Ethernet card, so B must remove the radio (no mobile link) for the sink to see everything; Private DNS should be off or the sink must answer DoT, otherwise every name lookup has an extra 853 leg. The "always" list in section 8 is the starting baseline.
+9. **Stability:** watch for system_server restarts (NetworkStack binder overload); a run with one
+   must be reported, not silently accepted.
+
+## 11. Kit changes made during the spike
+
+`spike.sh`: adb attach by hand (`adb connect 127.0.0.1:6520+N` after every boot and `adb root`);
+`boot` no longer runs in a subshell (it lost `BOOT_RC`/`SERIAL`, so every boot looked failed);
+`ensure_stopped` (VMM and launcher leftovers); `docker run --init` (zombie VMMs); parallel needs
+one `--system_image_dir` per instance; `vmm_pid` by largest RSS; RSS split anon/file/shmem and the
+cgroup; `netproof` and `netsink` steps; kprobe-based trigger step with thumbnail phase; crash step
+with a control process and polling; disk step reading the raw partition in the guest; `RAM=1`
+(tmpfs), `LAUNCH_EXTRA`, `DAEMON_KILLS`, `MATRIX_VMMS`, `SAMPLES`; `DOCKER_CPUS` 10.
+`qemu-wrap`: `restrict=on`, `dns=` dropped, hub mode for the sink. New `tools/dhcp1.py`.
+
+## 12. Root commands
+
+None were needed. Host changes that would only be needed for modes not used here: `modprobe tun`
+(Cuttlefish's tap networking) and `modprobe vhost_vsock` (kernel vsock), see the kit README;
+`tcpdump` is not installed on the host (host-check FAIL), the spike read captures with the
+runner image's tcpdump instead.

@@ -2,7 +2,7 @@
 
 **Owner decision (18 Dec 2026): stock Android (AOSP) first, no Samsung specifics.** Phase D (vendor codecs) is deferred until the owner asks for it; Phases A–C cover stock AOSP only.
 
-Status: plan only, made 18 Dec 2026 from `docs/research/Android guests for the sandbox.md`, `docs/ANALYSIS-HOST.md`, the `crates/filia-sandbox/vm/` prototype, AGENTS.md, ARCHITECTURE.md section 0 and ROADMAP.md. Nothing is built yet.
+Status: **Phase A done 18 Dec 2026** on a Broadwell host (nested KVM): result go with conditions, **pending owner decision** (report: [Android Phase A spike 2026-12-18](Android%20Phase%20A%20spike%202026-12-18.md); ARCHITECTURE section 0.3). Phases B–D not started. Plan made 18 Dec 2026 from `docs/research/Android guests for the sandbox.md`, `docs/ANALYSIS-HOST.md`, the `crates/filia-sandbox/vm/` prototype, AGENTS.md, ARCHITECTURE.md section 0 and ROADMAP.md.
 
 Findings while reading that shape the plan:
 
