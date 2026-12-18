@@ -322,6 +322,12 @@ against the manifest and uses it for that run only, from a temporary folder; not
 installed. A folder there is used as another model folder; `inspect.models_manifest` checks a
 bundle against your own manifest. Both are part of the stored configuration of a result.
 
+`bundle` asks in a terminal which **types** to include (e.g. `watermark-decoder`,
+`steganalysis`, `yara-rules`; each with its number of entries, size and licence classes), then
+asks for each licence; `--types watermark-decoder,steganalysis` chooses without asking. Every
+entry has a licence class: `permissive`, `non-commercial` or `unlicensed`. The last two are
+offered for your own investigation (owner decision, 18 Dec 2026), shown with a warning, and
+must never be used in a paid or hosted service. `filia models list` shows type and class.
 `bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
 company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
 `--manifest FILE` uses your own list instead of the one built into FILia (same format as
@@ -334,8 +340,26 @@ built-in [yara-x](https://github.com/VirusTotal/yara-x) engine on every inspecte
 file inside it; a match is finding FM-080. Without installed rule sets nothing changes. The scan
 setting is `[inspect.yara]`: `enabled` (default `true`) and `rulesets` (installed ids to use;
 `[]` = every installed one; a named set that is missing or changed stops the scan before it
-starts). The engine is the cargo feature `yara` (on by default). The built-in manifest is still
-empty: no rule set has finished the licence review yet.
+starts). The engine is the cargo feature `yara` (on by default). The built-in manifest lists no
+YARA rule set yet: none has finished the licence review.
+
+#### Quick start: watermark detectors
+
+The built-in manifest lists a first set of open watermark decoders (type `watermark-decoder`):
+Adobe TrustMark (four ONNX decoders, MIT), invisible-watermark (the DWT-DCT marks of Stable
+Diffusion 1.x, 2.x and SDXL, MIT), Meta Video Seal 1.0 (MIT) and the Stable Signature extractor
+(CC-BY-NC-4.0, class `non-commercial`). They run only inside the sandbox VM (`watermark` tool,
+Linux analysis host), never on the host:
+
+```sh
+filia models bundle --types watermark-decoder --out wm.tar   # online; asks for each licence
+filia models install wm.tar                                    # on the analysis host, offline
+crates/filia-sandbox/vm/run-one.sh photo.jpg watermark jpg     # one JSON line per detector
+```
+
+A detected watermark is neutral information while only its presence is known; a decoded payload
+is shown with its bits and rated by what it reveals. Details, the image build and the results on
+marked and unmarked test images: [docs/SANDBOX.md](docs/SANDBOX.md#quick-start-watermark-detectors).
 
 Files are inspected in parallel: `performance.threads` (default: number of CPUs), and
 `performance.split_rules = true` also spreads the rules of one file over the threads, for

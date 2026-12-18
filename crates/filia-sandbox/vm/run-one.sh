@@ -1,11 +1,20 @@
 #!/bin/sh
 # Opens one file with one program in a fresh, single-use VM (prototype).
 #   run-one.sh SAMPLE TOOL [TYPE]      TOOL: bsdtar 7z unzip unrar open probe
+#                                            watermark (the installed watermark
+#                                            detectors, wm-detect)
 #                                            netprobe (a test program)
 # Env:
 #   VERSION            installed image (default dev); IMG overrides the folder
 #   MACHINE            microvm (default) or q35
-#   MEM, TIMEOUT       guest MiB (1024; 2560 for "open"), time limit in s (300)
+#   MEM, TIMEOUT       guest MiB (1024; 2560 for "open" and "watermark"), time limit in s
+#                      (300; 900 for "watermark": PyTorch on one vCPU is slow)
+#   MODELS=DIR         with TOOL=watermark: the installed models folder
+#                      (`filia models install`; default $FILIA_MODELS or
+#                      ~/.local/share/filia/models). It reaches the guest as a
+#                      read-only ext4 disk built for this run.
+#   WMTYPES=t1,t2      with TOOL=watermark: only detectors of these types
+#                      (default: every installed one)
 #   UIDSLOT=n          run QEMU as a host uid of its own: subordinate uid
 #                      base+n-1 (needs /etc/subuid, newuidmap). Without it
 #                      QEMU runs as the calling user.
@@ -44,6 +53,10 @@ case $TYPE in ''|*[!a-z0-9]*) echo "TYPE: [a-z0-9] only" >&2; exit 2 ;; esac
 [ ${#TYPE} -le 16 ] && [ ${#TOOL} -le 32 ] || { echo "TOOL or TYPE too long" >&2; exit 2; }
 # "open" runs every viewer of a type, headless browsers included: 2.5 GiB
 [ "$TOOL" = open ] && MEM=${MEM:-2560}
+# the watermark detectors load PyTorch and models of up to a few hundred MB
+[ "$TOOL" = watermark ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-900}
+WMTYPES=${WMTYPES:-}
+case $WMTYPES in *[!a-z0-9,-]*) echo "WMTYPES: [a-z0-9,-] only" >&2; exit 2 ;; esac
 MEM=${MEM:-1024}; TIMEOUT=${TIMEOUT:-300}
 case $MEM$TIMEOUT in *[!0-9]*) echo "MEM, TIMEOUT: numbers" >&2; exit 2 ;; esac
 . "$HERE/vmlib.sh"
@@ -84,6 +97,16 @@ truncate -s 20G "$W/results.raw"
 for f in control trace output debug; do : >"$W/$f.log"; done
 prepare_dir "$W"
 VMFILES="$W/scratch.ext4 $W/results.raw $W/control.log $W/trace.log $W/output.log $W/debug.log"
+# The models disk (TOOL=watermark): the installed models folder as a
+# read-only ext4 image, made here from the host's folder (the guest checks
+# every file's SHA-256 against installed.toml again before using it).
+if [ "$TOOL" = watermark ]; then
+  MODELS=${MODELS:-${FILIA_MODELS:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/models}}
+  [ -f "$MODELS/installed.toml" ] || { echo "no installed models in $MODELS (filia models bundle --types watermark-decoder --install)" >&2; exit 2; }
+  msize=$(( $(du -sbL "$MODELS" | cut -f1) / 1048576 * 11 / 10 + 32 ))M
+  mkfs.ext4 -q -F -O ^has_journal -L filia-models -d "$MODELS" "$W/models.ext4" "$msize"
+  chmod 0444 "$W/models.ext4"
+fi
 
 # --- the network: always on (NET=0 only for diagnosing) -------------------------
 NET=${NET:-1}
@@ -176,6 +199,8 @@ fi
 # --- the sample VM -------------------------------------------------------------
 # shellcheck disable=SC2086
 slot_files "${UIDSLOT:-}" $VMFILES
+MODELDISK=""
+[ "$TOOL" = watermark ] && MODELDISK="$(disk models /vm/models.ext4 on)"
 BINDS="--ro-bind $W/sample.raw /vm/sample.raw --bind $W/scratch.ext4 /vm/scratch.ext4 \
 --bind $W/results.raw /vm/results.raw --bind $W/control.log /vm/control.log \
 --bind $W/trace.log /vm/trace.log --bind $W/output.log /vm/output.log --bind $W/debug.log /vm/debug.log"
@@ -190,10 +215,14 @@ HARDEN=${HARDEN-"ia32_emulation=0 vsyscall=none slab_nomerge init_on_alloc=1 ran
 APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 $HARDEN \
 filia.len=$LEN filia.type=$TYPE filia.tool=$TOOL filia.timeout=$TIMEOUT"
 [ -n "${DEBUG:-}" ] && APPEND="$APPEND console=ttyS0"
+if [ "$TOOL" = watermark ]; then
+  BINDS="$BINDS --ro-bind $W/models.ext4 /vm/models.ext4"
+  APPEND="$APPEND filia.models=1${WMTYPES:+ filia.wmtypes=$WMTYPES}"
+fi
 # diagnostic switches for init (DBG="hide=0 sysctl=0 nosuid=0")
 for d in ${DBG_INIT:-}; do case $d in hide=0|sysctl=0|nosuid=0) APPEND="$APPEND filia.dbg_$d" ;; *) echo "DBG_INIT: hide=0 sysctl=0 nosuid=0" >&2; exit 2 ;; esac; done
 [ -n "${TRACE:-}" ] && { [ "$TRACE" = strace ] || { echo "TRACE: strace or empty" >&2; exit 2; }; APPEND="$APPEND filia.trace=strace"; }
-DEVS="$(disk sample /vm/sample.raw on) $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) \
+DEVS="$(disk sample /vm/sample.raw on) $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) $MODELDISK \
 -device $SER $(console 0 control.log) $(console 1 trace.log) $(console 2 output.log)"
 if [ "$NET" = 1 ]; then
   BINDS="$BINDS --bind $W/sample.pcap /vm/sample.pcap --bind $WIRE /vm/wire.sock"
@@ -252,6 +281,14 @@ echo "== control (kernel messages and FILIA: lines from init)"
 tr -d '\r' <"$W/control.log" | head -20 | cat -v
 echo "== program output (escaped, first 20 lines)"
 head -20 "$W/output.log" | cat -v
+if [ "$TOOL" = watermark ]; then
+  # the detectors' JSON lines, read in the parser jail (written in the VM)
+  echo "== watermark detectors (wm-report.py)"
+  : >"$W/items.wm"
+  parse_jail --ro-bind "$HERE/wm-report.py" /wm-report.py --ro-bind "$W/output.log" /o.log \
+    --bind "$W/items.wm" /items -- /usr/bin/python3 -I /wm-report.py /o.log /items
+  cat "$W/items.wm" >>"$W/items.run"
+fi
 echo "== results (tar listing, read in the parser jail)"
 parse_jail --ro-bind "$W/results.raw" /r.tar -- /usr/bin/tar -tvf /r.tar 2>&1 | head -20 | cat -v
 if [ -n "${OUTDIR:-}" ]; then

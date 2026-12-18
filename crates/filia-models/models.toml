@@ -12,7 +12,16 @@
 # Fields per [[model]]:
 #   id               stable id, used by --only and in reports
 #   role             which optional add-on uses it: "yara-rules" (YARA rule sets for the
-#                    optional yara-x engine), later "type-detection" (Magika), "llm-explain", …
+#                    optional yara-x engine); the watermark detectors of the sandbox's
+#                    `watermark` tool: "trustmark", "invisible-watermark", "videoseal",
+#                    "stable-signature" (the detector code in the image picks the entry by
+#                    role); later "type-detection" (Magika), "llm-explain", …
+#   category         the type `filia models bundle` offers as a choice ("watermark-decoder",
+#                    "steganalysis", "yara-rules", …); default: the role
+#   licence_class    "permissive" (default), "non-commercial" or "unlicensed". The owner allows
+#                    the last two (18 Dec 2026) as optional entries for one's own
+#                    investigation; they are shown with a warning and never used in a paid or
+#                    hosted service.
 #   url              the original source, at a pinned revision
 #   sha256           of the downloaded file
 #   bytes            its size
@@ -21,5 +30,110 @@
 #   redistributable  informational: FILia never re-hosts any entry
 #   notes            free text
 #
-# No entry has passed the licence review yet; until one has, use your own list with
-# `--manifest FILE` (same format) on both bundle and install.
+# The watermark detectors below are the quick start of the pixel stage (owner, 18 Dec 2026:
+# "something to start with", non-commercial and unlicensed entries allowed). Each URL, licence
+# file and SHA-256 was checked on 18 Dec 2026 by downloading the file; the licence review record
+# is to be copied into FILia-detect-train (docs/PLAN.md). No YARA rule set is listed yet: use
+# your own list with `--manifest FILE` (same format) on both bundle and install.
+
+# --- Adobe TrustMark: the official ONNX decoders (MIT code and weights; the README says the
+# MIT licence covers the model files). 100 bits with BCH error correction; detected = the
+# check passed. One entry per variant: an image is marked with one of them.
+[[model]]
+id = "trustmark-decoder-q"
+role = "trustmark"
+category = "watermark-decoder"
+url = "https://cai-watermark.adobe.net/watermarking/trustmark-models/decoder_Q.onnx"
+sha256 = "ee3268f057c9dabef680e169302f5973d0589feea86189ed229a896cc3aa88df"
+bytes = 47401222
+licence = "MIT"
+licence_url = "https://raw.githubusercontent.com/adobe/trustmark/4c60b9fdb4125fca3001f0803e6890a6b55371ac/LICENSE"
+licence_class = "permissive"
+redistributable = true
+notes = "TrustMark Q (the default variant, ResNet-50). Unversioned URL at Adobe's CDN: a changed file fails the hash and is not added."
+
+[[model]]
+id = "trustmark-decoder-p"
+role = "trustmark"
+category = "watermark-decoder"
+url = "https://cai-watermark.adobe.net/watermarking/trustmark-models/decoder_P.onnx"
+sha256 = "be6d7c33f8a7b376f179e75f3f7c58ff816a9ac7bb6d37fd0a729a635f624c35"
+bytes = 47400467
+licence = "MIT"
+licence_url = "https://raw.githubusercontent.com/adobe/trustmark/4c60b9fdb4125fca3001f0803e6890a6b55371ac/LICENSE"
+licence_class = "permissive"
+redistributable = true
+notes = "TrustMark P (highest visual quality variant)."
+
+[[model]]
+id = "trustmark-decoder-b"
+role = "trustmark"
+category = "watermark-decoder"
+url = "https://cai-watermark.adobe.net/watermarking/trustmark-models/decoder_B.onnx"
+sha256 = "d0e25bb6925f1b92c321996cf4ec4961f38de711099b9a289000db4fcd51aa8d"
+bytes = 47401222
+licence = "MIT"
+licence_url = "https://raw.githubusercontent.com/adobe/trustmark/4c60b9fdb4125fca3001f0803e6890a6b55371ac/LICENSE"
+licence_class = "permissive"
+redistributable = true
+notes = "TrustMark B (the 2023 paper's variant)."
+
+[[model]]
+id = "trustmark-decoder-c"
+role = "trustmark"
+category = "watermark-decoder"
+url = "https://cai-watermark.adobe.net/watermarking/trustmark-models/decoder_C.onnx"
+sha256 = "3d92f4a278bcf87ac7dc40248c36ae664fe5fdedfd19ca265f7ca730b271100a"
+bytes = 22457887
+licence = "MIT"
+licence_url = "https://raw.githubusercontent.com/adobe/trustmark/4c60b9fdb4125fca3001f0803e6890a6b55371ac/LICENSE"
+licence_class = "permissive"
+redistributable = true
+notes = "TrustMark C (compact, ResNet-18)."
+
+# --- invisible-watermark (MIT): no weights; the pure-Python wheel from PyPI is the detector
+# (DWT-DCT, run from the read-only models disk). Finds the marks Stable Diffusion 1.x, 2.x and
+# SDXL's reference scripts embed, by their known payloads. Its RivaGAN ONNX files (no licence
+# stated) are inside the wheel but never used.
+[[model]]
+id = "invisible-watermark-0.2.0"
+role = "invisible-watermark"
+category = "watermark-decoder"
+url = "https://files.pythonhosted.org/packages/2b/57/18b5a914f6d7994dd349252873169e946dc824328e9a37fd15ed836deedc/invisible_watermark-0.2.0-py3-none-any.whl"
+sha256 = "644311beed9cfe4a9a5a4a46c740f47800cef184fe2e1297f3f4542e2d992f8b"
+bytes = 1633253
+licence = "MIT"
+licence_url = "https://raw.githubusercontent.com/ShieldMnt/invisible-watermark/68d0376d94a4701ed240af0841ec12e00676e325/LICENSE"
+licence_class = "permissive"
+redistributable = true
+notes = "PyPI 0.2.0 (2023-07-06); the same SHA-256 as PyPI publishes."
+
+# --- Meta Video Seal 1.0, TorchScript (MIT code and weights; model card facebook/video_seal
+# says MIT). 256 bits, no error correction.
+[[model]]
+id = "videoseal-1.0-jit"
+role = "videoseal"
+category = "watermark-decoder"
+url = "https://dl.fbaipublicfiles.com/videoseal/y_256b_img.jit"
+sha256 = "5c7a4581c36fc6090aafdcfb3999123bae5172a4847f22e2da4e7fd1a39d1e1b"
+bytes = 228524815
+licence = "MIT"
+licence_url = "https://raw.githubusercontent.com/facebookresearch/videoseal/f12875a9b5e711e0c6e2dc3a22aca18231ce4a1a/LICENSE"
+licence_class = "permissive"
+redistributable = true
+notes = "TorchScript: loaded with torch.jit.load inside the sandbox VM only. Presence by bit confidence: a quick-start threshold, not calibrated."
+
+# --- Meta Stable Signature extractor (CC-BY-NC-4.0: non-commercial). 48 bits from any image;
+# without the generator's key there is no presence test, so it only reports the bits.
+[[model]]
+id = "stable-signature-dec-48b"
+role = "stable-signature"
+category = "watermark-decoder"
+url = "https://dl.fbaipublicfiles.com/ssl_watermarking/dec_48b_whit.torchscript.pt"
+sha256 = "77cd0a2040b9391233bbcd79c1adf00816b196089cbb844da40035f854637a04"
+bytes = 1226802
+licence = "CC-BY-NC-4.0"
+licence_url = "https://raw.githubusercontent.com/facebookresearch/stable_signature/c91217c06e953a4eaf270ef9de4a3939bcea3366/LICENSE"
+licence_class = "non-commercial"
+redistributable = false
+notes = "Non-commercial: for your own investigation only, never in a paid or hosted service."

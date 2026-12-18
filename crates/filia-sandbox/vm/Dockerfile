@@ -68,11 +68,40 @@ RUN useradd -m -u 1000 -s /bin/sh sandbox \
 # a time zone, as every real system has (Chromium retries a missing
 # /etc/localtime thousands of times)
 RUN ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+# The watermark detectors' runtime (tool "watermark", wm-detect; quick start,
+# owner 18 Dec 2026): a venv of PyPI wheels, every file pinned by version and
+# SHA-256 (wm-requirements.txt; torch from PyTorch's CPU index), and the BCH
+# error correction of Adobe TrustMark (datalayer.py, bchecc.py, MIT) from its
+# pinned sdist. No weights: those come with `filia models bundle` and reach
+# the guest on the read-only models disk. About +1.5 GiB, of which torch
+# 0.9 GiB (Video Seal, Stable Signature); WM_TORCH=0 leaves torch out.
+ARG WM_TORCH=1
+ARG TRUSTMARK_SDIST=https://files.pythonhosted.org/packages/53/41/32e84596af94e8696c55060d55eb9eed9d99722a673d12212a1c0c4ef1d2/trustmark-0.9.2.tar.gz
+ARG TRUSTMARK_SHA256=bcaa3bc38ead1c0558df81932672f34e306efaed31389da57dbed100e236b28a
+COPY wm-requirements.txt /opt/filia/wm-requirements.txt
+RUN R=/opt/filia/wm-requirements.txt \
+ && if [ "$WM_TORCH" = 0 ]; then grep -v '# torch$' $R >/tmp/wm-req.txt; R=/tmp/wm-req.txt; fi \
+ && python -m venv /opt/filia/wm \
+ && /opt/filia/wm/bin/pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: \
+      --extra-index-url https://download.pytorch.org/whl/cpu -r $R \
+ && /opt/filia/wm/bin/pip uninstall -q -y pip \
+ && curl -sSfL -o /tmp/tm.tar.gz "$TRUSTMARK_SDIST" \
+ && echo "$TRUSTMARK_SHA256  /tmp/tm.tar.gz" | sha256sum -c - \
+ && mkdir -p /opt/filia/wm/vendor/trustmark \
+ && tar -xzf /tmp/tm.tar.gz -C /opt/filia/wm/vendor/trustmark --strip-components=2 \
+      trustmark-0.9.2/trustmark/datalayer.py trustmark-0.9.2/trustmark/bchecc.py \
+ && tar -xzf /tmp/tm.tar.gz -C /opt/filia/wm/vendor/trustmark --strip-components=1 trustmark-0.9.2/LICENSE \
+ && rm -f /tmp/tm.tar.gz /tmp/wm-req.txt \
+ && echo "$WM_TORCH" >/opt/filia/wm/torch \
+ && { /opt/filia/wm/bin/python -I -m compileall -q /opt/filia/wm/lib /opt/filia/wm/vendor >/dev/null || true; } \
+ && /opt/filia/wm/bin/python -I -c 'import numpy, PIL, pywt, cv2, onnxruntime' \
+ && { [ "$WM_TORCH" = 0 ] || /opt/filia/wm/bin/python -I -c 'import torch'; }
 RUN rm -f /usr/lib/chromium/chrome-sandbox \
  && find / -xdev -perm /6000 -type f -exec chmod ug-s {} + \
  && ! find / -xdev -perm /6000 -type f | grep -q .
-COPY run launch contents open-one init netprobe fsprobe mkbenign /opt/filia/
+COPY run launch contents open-one init netprobe fsprobe mkbenign wm-detect /opt/filia/
 COPY --from=sensor-build /filia-sensor /sensor.bpf.o /opt/filia/
-RUN chmod 0755 /opt/filia/run /opt/filia/launch /opt/filia/contents /opt/filia/open-one /opt/filia/init \
-      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/filia-sensor \
+RUN mkdir -p /sandbox/models \
+ && chmod 0755 /opt/filia/run /opt/filia/launch /opt/filia/contents /opt/filia/open-one /opt/filia/init \
+      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/wm-detect /opt/filia/filia-sensor \
  && chmod 0644 /opt/filia/sensor.bpf.o

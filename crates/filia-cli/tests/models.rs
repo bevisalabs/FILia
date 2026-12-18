@@ -255,3 +255,106 @@ fn bundle_install_and_use_a_yara_rule_set() {
 fn toml_path(p: &std::path::Path) -> String {
     format!("'{}'", p.display())
 }
+
+#[test]
+fn bundle_only_the_chosen_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = b"decoder weights".to_vec();
+    let b = b"non-commercial weights".to_vec();
+    let c = b"rule x { condition: false }".to_vec();
+    let h = |v: &Vec<u8>| filia_models::sha256_of(&mut v.as_slice()).unwrap();
+    let ((ha, na), (hb, nb), (hc, nc)) = (h(&a), h(&b), h(&c));
+    let base = serve(vec![
+        ("/a.onnx", a),
+        ("/b.pt", b),
+        ("/c.yar", c),
+        ("/LICENSE", b"licence text".to_vec()),
+    ]);
+    let entry = |id: &str, file: &str, sha: &str, n: u64, extra: &str| {
+        format!(
+            "[[model]]\nid = \"{id}\"\nrole = \"r-{id}\"\nurl = \"{base}/{file}\"\nsha256 = \"{sha}\"\nbytes = {n}\nlicence = \"L\"\nlicence_url = \"{base}/LICENSE\"\n{extra}\n"
+        )
+    };
+    let manifest = dir.path().join("models.toml");
+    std::fs::write(
+        &manifest,
+        [
+            entry(
+                "wm-a",
+                "a.onnx",
+                &ha,
+                na,
+                "category = \"watermark-decoder\"",
+            ),
+            entry(
+                "wm-nc",
+                "b.pt",
+                &hb,
+                nb,
+                "category = \"watermark-decoder\"\nlicence_class = \"non-commercial\"",
+            ),
+            entry("rules", "c.yar", &hc, nc, "category = \"yara-rules\""),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let models = dir.path().join("m");
+    let tar = dir.path().join("wm.tar");
+    let bundle = |types: &str| {
+        filia(&models)
+            .args([
+                "models",
+                "bundle",
+                "--accept-licences",
+                "all",
+                "--types",
+                types,
+                "--manifest",
+            ])
+            .arg(&manifest)
+            .arg("--out")
+            .arg(&tar)
+            .output()
+            .unwrap()
+    };
+    let out = ok(&bundle("watermark-decoder"));
+    assert!(out.contains("2 item(s)"), "{out}");
+    assert!(out.contains("wm-nc: non-commercial"), "{out}");
+    assert!(
+        out.contains("never use it in a paid or hosted service"),
+        "{out}"
+    );
+    assert!(!out.contains("rules  ("), "{out}");
+    let out = ok(&filia(&models)
+        .args(["models", "install"])
+        .arg(&tar)
+        .arg("--manifest")
+        .arg(&manifest)
+        .output()
+        .unwrap());
+    assert!(
+        out.contains("installed wm-a") && out.contains("installed wm-nc"),
+        "{out}"
+    );
+    assert!(!out.contains("installed rules"), "{out}");
+    let out = ok(&filia(&models)
+        .args(["models", "list", "--manifest"])
+        .arg(&manifest)
+        .output()
+        .unwrap());
+    assert!(
+        out.lines().any(|l| l.contains("wm-nc")
+            && l.contains("watermark-decoder")
+            && l.contains("non-commercial")),
+        "{out}"
+    );
+
+    // an unknown type names the known ones
+    let o = bundle("audio");
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("no type \"audio\"") && err.contains("yara-rules"),
+        "{err}"
+    );
+}

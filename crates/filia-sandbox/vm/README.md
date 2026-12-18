@@ -23,3 +23,5 @@ Setup, procedure, measurements and open points: [docs/ANALYSIS-HOST.md](../../..
 | `Dockerfile.sink`, `sink`, `catchall.py` | (in the sink image) | the sink VM of network runs: one namespace per slot, answers every name, address and port, logs it |
 | `netprobe`, `fsprobe` | (in the image) | **test programs** that behave like a sample phoning home and scanning, or changing files |
 | `mkbenign` | (in the image) | makes the harmless files of the baseline |
+| `wm-detect`, `wm-requirements.txt` | (in the image) | tool `watermark`: runs the installed watermark decoders (`filia models`, read-only models disk) on the input, one JSON line each; its Python runtime pinned by version and SHA-256 (quick start, docs/SANDBOX.md) |
+| `wm-report.py` | analysis host | summarises the detectors' lines of a `watermark` run, in the parser jail |
