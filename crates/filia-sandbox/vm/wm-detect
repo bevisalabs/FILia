@@ -1,0 +1,457 @@
+#!/opt/filia/wm/bin/python -IB
+# FILia watermark detectors, quick start (phase Q, 18 Dec 2026).
+#   wm-detect INPUT [MODELS_DIR] [--types t1,t2]
+# Runs every installed detector of the chosen types (default: all) on one
+# file and writes one JSON line per detector to stdout, then a summary line.
+# The same script runs in the sandbox VM (tool "watermark", as the program's
+# unprivileged user, no network, the models disk read-only at
+# /sandbox/models) and in a plain container for tests.
+#
+# MODELS_DIR is a folder installed by `filia models install`:
+# <dir>/installed.toml and <dir>/<id>/<file>. Every file is checked against
+# its SHA-256 again before it is used. Which detector code runs is chosen by
+# the entry's role; an installed entry with a role this script does not
+# know is reported as "unsupported", never silently skipped.
+#
+# Findings: a detected watermark is neutral information while only its
+# presence is known. If a payload is decoded, its bits are included and it is
+# rated by what it reveals (the privacy rule: a payload that can identify the
+# sender or the recipient's account belongs in the privacy section).
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import types as _types
+
+# onnxruntime (1.32) sends usage telemetry to Microsoft and writes a device
+# id under ~/.cache/Microsoft unless this is set before it is loaded; seen
+# by the sandbox's own sensor (connect to port 443 and DNS, 18 Dec 2026)
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+VERSION = "q1"
+TORCH_THREADS = max(1, os.cpu_count() or 1)  # the VM has one vCPU
+
+
+def out(rec):
+    sys.stdout.write(json.dumps(rec, sort_keys=False) + "\n")
+    sys.stdout.flush()
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def file_name(url, ident):
+    """Entry::file_name of filia-models: the last part of the URL, made safe."""
+    path = url.split("?")[0].split("#")[0]
+    name = path.rsplit("/", 1)[-1]
+    safe = "".join(c for c in name if c.isascii() and (c.isalnum() or c in "._-"))
+    return f"{ident}.bin" if not safe or safe.startswith(".") else safe
+
+
+# --- the input as RGB frames --------------------------------------------------
+
+def frames_of(path, work):
+    """Returns (list of PIL RGB images, coverage text). Stills: the first
+    frame. Videos (owner, 18 Dec 2026: lower priority): first, middle and last
+    frame, decoded by ffmpeg; the coverage says so."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None  # no size limit; the VM's memory is the guard
+    try:
+        with Image.open(path) as im:
+            n = getattr(im, "n_frames", 1)
+            im.seek(0)
+            rgb = im.convert("RGB")
+            rgb.load()
+        cov = "1 of 1 frame" if n == 1 else f"first of {n} frames"
+        return [rgb], cov
+    except Exception as e:  # not a still Pillow reads: try ffmpeg
+        pil_err = f"{type(e).__name__}: {e}"[:200]
+    dur = None
+    try:
+        p = subprocess.run(
+            ["/usr/bin/ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", "file:" + path],
+            capture_output=True, text=True, timeout=60)
+        dur = float(p.stdout.strip().splitlines()[0])
+    except Exception:
+        dur = None
+    # the last point a little before the end: a seek to the very end finds no frame
+    points = [0.0] if not dur or dur <= 0 else sorted({0.0, dur / 2, dur * 0.95})
+    names = ["first", "middle", "last"] if len(points) == 3 else ["first"][: len(points)]
+    frames = []
+    for i, t in enumerate(points):
+        png = os.path.join(work, f"frame{i}.png")
+        subprocess.run(
+            ["/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-ss", f"{t:.3f}", "-i", "file:" + path,
+             "-frames:v", "1", "-y", png],
+            capture_output=True, timeout=120)
+        if os.path.exists(png) and os.path.getsize(png) > 0:
+            with Image.open(png) as im:
+                rgb = im.convert("RGB")
+                rgb.load()
+            frames.append(rgb)
+    if not frames:
+        raise RuntimeError(f"no decoder could read the file (Pillow: {pil_err}; ffmpeg: no frame)")
+    if not dur:
+        cov = "1 frame (first)"
+    elif len(frames) == len(points):
+        cov = f"{len(frames)} sampled frames ({', '.join(names)}) of a video of {dur:.2f} s"
+    else:
+        cov = f"{len(frames)} of {len(points)} sampled frames decoded, of a video of {dur:.2f} s"
+    return frames, cov
+
+
+# --- detectors ------------------------------------------------------------------
+# Each returns a dict with at least "status" (detected, not-detected,
+# bits-only) and optionally "score", "bits", "payload", "note".
+
+def bits_str(arr):
+    return "".join("1" if int(b) else "0" for b in arr)
+
+
+class TrustMark:
+    """Adobe TrustMark, official ONNX decoders (MIT code and weights). 100 raw
+    bits; detected = the BCH error correction succeeded and the schema
+    version is known (the TrustMark package's own test) AND the bits are
+    confident (mean |logit| >= MIN_CONFIDENCE). The BCH check alone passes
+    on some unmarked images (seen on 3 of 13 controls and frames, all with a
+    mean |logit| <= 0.1; marked images 4 to 12): a quick-start gate, not
+    calibrated on a corpus."""
+
+    MIN_CONFIDENCE = 2.0
+
+    def __init__(self, path, entry):
+        import numpy as np
+        import onnxruntime as ort
+
+        ort.disable_telemetry_events()
+        ort.set_default_logger_severity(3)  # no warnings on the output channel
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        so.intra_op_num_threads = 1
+        so.inter_op_num_threads = 1
+        # the model as bytes: no external-data file is ever opened
+        with open(path, "rb") as f:
+            self.sess = ort.InferenceSession(f.read(), so, providers=["CPUExecutionProvider"])
+        self.inp = self.sess.get_inputs()[0]
+        variant = os.path.basename(path).rsplit(".", 1)[0][-1].upper()
+        self.variant = variant
+        shape = self.inp.shape
+        static = isinstance(shape[-1], int) and shape[-1] > 0
+        self.res = shape[-1] if static else (224 if variant == "P" else 245)
+        self.square_always = variant == "P"
+        self.ecc = _trustmark_datalayer().DataLayer(100, verbose=False)
+        self.np = np
+        self.version = f"TrustMark {variant}, onnxruntime {ort.__version__}"
+
+    def prep(self, img):
+        from PIL import Image
+
+        w, h = img.size
+        ar = max(w, h) / max(min(w, h), 1)
+        if self.square_always or ar > 2.0:
+            s = min(w, h)
+            left, top = (w - s) // 2, (h - s) // 2
+            img = img.crop((left, top, left + s, top + s))
+        img = img.resize((self.res, self.res), Image.BILINEAR)
+        x = self.np.asarray(img, dtype=self.np.float32) / 255.0
+        return (x.transpose(2, 0, 1)[None] * 2.0 - 1.0).astype(self.np.float32)
+
+    def run(self, frames):
+        best = None
+        for img in frames:
+            logits = self.sess.run(None, {self.inp.name: self.prep(img)})[0]
+            raw = (logits > 0).astype(self.np.int64)
+            secret, ok, version = self.ecc.decode_bitstream(raw, MODE="binary")[0]
+            conf = float(self.np.abs(logits).mean())
+            r = {"raw_bits": bits_str(raw[0]), "bch": bool(ok), "conf": conf,
+                 "detected": bool(ok) and conf >= self.MIN_CONFIDENCE,
+                 "schema_version": int(version), "payload_bits": secret if ok else None}
+            key = (r["detected"], r["bch"], conf)
+            if best is None or key > (best["detected"], best["bch"], best["conf"]):
+                best = r
+        rec = {"score": round(best["conf"], 4)}
+        if best["detected"]:
+            payload = {"schema_version": best["schema_version"], "raw_bits": best["raw_bits"]}
+            # the payload as TrustMark's text mode reads it (7-bit ASCII), if it is text
+            try:
+                raw = self.np.array([[int(c) for c in best["raw_bits"]]])
+                text, ok, _ = self.ecc.decode_bitstream(raw, MODE="text")[0]
+                if ok and text and all(32 <= ord(c) < 127 for c in text):
+                    payload["text"] = text
+            except Exception:
+                pass
+            rec.update(status="detected", bits=best["payload_bits"], payload=payload,
+                       note="BCH check passed at high confidence; the payload is an identifier (e.g. "
+                            "resolved at the vendor to a stored manifest): rate it by what it reveals")
+        elif best["bch"]:
+            rec.update(status="not-detected",
+                       note=f"the BCH check passed by chance at a low bit confidence ({best['conf']:.3f} < "
+                            f"{self.MIN_CONFIDENCE}): not counted (unmarked images pass it now and then)")
+        else:
+            rec.update(status="not-detected")
+        return rec
+
+
+_TM_ECC = None
+
+
+def _trustmark_datalayer():
+    """TrustMark's own BCH code (datalayer.py, bchecc.py from the pinned
+    sdist), loaded without the package's __init__ (which needs PyTorch)."""
+    global _TM_ECC
+    if _TM_ECC is None:
+        import importlib
+
+        base = os.environ.get("FILIA_WM_VENDOR", "/opt/filia/wm/vendor")
+        pkg = _types.ModuleType("trustmark")
+        pkg.__path__ = [os.path.join(base, "trustmark")]
+        sys.modules["trustmark"] = pkg
+        _TM_ECC = importlib.import_module("trustmark.datalayer")
+    return _TM_ECC
+
+
+class DwtDct:
+    """invisible-watermark (MIT, no weights), method dwtDct, with the payloads
+    Stable Diffusion's reference scripts embed. Presence = the decoded bits
+    match a known payload (>= 90 % of the bits)."""
+
+    PAYLOADS = [
+        ("Stable Diffusion 1.x (\"StableDiffusionV1\")", "bytes", b"StableDiffusionV1"),
+        ("Stable Diffusion 2.x (\"SDV2\")", "bytes", b"SDV2"),
+        ("SDXL (0xB3EC907BB19E)", "bits", "101100111110110010010000011110111011000110011110"),
+    ]
+    THRESHOLD = 0.9
+
+    def __init__(self, path, entry):
+        import importlib
+
+        import numpy as np
+
+        # the wheel itself is the detector: imported from the read-only
+        # models disk (pure Python), without its __init__ (which needs PyTorch)
+        pkg = _types.ModuleType("imwatermark")
+        pkg.__path__ = [os.path.join(path, "imwatermark")]
+        sys.modules["imwatermark"] = pkg
+        self.mod = importlib.import_module("imwatermark.maxDct")
+        self.np = np
+        import cv2
+
+        self.cv2 = cv2
+        self.version = f"invisible-watermark 0.2.0 dwtDct, opencv {cv2.__version__}"
+
+    def run(self, frames):
+        np = self.np
+        best = None
+        for img in frames:
+            w, h = img.size
+            if w * h < 256 * 256:
+                return {"status": "not-detected", "score": None,
+                        "note": "image smaller than 256x256: the method cannot carry a mark"}
+            bgr = np.asarray(img)[:, :, ::-1].copy()
+            for name, kind, value in self.PAYLOADS:
+                want = (np.unpackbits(np.frombuffer(value, dtype=np.uint8)) if kind == "bytes"
+                        else np.array([int(c) for c in value], dtype=np.uint8))
+                got = np.asarray(self.mod.EmbedMaxDct(watermarks=[], wmLen=len(want)).decode(bgr)).astype(np.uint8)
+                agree = float((got == want).mean())
+                if best is None or agree > best[0]:
+                    best = (agree, name, got)
+        agree, name, got = best
+        if agree >= self.THRESHOLD:
+            return {"status": "detected", "score": round(agree, 4), "bits": bits_str(got),
+                    "payload": {"known_payload": name},
+                    "note": "a generator's fixed mark: says which tool made the image, nothing about a person"}
+        return {"status": "not-detected", "score": round(agree, 4),
+                "note": f"best match {name} at {agree:.2f} of the bits (needs {self.THRESHOLD})"}
+
+
+def _torch():
+    import torch
+
+    torch.set_num_threads(TORCH_THREADS)
+    return torch
+
+
+def _jit_load(torch, path):
+    """A TorchScript file. torch 2.16 dropped the public torch.jit.load; its
+    implementation is still torch.jit._serialization.load (pinned version)."""
+    load = getattr(torch.jit, "load", None)
+    if load is None:
+        import torch.jit._serialization as js
+
+        load = js.load
+    return load(path, map_location="cpu").eval()
+
+
+class VideoSeal:
+    """Meta Video Seal 1.0, TorchScript (MIT code and weights): 256 bits, no
+    error correction. Presence: the confidence of the bits (mean |logit|);
+    QUICK-START threshold, not calibrated on a corpus."""
+
+    THRESHOLD = 3.0
+
+    def __init__(self, path, entry):
+        self.torch = _torch()
+        self.model = _jit_load(self.torch, path)
+        import numpy as np
+
+        self.np = np
+        self.version = f"Video Seal 1.0 TorchScript, torch {self.torch.__version__}"
+
+    def run(self, frames):
+        t, np = self.torch, self.np
+        rows = []
+        with t.no_grad():
+            for img in frames:
+                x = t.from_numpy(np.asarray(img, dtype=np.float32) / 255.0).permute(2, 0, 1)[None]
+                p = self.model.detect(x)
+                p = p.reshape(p.shape[0], p.shape[1], -1).mean(-1) if p.dim() > 2 else p
+                rows.append(p[0])
+        p = t.stack(rows).mean(0)
+        bits = p[1:]
+        conf = float(bits.abs().mean())
+        rec = {"score": round(conf, 4), "detection_logit": round(float(p[0]), 4)}
+        if conf >= self.THRESHOLD:
+            rec.update(status="detected", bits=bits_str((bits > 0).int().tolist()),
+                       note="256 bits chosen by whoever embedded them (no schema): rate them by what they reveal")
+        else:
+            rec.update(status="not-detected")
+        return rec
+
+
+class StableSignature:
+    """Meta Stable Signature extractor (CC-BY-NC-4.0): 48 bits from any
+    image. Presence needs the key of the fine-tuned generator, which we do not
+    have: the bits are reported, never a detection."""
+
+    def __init__(self, path, entry):
+        self.torch = _torch()
+        self.model = _jit_load(self.torch, path)
+        import numpy as np
+
+        self.np = np
+        self.version = f"Stable Signature dec_48b_whit, torch {self.torch.__version__}"
+
+    def run(self, frames):
+        t, np = self.torch, self.np
+        mean = t.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+        std = t.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+        with t.no_grad():
+            img = frames[0]
+            # the extractor is size-agnostic (trained on 256x256 crops); a
+            # centre crop of that size keeps the CPU time bounded (on a CPU
+            # without AVX2 a full 640x480 frame takes minutes)
+            w, h = img.size
+            if w > 256 and h > 256:
+                left, top = (w - 256) // 2, (h - 256) // 2
+                img = img.crop((left, top, left + 256, top + 256))
+            x = t.from_numpy(np.asarray(img, dtype=np.float32) / 255.0).permute(2, 0, 1)[None]
+            logits = self.model((x - mean) / std)[0]
+        return {"status": "bits-only", "score": round(float(logits.abs().mean()), 4),
+                "bits": bits_str((logits > 0).int().tolist()),
+                "note": "no presence test without the generator's key; the bits alone mean nothing"}
+
+
+DETECTORS = {
+    "trustmark": TrustMark,
+    "invisible-watermark": DwtDct,
+    "videoseal": VideoSeal,
+    "stable-signature": StableSignature,
+}
+
+
+def quiet_stderr():
+    """The runtimes print warnings on fd 2 (onnxruntime's telemetry notice,
+    torch's deprecations). In the VM stdout and stderr are one channel, and
+    a warning must never split a JSON line: fd 2 goes to /dev/null; every
+    error is reported in the detector's own line instead."""
+    sys.stdout.flush()
+    fd = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(fd, 2)
+    os.close(fd)
+
+
+def main(argv):
+    args = [a for a in argv if not a.startswith("--types")]
+    want = None
+    for i, a in enumerate(argv):
+        if a.startswith("--types="):
+            want = a.split("=", 1)[1]
+        elif a == "--types" and i + 1 < len(argv):
+            want = argv[i + 1]
+            args.remove(want)
+    if not args:
+        print(__doc__ or "wm-detect INPUT [MODELS_DIR] [--types t1,t2]", file=sys.stderr)
+        return 2
+    quiet_stderr()
+    path = args[0]
+    root = args[1] if len(args) > 1 else "/sandbox/models"
+    want = {t for t in (want or "").split(",") if t} or None
+    t_all = time.monotonic()
+    inst = os.path.join(root, "installed.toml")
+    try:
+        with open(inst, "rb") as f:
+            entries = tomllib.load(f).get("model", [])
+    except FileNotFoundError:
+        entries = []
+    entries = [e for e in entries if want is None or (e.get("category") or e.get("role")) in want]
+    if not entries:
+        out({"tool": "wm-detect", "version": VERSION, "status": "no-detectors",
+             "note": f"no installed detector{' of the types ' + ','.join(sorted(want)) if want else ''} in {root}"})
+        return 0
+    with tempfile.TemporaryDirectory(prefix="wm-") as work:
+        try:
+            frames, coverage = frames_of(path, work)
+        except Exception as e:
+            out({"tool": "wm-detect", "version": VERSION, "status": "error",
+                 "note": f"input not decoded: {type(e).__name__}: {e}"[:400]})
+            return 1
+        n_det = 0
+        for e in entries:
+            ident, role = e.get("id", "?"), e.get("role", "?")
+            rec = {"tool": role, "id": ident, "category": e.get("category") or role,
+                   "licence": e.get("licence"), "licence_class": e.get("licence_class", "permissive"),
+                   "version": None, "status": None, "score": None, "bits": None,
+                   "coverage": coverage}
+            t0 = time.monotonic()
+            try:
+                cls = DETECTORS.get(role)
+                if cls is None:
+                    rec.update(status="unsupported", note=f"no detector code for role {role!r} in this image")
+                else:
+                    fp = os.path.join(root, ident, file_name(e.get("url", ""), ident))
+                    if sha256(fp) != e.get("sha256", "").lower():
+                        rec.update(status="error", note="file changed since it was installed: not used")
+                    else:
+                        d = cls(fp, e)
+                        rec["version"] = d.version
+                        rec.update(d.run(frames))
+            except Exception as ex:
+                rec.update(status="error", note=f"{type(ex).__name__}: {ex}"[:400])
+            rec["ms"] = int((time.monotonic() - t0) * 1000)
+            if rec["status"] == "detected":
+                n_det += 1
+                rec["rating"] = ("payload decoded: rate by what it reveals (privacy section if it can "
+                                 "identify the sender or the recipient's account)") if rec.get("bits") else \
+                    "neutral information: only the presence of a watermark is known"
+            out(rec)
+        out({"tool": "wm-detect", "version": VERSION, "status": "done", "detectors": len(entries),
+             "detected": n_det, "coverage": coverage, "ms": int((time.monotonic() - t_all) * 1000)})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

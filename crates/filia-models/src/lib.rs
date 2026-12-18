@@ -55,9 +55,74 @@ pub struct Entry {
     pub redistributable: bool,
     #[serde(default)]
     pub notes: String,
+    /// The type of detector or data, offered as a choice by `filia models
+    /// bundle` (e.g. "watermark-decoder", "steganalysis", "yara-rules");
+    /// empty: the same as `role`.
+    #[serde(default)]
+    pub category: String,
+    /// What the licence allows; non-commercial and unlicensed entries are
+    /// offered (owner, 18 Dec 2026) but never for a paid or hosted service.
+    #[serde(default)]
+    pub licence_class: LicenceClass,
+}
+
+/// What an entry's licence allows, as far as FILia's use goes.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum LicenceClass {
+    /// MIT, Apache-2.0, BSD and the like: any use.
+    #[default]
+    Permissive,
+    /// e.g. CC-BY-NC-4.0: only for non-commercial use.
+    NonCommercial,
+    /// No licence stated: use at your own risk, for your own investigation.
+    Unlicensed,
+}
+
+impl LicenceClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Permissive => "permissive",
+            Self::NonCommercial => "non-commercial",
+            Self::Unlicensed => "unlicensed",
+        }
+    }
+
+    /// Whether the entry must be kept out of a paid or hosted service.
+    pub fn restricted(self) -> bool {
+        self != Self::Permissive
+    }
+
+    /// The warning shown for a restricted class (empty for permissive).
+    pub fn warning(self) -> &'static str {
+        match self {
+            Self::Permissive => "",
+            Self::NonCommercial => {
+                "NON-COMMERCIAL licence: for your own non-commercial investigation only; never use it in a paid or hosted service"
+            }
+            Self::Unlicensed => {
+                "NO LICENCE stated by its authors: for your own investigation only, at your own risk; never use it in a paid or hosted service"
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for LicenceClass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl Entry {
+    /// The type offered by `filia models bundle`: `category`, else `role`.
+    pub fn kind(&self) -> &str {
+        if self.category.is_empty() {
+            &self.role
+        } else {
+            &self.category
+        }
+    }
+
     /// The file name it is stored under: the last part of the URL.
     pub fn file_name(&self) -> String {
         let path = self.url.split(['?', '#']).next().unwrap_or(&self.url);
@@ -144,6 +209,48 @@ impl Manifest {
         self.models.iter().find(|e| e.id == id)
     }
 
+    /// The types of the entries (see [`Entry::kind`]), in the order they
+    /// first appear, each with its entries.
+    pub fn types(&self) -> Vec<TypeGroup<'_>> {
+        let mut out: Vec<TypeGroup<'_>> = Vec::new();
+        for e in &self.models {
+            match out.iter_mut().find(|g| g.name == e.kind()) {
+                Some(g) => g.entries.push(e),
+                None => out.push(TypeGroup {
+                    name: e.kind().to_string(),
+                    entries: vec![e],
+                }),
+            }
+        }
+        out
+    }
+
+    /// The entries named in `only` (all if empty) whose type is in `types`
+    /// (any type if empty); an unknown id or type is an error.
+    pub fn select_by(&self, only: &[String], types: &[String]) -> Result<Vec<&Entry>> {
+        let known = self.types();
+        for t in types {
+            if !known.iter().any(|g| &g.name == t) {
+                return Err(Error::Invalid {
+                    origin: self.origin.clone(),
+                    message: format!(
+                        "no type {t:?}; the types are: {}",
+                        known
+                            .iter()
+                            .map(|g| g.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                });
+            }
+        }
+        Ok(self
+            .select(only)?
+            .into_iter()
+            .filter(|e| types.is_empty() || types.iter().any(|t| t == e.kind()))
+            .collect())
+    }
+
     /// The entries named in `only` (all if empty); an unknown id is an error.
     pub fn select(&self, only: &[String]) -> Result<Vec<&Entry>> {
         if only.is_empty() {
@@ -158,6 +265,76 @@ impl Manifest {
             })
             .collect()
     }
+}
+
+/// The entries of one type.
+#[derive(Debug, Clone)]
+pub struct TypeGroup<'m> {
+    pub name: String,
+    pub entries: Vec<&'m Entry>,
+}
+
+impl TypeGroup<'_> {
+    pub fn bytes(&self) -> u64 {
+        self.entries.iter().map(|e| e.bytes).sum()
+    }
+
+    /// The licence classes of its entries, each once, permissive first.
+    pub fn classes(&self) -> Vec<LicenceClass> {
+        let mut c: Vec<LicenceClass> = self.entries.iter().map(|e| e.licence_class).collect();
+        c.sort();
+        c.dedup();
+        c
+    }
+
+    /// How many entries of each class, e.g. "3 permissive, 1 non-commercial".
+    pub fn class_summary(&self) -> String {
+        self.classes()
+            .iter()
+            .map(|c| {
+                let n = self
+                    .entries
+                    .iter()
+                    .filter(|e| e.licence_class == *c)
+                    .count();
+                format!("{n} {c}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// Reads the user's answer to the type menu of `filia models bundle`:
+/// numbers (1-based, as listed) or type names, separated by commas or
+/// spaces; `all` or an empty answer means every type; `none` or `q` none.
+pub fn parse_type_choice(
+    answer: &str,
+    types: &[TypeGroup<'_>],
+) -> std::result::Result<Vec<String>, String> {
+    let a = answer.trim();
+    if a.is_empty() || a.eq_ignore_ascii_case("all") || a == "*" {
+        return Ok(types.iter().map(|g| g.name.clone()).collect());
+    }
+    if a.eq_ignore_ascii_case("none") || a.eq_ignore_ascii_case("q") {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for word in a.split([',', ' ']).map(str::trim).filter(|w| !w.is_empty()) {
+        let name = match word.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= types.len() => types[n - 1].name.clone(),
+            Ok(n) => return Err(format!("{n} is not in the list (1 to {})", types.len())),
+            Err(_) => match types.iter().find(|g| g.name.eq_ignore_ascii_case(word)) {
+                Some(g) => g.name.clone(),
+                None => return Err(format!("no type {word:?}")),
+            },
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    // in the order of the list
+    out.sort_by_key(|n| types.iter().position(|g| &g.name == n));
+    Ok(out)
 }
 
 /// SHA-256 of everything `r` yields, as lower-case hex, and the byte count.
@@ -331,7 +508,7 @@ fn q(s: &str) -> String {
 
 fn entry_toml(e: &Entry) -> String {
     format!(
-        "\n[[model]]\nid = {}\nrole = {}\nurl = {}\nsha256 = {}\nbytes = {}\nlicence = {}\nlicence_url = {}\ngated = {}\nredistributable = {}\nnotes = {}\n",
+        "\n[[model]]\nid = {}\nrole = {}\nurl = {}\nsha256 = {}\nbytes = {}\nlicence = {}\nlicence_url = {}\ngated = {}\nredistributable = {}\nnotes = {}\ncategory = {}\nlicence_class = {}\n",
         q(&e.id),
         q(&e.role),
         q(&e.url),
@@ -341,7 +518,9 @@ fn entry_toml(e: &Entry) -> String {
         q(&e.licence_url),
         e.gated,
         e.redistributable,
-        q(&e.notes)
+        q(&e.notes),
+        q(&e.category),
+        q(e.licence_class.as_str())
     )
 }
 
@@ -528,5 +707,130 @@ mod tests {
         let full = format!("[[model]]\n{ok}sha256 = \"{}\"\n", "a".repeat(64));
         assert!(e(&format!("{full}{full}")).contains("twice"));
         assert!(e(&full.replace("\"x\"", "\"../x\"")).contains("model id"));
+    }
+
+    fn typed() -> Manifest {
+        let one = |id: &str, extra: &str| {
+            format!(
+                "[[model]]\nid = \"{id}\"\nrole = \"r-{id}\"\nurl = \"https://e/{id}\"\nsha256 = \"{}\"\nbytes = 10\nlicence = \"MIT\"\nlicence_url = \"https://e/l\"\n{extra}\n",
+                "a".repeat(64)
+            )
+        };
+        let s = [
+            one("tm-q", "category = \"watermark-decoder\""),
+            one("rules", "role = \"yara-rules\"").replace("role = \"r-rules\"\n", ""),
+            one(
+                "ss",
+                "category = \"watermark-decoder\"\nlicence_class = \"non-commercial\"",
+            ),
+            one(
+                "stego",
+                "category = \"steganalysis\"\nlicence_class = \"unlicensed\"",
+            ),
+        ]
+        .concat();
+        Manifest::parse(&s, "typed").unwrap()
+    }
+
+    #[test]
+    fn types_and_licence_classes() {
+        let m = typed();
+        assert_eq!(m.get("rules").unwrap().kind(), "yara-rules");
+        assert_eq!(
+            m.get("rules").unwrap().licence_class,
+            LicenceClass::Permissive
+        );
+        let t = m.types();
+        let names: Vec<&str> = t.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["watermark-decoder", "yara-rules", "steganalysis"]);
+        assert_eq!(t[0].entries.len(), 2);
+        assert_eq!(t[0].bytes(), 20);
+        assert_eq!(t[0].class_summary(), "1 permissive, 1 non-commercial");
+        assert!(LicenceClass::NonCommercial.restricted() && !LicenceClass::Permissive.restricted());
+        assert!(
+            LicenceClass::Unlicensed
+                .warning()
+                .contains("hosted service")
+        );
+        let bad = Manifest::parse(
+            &format!(
+                "[[model]]\nid = \"x\"\nrole = \"r\"\nurl = \"https://e/x\"\nsha256 = \"{}\"\nbytes = 1\nlicence = \"MIT\"\nlicence_url = \"https://e/l\"\nlicence_class = \"free\"\n",
+                "a".repeat(64)
+            ),
+            "m",
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn selecting_by_type() {
+        let m = typed();
+        let ids = |v: Vec<&Entry>| v.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(m.select_by(&[], &[]).unwrap()).len(), 4);
+        assert_eq!(
+            ids(m.select_by(&[], &["watermark-decoder".into()]).unwrap()),
+            ["tm-q", "ss"]
+        );
+        assert_eq!(
+            ids(m
+                .select_by(&["tm-q".into(), "stego".into()], &["steganalysis".into()])
+                .unwrap()),
+            ["stego"]
+        );
+        let e = m.select_by(&[], &["audio".into()]).unwrap_err().to_string();
+        assert!(
+            e.contains("no type \"audio\"") && e.contains("steganalysis"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_type_menu_answer() {
+        let m = typed();
+        let t = m.types();
+        let all = ["watermark-decoder", "yara-rules", "steganalysis"];
+        assert_eq!(parse_type_choice("", &t).unwrap(), all);
+        assert_eq!(parse_type_choice(" all ", &t).unwrap(), all);
+        assert!(parse_type_choice("none", &t).unwrap().is_empty());
+        assert_eq!(
+            parse_type_choice("3,1", &t).unwrap(),
+            ["watermark-decoder", "steganalysis"]
+        );
+        assert_eq!(
+            parse_type_choice("Steganalysis 1 1", &t).unwrap(),
+            ["watermark-decoder", "steganalysis"]
+        );
+        assert!(parse_type_choice("4", &t).unwrap_err().contains("1 to 3"));
+        assert!(parse_type_choice("0", &t).is_err());
+        assert!(
+            parse_type_choice("audio", &t)
+                .unwrap_err()
+                .contains("audio")
+        );
+    }
+
+    #[test]
+    fn categories_survive_bundle_and_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("d.onnx");
+        fs::write(&src, b"onnx").unwrap();
+        let (h, _) = sha256_file(&src).unwrap();
+        let m = Manifest::parse(
+            &format!(
+                "[[model]]\nid = \"wm\"\nrole = \"watermark-x\"\ncategory = \"watermark-decoder\"\nlicence_class = \"non-commercial\"\nurl = \"https://e/d.onnx\"\nsha256 = \"{h}\"\nbytes = 4\nlicence = \"CC-BY-NC-4.0\"\nlicence_url = \"https://e/l\"\n"
+            ),
+            "t",
+        )
+        .unwrap();
+        let mut b = Bundle::new(Vec::new());
+        b.add(&m.models[0], &src, "nc", "prompt", "now", "0")
+            .unwrap();
+        let tar = b.finish().unwrap();
+        let md = ModelDir::new(dir.path().join("models"));
+        install(&mut tar.as_slice(), &m, &md).unwrap();
+        let got = md.installed();
+        assert_eq!(got.models, m.models);
+        assert_eq!(got.models[0].licence_class, LicenceClass::NonCommercial);
+        assert_eq!(got.models[0].kind(), "watermark-decoder");
     }
 }

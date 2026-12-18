@@ -9,7 +9,9 @@
 # program's output. Then the VM powers off; nothing in it is ever used again.
 #
 # Disks: vda root (ro) · vdb the sample, raw bytes (ro) · vdc scratch (ext4,
-# made empty by the host) · vdd results (raw, a tar is written to it).
+# made empty by the host) · vdd results (raw, a tar is written to it) ·
+# with filia.models=1 also vde: the installed models folder (ext4 made by the
+# host from `filia models install`, read-only, mounted at /sandbox/models).
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
@@ -82,6 +84,14 @@ else
   ip link set lo up
 fi
 
+# The models disk (tool "watermark"): the host's installed models folder,
+# read-only for everyone in the VM (the disk itself is read-only in QEMU).
+if [ "$(arg models)" = 1 ]; then
+  mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/vde $R/sandbox/models || die "models disk"
+fi
+WMTYPES=$(arg wmtypes)
+case $WMTYPES in *[!a-z0-9,-]*) die "bad wmtypes";; esac
+
 # The sample: exactly LEN bytes from the raw disk, into the overlay.
 head -c "$LEN" /dev/vdb >"$R/sandbox/in/input.$TYPE" || die "copy in"
 chmod 0444 "$R/sandbox/in/input.$TYPE"
@@ -98,6 +108,8 @@ case $TOOL in
   netprobe) set -- /opt/filia/netprobe ;;   # test programs: see netprobe,
   fsprobe) set -- /opt/filia/fsprobe ;;     # fsprobe
   mkbenign) set -- /opt/filia/mkbenign ;;   # harmless files for baseline.sh
+  # the installed watermark detectors (wm-detect): one JSON line each
+  watermark) set -- /opt/filia/wm-detect "/sandbox/in/input.$TYPE" /sandbox/models ${WMTYPES:+--types=$WMTYPES} ;;
   *) die "unknown tool" ;;
 esac
 # The sensor first (FILia's eBPF sensor, as root; the program can neither

@@ -96,6 +96,12 @@ struct BundleArgs {
     /// Only these ids (comma-separated or repeated); default: all.
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
     only: Vec<String>,
+    /// Only entries of these types (comma-separated or repeated), e.g.
+    /// `watermark-decoder,steganalysis`; `filia models list` shows them.
+    /// Without it (and without --only) a terminal asks which types to include;
+    /// otherwise all types are bundled.
+    #[arg(long, value_name = "TYPES", value_delimiter = ',')]
+    types: Vec<String>,
     /// Accept the licences of these ids without asking (comma-separated, or `all`),
     /// for scripts. You still accept each licence; this only records it.
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
@@ -154,10 +160,11 @@ fn list(w: &Where) -> Result<()> {
             State::Changed(_) => "CHANGED, not used",
         };
         println!(
-            "{:<28} {:<14} {:<18} {:>12}  {}",
+            "{:<28} {:<18} {:<16} {:<15} {:>10}  {}",
             e.id,
-            e.role,
+            e.kind(),
             e.licence,
+            e.licence_class.as_str(),
             human(e.bytes),
             state
         );
@@ -202,9 +209,15 @@ fn install(bundle: &Path, w: &Where) -> Result<()> {
 #[cfg(feature = "download")]
 fn accept(e: &Entry, licence_text: &str, flags: &[String]) -> Result<Option<&'static str>> {
     println!();
-    println!("{}  ({})", e.id, e.role);
+    println!("{}  ({}, {})", e.id, e.kind(), e.role);
     println!("  source:  {}", e.url);
-    println!("  licence: {}  {}", e.licence, e.licence_url);
+    println!(
+        "  licence: {} ({})  {}",
+        e.licence, e.licence_class, e.licence_url
+    );
+    if e.licence_class.restricted() {
+        println!("  WARNING: {}", e.licence_class.warning());
+    }
     if !e.notes.is_empty() {
         println!("  notes:   {}", e.notes);
     }
@@ -235,14 +248,98 @@ fn accept(e: &Entry, licence_text: &str, flags: &[String]) -> Result<Option<&'st
     Ok(matches!(line.trim(), "y" | "Y" | "yes" | "Yes").then_some("prompt"))
 }
 
+/// The type menu: which types of entries to include.
+#[cfg(feature = "download")]
+fn ask_types(m: &Manifest) -> Result<Vec<String>> {
+    let types = m.types();
+    println!("Which types should the bundle include? ({})", m.origin);
+    for (i, g) in types.iter().enumerate() {
+        let warn = if g.classes().iter().any(|c| c.restricted()) {
+            "  (!)"
+        } else {
+            ""
+        };
+        println!(
+            "  {:>2}. {:<20} {:>2} entr{:<3} {:>10}   {}{warn}",
+            i + 1,
+            g.name,
+            g.entries.len(),
+            if g.entries.len() == 1 { "y" } else { "ies" },
+            human(g.bytes()),
+            g.class_summary()
+        );
+    }
+    if types
+        .iter()
+        .any(|g| g.classes().iter().any(|c| c.restricted()))
+    {
+        println!(
+            "  (!) has non-commercial or unlicensed entries: each is shown with a warning, and you accept each licence on its own."
+        );
+    }
+    loop {
+        print!("Types to include (numbers or names, comma-separated; all; none) [all]: ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line)? == 0 {
+            return Ok(Vec::new());
+        }
+        match filia_models::parse_type_choice(&line, &types) {
+            Ok(t) => {
+                if !t.is_empty() {
+                    println!("Including: {}", t.join(", "));
+                }
+                return Ok(t);
+            }
+            Err(e) => println!("  {e}"),
+        }
+    }
+}
+
 #[cfg(feature = "download")]
 fn bundle(a: BundleArgs) -> Result<()> {
     let m = a.at.manifest()?;
-    let chosen = m.select(&a.only).context("unknown id in --only")?;
-    if chosen.is_empty() {
+    if m.models.is_empty() {
         bail!(
             "{} lists no models or rule sets; use your own list with --manifest FILE",
             m.origin
+        );
+    }
+    let types = if !a.types.is_empty() || !a.only.is_empty() || !std::io::stdin().is_terminal() {
+        a.types.clone()
+    } else {
+        let t = ask_types(&m)?;
+        if t.is_empty() {
+            println!("No type chosen: nothing to bundle.");
+            return Ok(());
+        }
+        t
+    };
+    let chosen = m
+        .select_by(&a.only, &types)
+        .context("unknown id in --only or type in --types")?;
+    if chosen.is_empty() {
+        bail!("no entry of {} matches --only and --types", m.origin);
+    }
+    let restricted: Vec<&&Entry> = chosen
+        .iter()
+        .filter(|e| e.licence_class.restricted())
+        .collect();
+    if !restricted.is_empty() {
+        println!();
+        println!(
+            "Note: {} of the {} chosen entries {} not under a permissive licence ({}).",
+            restricted.len(),
+            chosen.len(),
+            if restricted.len() == 1 { "is" } else { "are" },
+            restricted
+                .iter()
+                .map(|e| format!("{}: {}", e.id, e.licence_class))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "      Use them only for your own investigation, never in a paid or hosted service."
         );
     }
     let local: Vec<(String, PathBuf)> = a

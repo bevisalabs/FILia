@@ -259,6 +259,120 @@ The diff is taken by the engine from outside and cannot be forged from inside. T
 comes from inside the container: a program that took over the container could forge or hide
 lines in it, which is why it adds detail and refused attempts, while the diff gives the verdict.
 
+## Quick start: watermark detectors
+
+A first, deliberately small step of the pixel stage (owner, 18 Dec 2026: "something to start
+with"; the two-guest design with FRAW and verdict records stays the plan). One sandbox VM decodes
+the file with the image's own decoders (Pillow, ffmpeg) and runs every installed watermark
+decoder on it, as the program's unprivileged user, without network. The weights come only from
+`filia models bundle`; they reach the guest as a read-only disk.
+
+**What runs** (type `watermark-decoder` in the built-in manifest, each URL, licence file and
+SHA-256 checked on 18 Dec 2026):
+
+| Entry | Tool | Licence (class) | Size | Presence test |
+|---|---|---|---|---|
+| `trustmark-decoder-q`, `-p`, `-b`, `-c` | Adobe TrustMark, official ONNX decoders (onnxruntime) | MIT (permissive) | 45, 45, 45, 21 MiB | BCH check passes **and** mean bit confidence ≥ 2.0; payload bits, schema, and the text if it is text |
+| `invisible-watermark-0.2.0` | invisible-watermark DWT-DCT (the PyPI wheel is the detector; no weights) | MIT (permissive) | 1.6 MiB | ≥ 90 % of the bits match the payload of Stable Diffusion 1.x (`StableDiffusionV1`), 2.x (`SDV2`) or SDXL (48 bits `0xB3EC907BB19E`) |
+| `videoseal-1.0-jit` | Meta Video Seal 1.0, TorchScript (PyTorch) | MIT (permissive) | 218 MiB | mean bit confidence ≥ 3.0 (quick-start threshold); 256 bits |
+| `stable-signature-dec-48b` | Meta Stable Signature extractor, TorchScript | CC-BY-NC-4.0 (**non-commercial**) | 1.2 MiB | none without the generator's key: reports the 48 bits as `bits-only`, never a detection |
+
+Not in this step: PixelSeal and ChunkySeal (MIT, but they need the `videoseal` package and
+1.2 GiB checkpoints), Watermark Anything (needs its repository code, torchvision and timm; the
+`wam_coco.pth` weights are CC-BY-NC), AudioSeal (audio later), InvisMark (its checkpoint is
+behind a OneDrive folder link, no licence stated, no direct download: not added). No
+`steganalysis` or `yara-rules` entry is listed yet; the type menu shows only types with entries.
+
+**The commands**, from nothing to a result:
+
+```sh
+# 1. online: choose the type and accept each licence (a terminal asks; scripts use --types)
+filia models bundle --out wm.tar
+filia models bundle --types watermark-decoder --accept-licences all --out wm.tar
+# 2. analysis host, offline: every file is checked against its SHA-256 again
+filia models install wm.tar
+filia models list
+# 3. the image with the detectors' runtime (online, once; see docs/ANALYSIS-HOST.md section 5)
+crates/filia-sandbox/vm/bundle-image.sh wmq /tmp      # WM_TORCH=0: without PyTorch (-0.9 GiB)
+crates/filia-sandbox/vm/install-image.sh /tmp/filia-sandbox-vm-wmq.tar
+# 4. one file, in a fresh VM
+VERSION=wmq crates/filia-sandbox/vm/run-one.sh photo.jpg watermark jpg
+VERSION=wmq WMTYPES=watermark-decoder MODELS=/path/to/models crates/filia-sandbox/vm/run-one.sh clip.mp4 watermark mp4
+```
+
+The type menu of step 1 looks like this (the manifest compiled into FILia, 18 Dec 2026):
+
+```text
+Which types should the bundle include? (the manifest compiled into FILia)
+   1. watermark-decoder     7 entries  377.7 MiB   6 permissive, 1 non-commercial  (!)
+  (!) has non-commercial or unlicensed entries: each is shown with a warning, and you accept each licence on its own.
+Types to include (numbers or names, comma-separated; all; none) [all]: 1
+Including: watermark-decoder
+
+Note: 1 of the 7 chosen entries is not under a permissive licence (stable-signature-dec-48b: non-commercial).
+      Use them only for your own investigation, never in a paid or hosted service.
+```
+
+**How it is wired.** `run-one.sh … watermark` makes an ext4 image of the models folder
+(`mkfs.ext4 -d`, read-only file, read-only QEMU disk `vde`); `init` mounts it
+`ro,noload,nosuid,nodev,noexec` at `/sandbox/models` and starts `/opt/filia/wm-detect` (tool
+`watermark`, `filia.wmtypes` from `WMTYPES`). `wm-detect` checks each file's SHA-256 against
+`installed.toml` again, decodes the input (Pillow; videos: three frames, first, middle and last,
+by ffmpeg, the coverage is stated in every line), and writes one JSON line per detector to the
+program-output console: `tool`, `id`, `licence_class`, `version`, `status` (`detected`,
+`not-detected`, `bits-only`, `error`, `unsupported`), `score`, `bits`, `payload`, `coverage`, `ms`,
+then a `wm-detect` summary line. ONNX models are passed as bytes (no external-data path is ever
+opened). On the host, `wm-report.py` reads those lines in the parser jail (known keys only,
+printable ASCII, lengths capped) and adds `watermark-detected ID` to the run's items. The image
+recipe adds a venv of PyPI wheels pinned by version and SHA-256 (`vm/wm-requirements.txt`:
+numpy, Pillow, PyWavelets, opencv-python-headless, onnxruntime; torch from PyTorch's CPU index)
+and TrustMark's BCH code from its pinned sdist: **+1.4 GiB** in the image (rootfs.ext4 3.76 →
+5.12 GiB), 0.9 GiB of it PyTorch.
+
+**Findings.** A detected watermark is neutral information while only its presence is known. When
+a payload is decoded, the line carries the bits (and for TrustMark the text, if it is text) and
+the rating "payload decoded: rate by what it reveals": a payload that can identify the sender or
+the recipient's account belongs in the privacy section. No severity logic beyond that yet.
+
+**Proof with real marks** (18 Dec 2026; marks made with each tool's own encoder on generated
+images, kept outside git; unmarked controls from the same generator; all seven detectors):
+
+| File | Mark | Result |
+|---|---|---|
+| `trustmark-q.png`, `trustmark-q-q90.jpg` | TrustMark Q, text `filia01` / `filia02` | Q detected, confidence 11.4 / 10.3, text decoded; all others quiet |
+| `trustmark-p.png`, `trustmark-c.png` | TrustMark P / C | P detected (7.4) / C detected (11.0); others quiet |
+| `trustmark-q-video.mp4` (3 s, x264) | TrustMark Q on every frame | Q detected in the sampled frames (11.6) |
+| `sd1-dwtdct.png` | DWT-DCT `StableDiffusionV1` | detected, 99 % of the bits match |
+| `sdxl-dwtdct.png`, `sdxl-dwtdct-q95.jpg` | DWT-DCT SDXL payload | detected, 100 % / 94 % |
+| `videoseal.png`, `videoseal-q90.jpg` | Video Seal 1.0, random 256 bits | detected, confidence 10.7 / 5.7 (bits as embedded, a few flipped by JPEG) |
+| `control-1.png` … `control-4.webp`, `control-video.mp4` (ffmpeg testsrc2) | none | every detector quiet; Stable Signature `bits-only` as always |
+
+What this run taught: **TrustMark's BCH check alone is not a presence test.** Without the
+confidence gate it "found" a mark on 3 of 13 unmarked images and frames (Q on `control-4.webp`
+and on the Video Seal image, B on the last frame of the test-pattern video), all with a mean
+|logit| ≤ 0.1, against 7 to 12 on marked images. The gate of 2.0 and Video Seal's 3.0 are
+quick-start values, not the calibrated 1e-4 gate of the plan; DWT-DCT needs ≥ 90 % of 32–136
+bits (by chance about 1e-6 or less).
+
+**Times** on the test host (nested KVM, Xeon E5-2630 without AVX2, so PyTorch uses its slowest
+kernels). In a container with 10 threads: TrustMark 0.6–2 s per decoder, DWT-DCT 0.4–1.3 s,
+Video Seal 8 s per frame, Stable Signature 27 s on a 256×256 centre crop. In the VM (one vCPU,
+2.5 GiB): TrustMark 0.9–2.7 s, DWT-DCT 1.6 s, Video Seal 26 s, Stable Signature 246 s; the whole
+run 285 s, hence the default `TIMEOUT=900` for this tool. A current CPU with AVX2/AVX-512 is many
+times faster; without Stable Signature a run takes about 40 s here.
+
+**The sandbox caught onnxruntime phoning home.** The first VM run's sensor showed the detector
+process connecting to port 443 and DNS (the sink answered; the guest has no real network) and
+writing `~/.cache/Microsoft/…/deviceid` and `onnxruntime.db`: onnxruntime 1.32 sends usage
+telemetry to Microsoft's OneCollector by default on Linux. `wm-detect` now sets
+`ORT_DISABLE_TELEMETRY=1` before loading it (checked: no device id, no files) and calls
+`disable_telemetry_events()`. Any runtime added later gets the same check in the VM first.
+
+**Run it in a plain container** (same script, no VM; for development only, never with hostile
+files): build the image with `docker build` from `vm/` as `bundle-image.sh` does, then
+`docker run --rm --network=none -v MODELS:/sandbox/models:ro -v DIR:/in:ro IMAGE
+/opt/filia/wm-detect /in/FILE /sandbox/models`.
+
 ## Limits and next steps
 
 * Its benefit over the static checks is not measured yet. Plan: run the archive and media corpus

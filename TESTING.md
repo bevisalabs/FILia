@@ -174,8 +174,8 @@ samples only. These need real files; use copies on the NVMe, not the originals.
 
 ## F. Third-party models and YARA (user-run bundle)
 
-The built-in manifest is empty until an entry passes the licence review, so these tests use a
-manifest of your own with one permissively licensed YARA rule set.
+The built-in manifest lists no YARA rule set yet, so F1–F5 use a manifest of your own with one
+permissively licensed YARA rule set. F8–F10 use the built-in watermark decoders.
 
 | # | Command | Expected |
 |---|---|---|
@@ -186,6 +186,9 @@ manifest of your own with one permissively licensed YARA rule set.
 | F5 | A real public YARA rule set (bundled with `filia models bundle`) and a sample it matches | finding FM-080 on that file and on the same file inside a zip (with `open_archives`) |
 | F6 | No models installed at all: the scans of part D | identical duplicate results and identical rule findings: models are optional |
 | F7 | Steganography: once a steganalysis model is in a bundle, a scan without opting in | the model does not run (off by default); with the opt-in it adds at most a low finding and never changes the exit code |
+| F8 | In a terminal: `$F models bundle --out /tmp/wm.tar`, answer `1` (or `watermark-decoder`) and `y` to each licence; then `$F models bundle --types nope` | the type menu lists each type with entries, size and licence classes, `(!)` where non-commercial or unlicensed entries are; the Stable Signature entry shows the NON-COMMERCIAL warning; 7 items added, SHA-256 checked; `--types nope` names the known types |
+| F9 | Analysis host: `$F models install /tmp/wm.tar`, image built with `bundle-image.sh` (docs/SANDBOX.md, quick start), then `VERSION=<v> run-one.sh FILE watermark jpg` on a TrustMark-marked, an SD/SDXL-marked, a Video Seal-marked file and on unmarked photos | marked files: `detected` by the right detector with the payload bits (TrustMark: the text); unmarked: every detector `not-detected`, Stable Signature `bits-only`; the sensor shows no network attempt by the detectors (onnxruntime telemetry is off) |
+| F10 | `run-one.sh clip.mp4 watermark mp4` on a short marked video | three sampled frames, the coverage named in every line |
 
 ## G. Evaluation corpus (decides what stays)
 
