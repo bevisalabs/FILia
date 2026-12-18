@@ -60,6 +60,7 @@ design, and the training plan.
 | macOS and Windows | Scan only (decision); the sandbox commands must fail with a clear message there (TESTING.md I3) |
 | Sandbox guest distributions | The VM sandbox's guests are Arch Linux, pinned to an Arch Linux Archive date. A Debian recipe is produced **only on request** (owner, 18 Dec 2026); Android (stock AOSP) follows after the Linux sandbox, plan outside the repository |
 | Single-file check | Built (`filia check`, **Check a file** on the page, ARCHITECTURE 6.8). Open: fill the VM-sandbox rows (one per program, network sink, eBPF sensor, baseline "new this time") from `SandboxFile::runs` once the VM backend is in Rust; ClamAV and the Android guest are shown as *planned*; a "stop after the running programs" button (the design's live screen) is not built; per-engine times of the static stages (they run together, so only the sandbox rows have times) |
+| Platform and provenance markers | Catalogue in [PLATFORM-MARKERS.md](PLATFORM-MARKERS.md), data in FILia-detect `platforms/markers.toml` (149 markers). Open: emit the signals of its section 7 (IPTC, XMP, EXIF and MP4 metadata values, `hdlr` names, file name first; then C2PA presence, claim generator and signer); a privacy finding kind, shown first; the test uploads of its section 5 (first: two accounts downloading the same Facebook post) |
 | Idea: hidden signals in the audio track of videos (owner, 17 Dec 2026) | Check the audio tracks of video files for information hidden at the edges of hearing: near-ultrasonic beacons (about 17.5–22 kHz) as used by the advertising industry for cross-device tracking (e.g. SilverPush-style "audio beacons" that an app on a phone picks up), and infrasonic or very low-frequency markers (below about 20 Hz). Possible approach: decode the audio track (a permissively licensed pure-Rust decoder such as `symphonia`), compute the energy per band over time, and flag narrowband carriers, on-off or FSK patterns and energy above or below the audible band that the rest of the track does not explain. New signals (e.g. `audio:ultrasonic-carrier`, `audio:infrasonic-marker`) go into FILia-detect's vocabulary with their rules, probably at low or medium severity. Open: audio is deferred by the scope rule (AGENTS rule 8), so the owner decides whether audio tracks inside videos come first; samples and the false-alarm rate (music, camera noise, lossy codecs that cut above 16 kHz) to be measured in the evaluation corpus first |
 
 ### FILia-detect
@@ -72,6 +73,7 @@ design, and the training plan.
 | YARA severity | FM-080 is always medium; let a rule set's metadata map to a severity |
 | Name rules out of scope | `injection` and `secrets` are outside media plus PDF; candidates for an optional ruleset |
 | Sandbox rules | FM-100…119 must be defined here (signals in the vocabulary, rules, tests), not only in Rust |
+| Platform markers | `platforms/markers.toml` is data only; rules come after FILia emits the signals (PLATFORM-MARKERS.md section 7) and the rule format has a privacy / information kind |
 
 ### filia-detect-train
 
@@ -98,6 +100,9 @@ design, and the training plan.
    every entry stay user-supplied as today?
 5. Is Docker running as root acceptable on the analysis machine? Kata with Docker appears to
    need it.
+6. Licence of the platform-marker catalogue: keep `platforms/markers.toml` and
+   PLATFORM-MARKERS.md under the AGPL, or also publish them under CC BY 4.0 as the research notes
+   suggest (PLATFORM-MARKERS.md section 9)?
 
 ## 4. Milestones
 

@@ -13,6 +13,14 @@ when they were written (dates inside); the binding state is in ARCHITECTURE and 
 | [Android integration plan](Android%20integration%20plan.md) | Phases A–D (D, Samsung, deferred by the owner); decisions; tests | 18 Dec 2026 |
 | [JPEG steganography techniques, detection and test data](JPEG%20steganography%20techniques%20detection%20and%20test%20data.md) | Current JPEG stego methods and tools, platform re-compression, detectors, datasets with licence status; recommendations for M6 and the rules | 18 Dec 2026 |
 | [Video steganography techniques, detection and test data](Video%20steganography%20techniques%20detection%20and%20test%20data.md) | Where data hides in MP4/MOV/MKV/WebM, what TikTok, Instagram, WhatsApp and others do to uploads, rules for the container, M7, datasets | 18 Dec 2026 |
+| [Platform markers: format](platform-markers/FORMAT.md) | The common format and the privacy priority of the four marker notes | 18 Dec 2026 |
+| [Platform markers: Meta](platform-markers/meta.md) | Facebook, Instagram, WhatsApp, Messenger, Threads, Meta AI: FBMD, IPTC 2:103, ICC, encoders, `beam`, file names | 18 Dec 2026 |
+| [Platform markers: TikTok, YouTube, Snapchat, X, Pinterest, LinkedIn, Reddit](platform-markers/video-social.md) | TikTok `vid:` and upload-copy JSON, YouTube handler and yt-dlp, Snapchat exports, the others' processing | 18 Dec 2026 |
+| [Platform markers: messengers](platform-markers/messengers.md) | Signal, Telegram, Threema from pinned client source; iMessage, Discord, WeChat, Viber, LINE, Google Messages, Teams, Slack | 18 Dec 2026 |
+| [Platform markers: provenance, AI generators, cameras and apps](platform-markers/provenance-ai-devices.md) | C2PA locations and assertions, CAWG, SEAL, IPTC Digital Source Type, generators, watermarks, Apple, Pixel, Samsung, cameras, editors | 18 Dec 2026 |
+
+The four platform-marker notes are consolidated, with the privacy-relevant markers first, in
+[PLATFORM-MARKERS.md](../PLATFORM-MARKERS.md); the notes are kept unchanged as its evidence.
 
 The research notes behind the sandbox report (isolation, observation, network capture,
 forensics and evasion, what established sandboxes do) are in
