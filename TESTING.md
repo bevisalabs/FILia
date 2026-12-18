@@ -241,7 +241,7 @@ run yet.
 | JA1 | `python3 tools/validate.py` | `2 ruleset(s), N rules, M/M test cases passed, 0 error(s), 0 warning(s)` (106 rules and 332 cases at the time of writing; the counts only grow) |
 | JA2 | `$F rules test .` (from this checkout) | every case passes with FILia's real engine, same count as JA1 |
 | JA3 | `$F rules list --set inspect.rules='["'$PWD'"]'` | the checkout's versions replace the bundled rulesets of the same name |
-| JA4 | In FILia: `git -C detect fetch && git -C detect checkout origin/main && cargo test -p filia-inspect` | passes, including the vocabulary comparison (every signal FILia emits is in `schema/vocabulary.toml`, and the reverse) |
+| JA4 | In FILia: `git -C detect fetch && git -C detect checkout origin/dev && cargo test -p filia-inspect` | passes, including the vocabulary comparison (every signal FILia emits is in `schema/vocabulary.toml`, and the reverse) |
 | JA5 | Id hygiene: `grep -rhoE '^id = "F[MN]-[0-9]{3}"' rulesets \| sort \| uniq -d` | no output (no duplicate ids); every id inside its category's range (JA1 checks it too) |
 
 ### JB. End to end on real files (not run yet)
@@ -272,7 +272,7 @@ FILia, with Python 3.13 via [uv](https://docs.astral.sh/uv/):
 `uv sync --frozen --group cpu --group prep --group train --group export --group dev`. Run Python
 with `-I` when it reads downloaded data. KA and KB run anywhere in minutes. KC and KD are built
 and ran once at small scale (5,916 files); the full-scale runs are in
-[docs/EVALUATION.md §8](https://github.com/mrwiora/filia-detect-train/blob/main/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
+[docs/EVALUATION.md §8](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
 of filia-detect-train (K1 to K7 there). KE and KF have not run.
 
 ### KA. Code checks (minutes, no data)
@@ -307,7 +307,7 @@ of filia-detect-train (K1 to K7 there). KE and KF have not run.
 Built in filia-detect-train: `corpus/` (sources with licences, `fetch.py`), `gen/` (seeded,
 harmless bad samples), `eval/matrix.py` (the matrix below) and `eval/engines.py` (ClamAV and
 sandbox results as extra engines). Commands and the first small-scale result:
-[docs/EVALUATION.md](https://github.com/mrwiora/filia-detect-train/blob/main/docs/EVALUATION.md);
+[docs/EVALUATION.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/EVALUATION.md);
 the full-scale runs are its §8. The text below is the original specification.
 
 This is the most important missing piece. Every component of FILia (static rules, bitstream
@@ -348,7 +348,7 @@ each model), cell = highest severity found.
 
 ### KE. CPU inference (per model release)
 
-Follow [docs/CPU-INFERENCE-TEST-PLAN.md](https://github.com/mrwiora/filia-detect-train/blob/main/docs/CPU-INFERENCE-TEST-PLAN.md) in filia-detect-train section 5: reference
+Follow [docs/CPU-INFERENCE-TEST-PLAN.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/CPU-INFERENCE-TEST-PLAN.md) in filia-detect-train section 5: reference
 benchmark, int8 variants, tile budget sweep, a false-alarm run on ≥ 10,000 clean phone photos,
 cross-platform runs and FILia's tract runtime against the frozen test vectors (scores to 1e-4).
 Expected: only a variant with every rule PASS goes into FILia; a slowdown > 10 % blocks a release.
@@ -356,7 +356,7 @@ Expected: only a variant with every rule PASS goes into FILia; a slowdown > 10 %
 ### KF. AWS GPU benchmark and training (costs money)
 
 Only with the owner's go-ahead and an AWS account prepared by the owner. Follow
-[docs/AGENT-TRAINING-INSTRUCTIONS.md](https://github.com/mrwiora/filia-detect-train/blob/main/docs/AGENT-TRAINING-INSTRUCTIONS.md) in filia-detect-train exactly; its rules
+[docs/AGENT-TRAINING-INSTRUCTIONS.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/AGENT-TRAINING-INSTRUCTIONS.md) in filia-detect-train exactly; its rules
 (no credentials in files, budget at most US$60 in total and US$15 per run, region eu-north-1,
 nothing left running) always apply.
 

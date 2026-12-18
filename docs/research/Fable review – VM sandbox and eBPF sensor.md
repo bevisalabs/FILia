@@ -2,7 +2,7 @@
 
 Scope: read-only review of `crates/filia-sandbox/vm/*`, `crates/filia-sensor/{bpf/sensor.bpf.c,src/main.rs}`, `docs/ANALYSIS-HOST.md`, `docs/SANDBOX.md`, `AGENTS.md`, and the conclusions of the research report. No VM was run, so every finding comes from reading the code. The one exception is A1's shell injection, which I reproduced locally (`/bin/sh` is bash on this host).
 
-Effort: S = half a day or less, M = 1–3 days, L = more. Paths are relative to ``; `vm/` means `crates/filia-sandbox/vm/`.
+Effort: S = half a day or less, M = 1–3 days, L = more. Paths are relative to the repository root; `vm/` means `crates/filia-sandbox/vm/`.
 
 **Overall:** the layering (single-use VM, uid per VM, bwrap, two seccomp filters, microvm, no host mounts, wire captured outside the guest) is sound and matches established practice. Three clusters undermine it:
 - **Jail:** the jail gives QEMU writable directories and a shared group that the unjailed host scripts then trust (A1, A2).

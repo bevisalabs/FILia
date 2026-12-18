@@ -1,32 +1,107 @@
 # FILia
 
-Finds duplicate files and duplicate folders. **Identification only:** FILia never
-modifies, moves or deletes anything.
+**Finds malicious and hidden content in photos, videos, PDFs and archives, offline.**
+FILia looks at every file in layers, from its name and structure to what happens when a real
+program opens it in a throw-away virtual machine, and explains each finding. **Identification
+only:** FILia never modifies, moves or deletes anything, and a scan never touches the network.
 
-* FILia hashes the first 50 KiB of every file with MD5. Files whose prefixes match are
-  compared completely, regardless of size.
-* Every duplicate is marked as a **full** match (identical) or a **partial** match.
-  A partial match is further classified, by full comparison, as a **truncated copy**
-  (an exact beginning of a longer file, such as an interrupted download or an older
-  log) or a **diverged** version (edited after the prefix).
-* For folders that share files, FILia suggests which folder holds the better,
-  more complete set, and says why.
+| Layer | What it finds |
+|---|---|
+| **Names** | disguised extensions (`invoice.pdf.exe`, right-to-left tricks), shell commands and control characters in file names (61 rules) |
+| **Type and structure** | a file that is not what its name says (a DjVu, SVG or script named `.jpg` or `.mp4`), data appended after the end of an image or video, polyglots (JPEG+ZIP, MP4+ELF), broken length fields, code or commands in metadata (24 media rules) |
+| **PDF** | active content: JavaScript, launch and submit actions, attached files, XFA forms |
+| **Archives** | every archive and compressed file is reported; optionally opened, and everything inside checked the same way |
+| **YARA** | rule sets you install yourself, run on every file and every file inside it |
+| **Sandbox** (Linux) | opens archives, PDFs and media with the real programs (unzip, 7-Zip, bsdtar, ffmpeg, ImageMagick, ExifTool, poppler, …) in throw-away containers or VMs without network, and reports files changed, programs started, network attempts and crashes |
+| **Models** (optional, in training) | learned detectors for what rules cannot express, e.g. steganography in JPEGs; a model only adds findings, it never clears one |
 
-Runs on Linux, macOS and Windows. It is built for scans of about 300k files / 1 TB at full read speed.
+`filia check FILE` runs one file through every layer and shows one row per engine, comparable to
+an online multi-scanner but entirely on your machine. As a side function FILia also finds
+[duplicate files and folders](#duplicate-files-and-folders).
+
+Runs on Linux, macOS and Windows; the sandbox needs Linux. Built for scans of about 300k files /
+1 TB at full read speed.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the key decisions,
-[TESTING.md](TESTING.md) for every test, [docs/ROADMAP.md](docs/ROADMAP.md) for the open points,
-and [AGENTS.md](AGENTS.md) for AI agents. These cover the two sister repositories as well:
-[FILia-detect](https://github.com/mrwiora/FILia-detect) (the detection rules) and
-[filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models and evaluation).
+[docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md) for the checks,
+[docs/SANDBOX.md](docs/SANDBOX.md) and [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) for the
+sandbox and the analysis machine, [TESTING.md](TESTING.md) for every test,
+[docs/ROADMAP.md](docs/ROADMAP.md) for the open points, [docs/research/](docs/research/) for the
+background research, and [AGENTS.md](AGENTS.md) for AI agents. These cover the two sister
+repositories as well: [FILia-detect](https://github.com/mrwiora/FILia-detect) (the detection
+rules) and [filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models and
+evaluation).
 
 ## Status
 
-Milestones 1–5 are implemented: the scan pipeline, folder analysis, the SQLite
-result file, a read-only web UI, an offline HTML export, rescans after changes on disk,
-exclude patterns, recurring scans, and release builds. Since 0.2 every setting of a scan lives in
-a [configuration file](#configuration-file); recurring scans run from the operating system's
-scheduler.
+- **Built:** name and structure checks for JPEG, PNG, GIF, WebP, AVI, HEIC/AVIF/MP4/MOV/3GP,
+  TIFF (type detection also for Matroska, BMP, JPEG XL), PDF active content, archives (opened on
+  request), YARA with your own rule sets, the sandbox as phase 5 of a scan (containers; Kata
+  Containers for a VM per run), the single-file check (`filia check`, also by upload in the
+  browser), the result file with web UI and offline export, rescans, recurring scans, release
+  builds. Every setting lives in a [configuration file](#configuration-file).
+- **Prototype on an analysis host:** single-use, jailed KVM guests (Arch Linux) with an eBPF
+  sensor, an always-on network sink and a baseline of what each program normally does; the next
+  sandbox backend ([docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)).
+- **In progress:** the first model (M6, JPEG steganography) is being trained in
+  filia-detect-train; Android guests for the sandbox are planned.
+
+## What FILia does not see yet
+
+Where the blind spots are, whether closing them needs a model of our own, and how hard that is.
+**Effort:** easy = weeks, data available · medium = data must be generated or the false-alarm
+target is hard · hard = little usable data, research territory. Every model must reach 1 false
+alarm in 10,000 clean files on real data before it ships (AGENTS rule 3). Background:
+[JPEG](docs/research/JPEG%20steganography%20techniques%20detection%20and%20test%20data.md) and
+[video](docs/research/Video%20steganography%20techniques%20detection%20and%20test%20data.md)
+steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8).
+
+**Hidden data and file tricks**
+
+| Media | Threat | Today | Blind spot | Own model? | Effort |
+|---|---|---|---|---|---|
+| All | data after the end, polyglots, wrong type (`.mp4` that is a script or APK) | ✅ rules | new formats need rules | no, rules are exact | easy |
+| Images | script or Base64 in metadata (EXIF, XMP, PNG text, comments) | ✅ rules for clear markers | encoded or disguised payloads | **M4** metadata text | easy |
+| JPEG | academic steganography (J-UNIWARD, UERD, nsF5, J-MiPOD) | ⏳ **M6** in training | real photos: double compression, other qualities, platform images (false alarms) | **M6 v2** with double-compressed covers, quality 60–98, more methods | **hard** |
+| JPEG | real tools (Steghide, OutGuess, F5, JSteg, JPHide) | ❌ | everything | F5 encoder signature as a rule; the rest as M6 classes or targeted statistics | medium |
+| PNG, BMP, TIFF | LSB hiding | ❌ | everything | **M5** statistics + trees | easy |
+| PNG, BMP, TIFF | adaptive pixel-domain stego (HILL, S-UNIWARD, WOW) | ❌ | everything | pixel-domain CNN like M6 | hard |
+| GIF | palette and frame hiding | structure only | palette and frame tricks | small model or statistics | medium |
+| WebP, HEIC, AVIF, JPEG XL | steganography | ❌ | everything | not yet: hardly any tools or research | hard, low relevance |
+| Video | container hiding: unreferenced `mdat` areas, extra tracks or boxes, MKV attachments, reserved fields | partly (data after end, unknown boxes) | sample-table coverage, size accounting, attachments, walking NAL units | no: rules; **M7** for borderline cases | easy–medium |
+| Video | steganography in the video stream (motion vectors, prediction modes, coefficients) | ❌ | everything | **deliberately not built**: full decode, fragile, no benchmark | – |
+| Audio, video soundtracks | LSB in WAV/FLAC, MP3Stego, echo hiding, ultrasonic beacons (18–20 kHz) | ❌ (in scope since 18 Dec 2026, not built yet) | everything | LSB → M5; beacons → a signal rule; MP3 → targeted statistics | easy to medium |
+| All | invisible AI and platform watermarks (SynthID, Meta, TikTok) | ❌ | not detectable offline | **not feasible**: proprietary detectors, no data | – |
+| Images, video, audio | invisible watermarks with an open decoder (Stable Diffusion DWT-DCT, Adobe TrustMark, Meta Video Seal / PixelSeal / AudioSeal) and per-recipient marks | ❌ (planned: [pixel stage](docs/PIXEL-STAGE.md)) | everything: needs decoded pixels and samples, only inside the sandbox | no: existing decoders first (quick start), own watermark-presence model later | medium |
+| All | platform markers (Facebook `FBMD`, TikTok `vid:`, C2PA, messenger file names): 149 in the [catalogue](docs/PLATFORM-MARKERS.md), privacy first | metadata is read | not shown yet: FILia emits no field-level signals (catalogue section 7) | no, rules on the catalogue data | easy |
+| All | private data about the sender or the receiving account (GPS kept by "send as file", names, ids that resolve to a post) | metadata is read | not reported as privacy yet | no, rules plus a privacy finding kind | easy–medium |
+| PDF | obfuscated or encrypted streams, exploits in fonts and images inside the PDF, data after `%%EOF` | ✅ active content, attachments | what hides below the object level | rules; **M3** structure model | medium |
+| Archives | links out of the folder, zip bombs, nested tricks | ✅ names, container findings, sandbox | rules on the archive structure itself | no, rules | easy |
+
+**Attacks on the programs that open files**
+
+| Media | Threat | Today | Blind spot | Own model? | Effort |
+|---|---|---|---|---|---|
+| All media, PDF | malformed files that exploit decoders (e.g. WebP CVE-2023-4863, WhatsApp MP4 CVEs, crafted H.264) | ✅ structure rules, ✅ Linux sandbox | unknown exploits that neither break the structure nor crash | **M3** structure, **M7** compressed segments, **M8** sandbox verdicts (need `filia features`) | medium–hard |
+| Images, video | exploits against Android, iOS or Windows decoders (e.g. Samsung Quram, ImageIO, Explorer) | ❌ (sandbox is Linux) | everything outside Linux | no: Android guests next; Windows and iOS open | hard (platform work) |
+
+**Names and folders**
+
+| Area | Threat | Today | Blind spot | Own model? | Effort |
+|---|---|---|---|---|---|
+| File names | disguised extensions, Unicode tricks, shell injection | ✅ 61 rules | new disguise patterns | **M1** | easy |
+| Folders | a file that does not fit its neighbours | ❌ | everything | **M2** (statistics, no training) | easy |
+
+**Across everything:** a corpus of at least 100,000 clean real files per type, from sources
+outside the training data and including versions that went through the platforms (WhatsApp,
+Instagram, TikTok, Telegram, Signal), is needed before **any** model can prove its false-alarm
+rate; `filia features` (exporting FILia's signals for training) is needed before M3, M7 and M8;
+the licence of M6's ImageNet starting weights must be settled before M6 is published.
+
+**Order:** close the cheap blind spots with rules first (video container checks, the F5
+signature, platform markers, archive structure), then the easy models (M1, M2, M4, M5), then
+M6 v2 together with the clean corpus, then M3/M7/M8. Not planned: stego in the video stream,
+AI watermarks, AI-generated-content detection.
 
 ## Download
 
@@ -65,10 +140,11 @@ checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 
 ```sh
 filia                            # how to start
-filia scan ~/Pictures            # scan a folder now: duplicates (read-only)
-filia scan ~/Pictures --serve    # the same, and follow it live in the browser
+filia check suspicious.jpg       # one file through every engine: names, structure, YARA, sandbox
+filia inspect ~/Downloads        # the checks on a folder, findings printed to the terminal
 filia config init                # set up a scan once: 4 questions, Enter takes the suggestions
-filia scan                       # then: runs ./filia.toml
+filia scan                       # then: runs ./filia.toml (the suggestion: everything, with the sandbox)
+filia scan ~/Downloads --serve   # follow a scan live in the browser
 ```
 
 `filia config init` in a terminal asks:
@@ -133,7 +209,7 @@ its default (`filia config show` lists them all). Without a terminal, or with `-
 `--preset`, `--full` or folders on the command line, it asks nothing:
 `filia config init ~/Pictures /mnt/backup --preset duplicates -o photos.toml`.
 
-**Building and other commands**
+### Building and other commands
 
 ```sh
 git submodule update --init      # the detection rules (submodule detect/), needed to build
@@ -155,144 +231,31 @@ filia scan ~/Pictures --set scan.min_size=1KiB --set scan.follow_symlinks=true
 filia scan ~/Pictures --set inspect.enabled=true -o photos.filia   # with the anomaly add-on
 ```
 
-### Configuration file
+### Checking one file with every engine
 
 ```sh
-filia config init                       # asks 4 questions, writes a short ./filia.toml
-filia config init ~/Pictures -o photos.toml          # no questions; --preset analysis|duplicates|inspect|thorough
-filia config init --full -o all.toml    # every key, commented, with its default
-filia config check photos.toml          # every check that is possible without scanning
-filia config show photos.toml           # the effective configuration, and where it comes from
-filia scan -c photos.toml               # run it
-filia scan                              # uses ./filia.toml when there is one
+filia check suspicious.jpg                  # one row per engine, the findings, the verdict
+filia check suspicious.jpg --json -o r.filia  # the whole result as JSON; keep it as a .filia
+filia check suspicious.jpg --serve          # the same in the browser, live; more files can be checked there
 ```
 
-The file is TOML ([docs/filia.example.toml](docs/filia.example.toml) is what `filia config
-init --full` writes). It starts with `version = 1`; every other key is optional. The presets
-change `[inspect]` and `[sandbox]`: `analysis` (the suggestion, see above) reads every file
-identified by content, unpacks archives and runs the sandbox on what is in scope; `duplicates`
-is FILia without a file; `inspect` adds the checks of photos, videos, PDFs and archives without
-unpacking archives; `thorough` checks every file and unpacks archives.
+One file goes through the whole investigation tree: name checks, content type and structure,
+bitstream checks, YARA (if you installed rule sets), and the sandbox with every program for its
+type (if it can run here; `--no-sandbox` leaves it out). The result has one row per engine, and an
+engine that did not run says why (*not installed*, *not available*, *off*, *not for this type*,
+*planned*): only an engine that ran and found nothing counts as clean, and a quiet sandbox never
+lowers a static finding. The result is a normal `.filia` file with one file.
 
-| Table | Keys (default) |
-|---|---|
-| `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
-| `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
-| `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
-| `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
-| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
-| `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser); the single-file check: `check_dir` (`""` = `filia-check` in the system's temporary folder), `check_keep` (`false`), `check_reserve` (`"1GiB"`) |
-| `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
+`filia serve` (and `filia scan --serve`) offer the same on the page: **Check a file** takes one
+file (drop it or choose it), follows each engine live and then shows the file like a file of a
+scan, with its findings and the bytes behind them; **Save as .filia** keeps the result. The upload
+is the only thing the page can send: only on a loopback address, with the session and a token in a
+header that other web sites cannot set, into FILia's own work folder (`serve.check_dir`, never
+inside a scanned folder), with no size limit but at least `serve.check_reserve` (1 GiB) left free;
+the file is deleted after the check and the result when the server stops (`serve.check_keep =
+true` keeps both).
 
-Sizes are bytes or `"4KiB"`, `"1M"` (binary units); durations are seconds or `"90s"`, `"5m"`,
-`"1h"`. Relative paths are resolved against the file's folder, and `~/` is expanded. The tables
-`[inspect.magika]` and `[inspect.model]` are reserved for later add-ons (the Magika model, stage
-4): they parse, but anything but their defaults is refused for now.
-
-**Which configuration is used:** `-c FILE`; otherwise `./filia.toml` in the current folder if
-there is one (the scan says so on stderr; `--no-config` ignores it); otherwise, for `--update`
-and `--rescan`, the configuration stored in the previous result; otherwise the built-in
-defaults. On top of that come `--set` overrides, then `PATHS` and `-o`. Lists are replaced, never
-merged. An unknown key, a wrong type or a missing folder is an error that names the file, line,
-column and key, e.g. `photos.toml:9:1: unknown key `scan.exlude` (did you mean
-`scan.exclude`?)`.
-
-Every result stores the fully resolved configuration, its SHA-256 and where it came from.
-`filia serve` shows it on the Overview page (**Scan parameters**), together with when the scan
-started and finished; `filia config show --from photos.filia > again.toml` reproduces the scan.
-
-### Rescan after changes
-
-```sh
-filia scan --update photos.filia -o photos-2.filia   # repeats the stored configuration
-filia scan -c photos.toml --rescan                   # rescans output.file in place
-```
-
-Unchanged files are not read again. Renamed and moved files are recognized (by inode, or by
-size + date + the first 50 KB), and the report lists what is new, modified, moved and
-removed; `filia serve` shows it on a **Changes** page. `--rehash` reads everything again.
-Without `-c` (and without `./filia.toml`), `--update` repeats the configuration stored in the
-previous result: the same folders, excludes and inspection settings. A changed setting is
-reported, and inspection results are reused only when the inspection settings are the same.
-Results of FILia 0.1 have no stored configuration; for them the folders and excludes are
-repeated and everything else comes from the defaults.
-
-`--rescan` uses `output.file` as the previous result (a full scan if it does not exist yet),
-takes the lock `<output>.lock` (a second run at the same time stops with "busy"), and replaces
-the file in one rename. With `output.keep = N` the previous results are kept as
-`<name>.<UTC time>.filia` up to N files in all.
-Details: [architecture, section 6.1](docs/ARCHITECTURE.md#61-rescan-after-changes-on-disk--m4).
-
-### Recurring scans
-
-FILia has no scheduler of its own: the operating system's scheduler runs
-`filia scan -c FILE --rescan`, and `filia serve FILE.filia` shows the latest result (it opens
-the new file by itself after each rescan).
-
-* **systemd** (Linux; the units are in [packaging/systemd](packaging/systemd) and in the Arch
-  package):
-
-  ```sh
-  filia config init ~/Pictures -o ~/.config/filia/photos.toml   # then set output.file, output.keep
-  systemctl --user enable --now filia-scan@photos.timer               # daily; journalctl --user -u filia-scan@photos
-  ```
-
-* **cron:** `0 3 * * * filia scan -c ~/.config/filia/photos.toml --rescan -q`
-* **launchd** (macOS): a LaunchAgent with `ProgramArguments` `filia scan -c
-  /Users/me/.config/filia/photos.toml --rescan -q` and a `StartCalendarInterval`.
-* **Task Scheduler** (Windows): `schtasks /Create /SC DAILY /ST 03:00 /TN "FILia photos" /TR
-  "C:\Tools\filia.exe scan -c C:\Users\me\photos.toml --rescan -q"`
-
-Details: [section 6.3](docs/ARCHITECTURE.md#63-recurring-scans).
-
-### Excluding files and folders
-
-```toml
-[scan]
-exclude = ["node_modules", "*.tmp", "Photos/cache"]
-exclude_from = ["my-excludes.txt"]
-```
-
-or for one run: `filia scan ~/ --set 'scan.exclude=["node_modules", "*.tmp"]'`.
-A pattern without `/` matches a name at any depth; with `/` it matches a path relative to
-the scan root (`**` spans folders). Excluded folders are not entered. A `.filiaignore` file
-at the top of a scan root is applied automatically (`scan.ignore_files = false` to skip it).
-Details: [section 6.2](docs/ARCHITECTURE.md#62-excluding-files-and-folders--m4).
-
-The web page (dark or light, "neon" look) shows the overview, the duplicate groups and
-**Sets**: a folder and every folder that shares files with it as scrollable tile maps,
-with the suggestion which folder to keep. Selecting a file lights up all of its copies
-(also when a file exists 50 times); a duplicate group opens in the same tile view. For
-files that are only partly identical, block tiles show where the versions differ and a
-folded hex dump shows the bytes (with `filia serve`).
-
-`filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
-`--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
-
-### Watching a scan in the browser: `scan --serve`
-
-```sh
-filia scan ~/Pictures -o photos.filia --serve       # or serve.enabled = true in the configuration
-```
-
-The terminal shows the progress as always. `--serve` also starts the local web server at the
-start of the scan and prints its URL (with the session token, also with `-q`), and opens the
-browser (`serve.open = false` not to). The page shows the scan live, updated every second: each
-step with its progress, files and bytes, throughput and ETA, the files found and read, the
-duplicates once the candidates are compared, the inspection's findings as they are found (most
-severe first), and phase 5. When the result file is written, the same page turns into the normal
-result view. **After the scan, FILia keeps serving the result until Ctrl+C** (it prints the URL
-again); the result file is complete at that point, so stopping it loses nothing. If the scan
-fails, it stops with the error, as without `--serve`.
-
-The same rules as `filia serve` apply: loopback only (`serve.bind` must be `127.0.0.1` or `::1`;
-use `filia serve --bind` afterwards to show a result elsewhere), a random 256-bit token in the
-URL that becomes an `HttpOnly; SameSite=Strict` cookie, the `Host` check and the strict CSP. Nothing
-is fetched from the network. `--serve` needs a `.filia` result file (not `.json` or `-`).
-`serve.enabled = true` in a file that a timer runs with `--rescan` would keep the timer's job
-running until it is stopped: use `--serve` on the command line for runs you watch.
-
-### Anomalies in photos, videos, PDFs and archives (optional add-on)
+### Checks of photos, videos, PDFs and archives
 
 FILia can check photos and videos for anomalies that can be dangerous for programs which
 process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
@@ -420,29 +383,160 @@ filia sandbox run scan.filia --dry-run      # phase 5 on an earlier result: what
 filia sandbox run scan.filia                # ... and run it, adding the findings to the result
 ```
 
-### Checking one file with every engine
+### Watching a scan in the browser: `scan --serve`
 
 ```sh
-filia check suspicious.jpg                  # one row per engine, the findings, the verdict
-filia check suspicious.jpg --json -o r.filia  # the whole result as JSON; keep it as a .filia
-filia check suspicious.jpg --serve          # the same in the browser, live; more files can be checked there
+filia scan ~/Pictures -o photos.filia --serve       # or serve.enabled = true in the configuration
 ```
 
-One file goes through the whole investigation tree: name checks, content type and structure,
-bitstream checks, YARA (if you installed rule sets), and the sandbox with every program for its
-type (if it can run here; `--no-sandbox` leaves it out). The result has one row per engine, and an
-engine that did not run says why (*not installed*, *not available*, *off*, *not for this type*,
-*planned*): only an engine that ran and found nothing counts as clean, and a quiet sandbox never
-lowers a static finding. The result is a normal `.filia` file with one file.
+The terminal shows the progress as always. `--serve` also starts the local web server at the
+start of the scan and prints its URL (with the session token, also with `-q`), and opens the
+browser (`serve.open = false` not to). The page shows the scan live, updated every second: each
+step with its progress, files and bytes, throughput and ETA, the files found and read, the
+duplicates once the candidates are compared, the inspection's findings as they are found (most
+severe first), and phase 5. When the result file is written, the same page turns into the normal
+result view. **After the scan, FILia keeps serving the result until Ctrl+C** (it prints the URL
+again); the result file is complete at that point, so stopping it loses nothing. If the scan
+fails, it stops with the error, as without `--serve`.
 
-`filia serve` (and `filia scan --serve`) offer the same on the page: **Check a file** takes one
-file (drop it or choose it), follows each engine live and then shows the file like a file of a
-scan, with its findings and the bytes behind them; **Save as .filia** keeps the result. The upload
-is the only thing the page can send: only on a loopback address, with the session and a token in a
-header that other web sites cannot set, into FILia's own work folder (`serve.check_dir`, never
-inside a scanned folder), with no size limit but at least `serve.check_reserve` (1 GiB) left free;
-the file is deleted after the check and the result when the server stops (`serve.check_keep =
-true` keeps both).
+The same rules as `filia serve` apply: loopback only (`serve.bind` must be `127.0.0.1` or `::1`;
+use `filia serve --bind` afterwards to show a result elsewhere), a random 256-bit token in the
+URL that becomes an `HttpOnly; SameSite=Strict` cookie, the `Host` check and the strict CSP. Nothing
+is fetched from the network. `--serve` needs a `.filia` result file (not `.json` or `-`).
+`serve.enabled = true` in a file that a timer runs with `--rescan` would keep the timer's job
+running until it is stopped: use `--serve` on the command line for runs you watch.
+
+### Configuration file
+
+```sh
+filia config init                       # asks 4 questions, writes a short ./filia.toml
+filia config init ~/Pictures -o photos.toml          # no questions; --preset analysis|duplicates|inspect|thorough
+filia config init --full -o all.toml    # every key, commented, with its default
+filia config check photos.toml          # every check that is possible without scanning
+filia config show photos.toml           # the effective configuration, and where it comes from
+filia scan -c photos.toml               # run it
+filia scan                              # uses ./filia.toml when there is one
+```
+
+The file is TOML ([docs/filia.example.toml](docs/filia.example.toml) is what `filia config
+init --full` writes). It starts with `version = 1`; every other key is optional. The presets
+change `[inspect]` and `[sandbox]`: `analysis` (the suggestion, see above) reads every file
+identified by content, unpacks archives and runs the sandbox on what is in scope; `duplicates`
+is FILia without a file; `inspect` adds the checks of photos, videos, PDFs and archives without
+unpacking archives; `thorough` checks every file and unpacks archives.
+
+| Table | Keys (default) |
+|---|---|
+| `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
+| `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
+| `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
+| `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
+| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
+| `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser); the single-file check: `check_dir` (`""` = `filia-check` in the system's temporary folder), `check_keep` (`false`), `check_reserve` (`"1GiB"`) |
+| `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
+
+Sizes are bytes or `"4KiB"`, `"1M"` (binary units); durations are seconds or `"90s"`, `"5m"`,
+`"1h"`. Relative paths are resolved against the file's folder, and `~/` is expanded. The tables
+`[inspect.magika]` and `[inspect.model]` are reserved for later add-ons (the Magika model, stage
+4): they parse, but anything but their defaults is refused for now.
+
+**Which configuration is used:** `-c FILE`; otherwise `./filia.toml` in the current folder if
+there is one (the scan says so on stderr; `--no-config` ignores it); otherwise, for `--update`
+and `--rescan`, the configuration stored in the previous result; otherwise the built-in
+defaults. On top of that come `--set` overrides, then `PATHS` and `-o`. Lists are replaced, never
+merged. An unknown key, a wrong type or a missing folder is an error that names the file, line,
+column and key, e.g. `photos.toml:9:1: unknown key `scan.exlude` (did you mean
+`scan.exclude`?)`.
+
+Every result stores the fully resolved configuration, its SHA-256 and where it came from.
+`filia serve` shows it on the Overview page (**Scan parameters**), together with when the scan
+started and finished; `filia config show --from photos.filia > again.toml` reproduces the scan.
+
+### Rescan after changes
+
+```sh
+filia scan --update photos.filia -o photos-2.filia   # repeats the stored configuration
+filia scan -c photos.toml --rescan                   # rescans output.file in place
+```
+
+Unchanged files are not read again. Renamed and moved files are recognized (by inode, or by
+size + date + the first 50 KB), and the report lists what is new, modified, moved and
+removed; `filia serve` shows it on a **Changes** page. `--rehash` reads everything again.
+Without `-c` (and without `./filia.toml`), `--update` repeats the configuration stored in the
+previous result: the same folders, excludes and inspection settings. A changed setting is
+reported, and inspection results are reused only when the inspection settings are the same.
+Results of FILia 0.1 have no stored configuration; for them the folders and excludes are
+repeated and everything else comes from the defaults.
+
+`--rescan` uses `output.file` as the previous result (a full scan if it does not exist yet),
+takes the lock `<output>.lock` (a second run at the same time stops with "busy"), and replaces
+the file in one rename. With `output.keep = N` the previous results are kept as
+`<name>.<UTC time>.filia` up to N files in all.
+Details: [architecture, section 6.1](docs/ARCHITECTURE.md#61-rescan-after-changes-on-disk--m4).
+
+### Recurring scans
+
+FILia has no scheduler of its own: the operating system's scheduler runs
+`filia scan -c FILE --rescan`, and `filia serve FILE.filia` shows the latest result (it opens
+the new file by itself after each rescan).
+
+* **systemd** (Linux; the units are in [packaging/systemd](packaging/systemd) and in the Arch
+  package):
+
+  ```sh
+  filia config init ~/Pictures -o ~/.config/filia/photos.toml   # then set output.file, output.keep
+  systemctl --user enable --now filia-scan@photos.timer               # daily; journalctl --user -u filia-scan@photos
+  ```
+
+* **cron:** `0 3 * * * filia scan -c ~/.config/filia/photos.toml --rescan -q`
+* **launchd** (macOS): a LaunchAgent with `ProgramArguments` `filia scan -c
+  /Users/me/.config/filia/photos.toml --rescan -q` and a `StartCalendarInterval`.
+* **Task Scheduler** (Windows): `schtasks /Create /SC DAILY /ST 03:00 /TN "FILia photos" /TR
+  "C:\Tools\filia.exe scan -c C:\Users\me\photos.toml --rescan -q"`
+
+Details: [section 6.3](docs/ARCHITECTURE.md#63-recurring-scans).
+
+### Excluding files and folders
+
+```toml
+[scan]
+exclude = ["node_modules", "*.tmp", "Photos/cache"]
+exclude_from = ["my-excludes.txt"]
+```
+
+or for one run: `filia scan ~/ --set 'scan.exclude=["node_modules", "*.tmp"]'`.
+A pattern without `/` matches a name at any depth; with `/` it matches a path relative to
+the scan root (`**` spans folders). Excluded folders are not entered. A `.filiaignore` file
+at the top of a scan root is applied automatically (`scan.ignore_files = false` to skip it).
+Details: [section 6.2](docs/ARCHITECTURE.md#62-excluding-files-and-folders--m4).
+
+## Duplicate files and folders
+
+A side function, on by default (without a configuration file `filia scan` does only this):
+
+* FILia hashes the first 50 KiB of every file with MD5. Files whose prefixes match are
+  compared completely, regardless of size.
+* Every duplicate is marked as a **full** match (identical) or a **partial** match.
+  A partial match is further classified, by full comparison, as a **truncated copy**
+  (an exact beginning of a longer file, such as an interrupted download or an older
+  log) or a **diverged** version (edited after the prefix).
+* For folders that share files, FILia suggests which folder holds the better,
+  more complete set, and says why.
+
+```sh
+filia scan ~/Pictures /mnt/backup -o photos.filia   # duplicates (read-only)
+filia serve photos.filia                            # the result in the browser
+```
+
+The web page (dark or light, "neon" look) shows the overview, the duplicate groups and
+**Sets**: a folder and every folder that shares files with it as scrollable tile maps,
+with the suggestion which folder to keep. Selecting a file lights up all of its copies
+(also when a file exists 50 times); a duplicate group opens in the same tile view. For
+files that are only partly identical, block tiles show where the versions differ and a
+folded hex dump shows the bytes (with `filia serve`).
+
+`filia serve` listens on `127.0.0.1` on a random port and prints a one-time login URL;
+`--port`, `--bind` and `--no-open` change that. The page and the export are read-only.
 
 ## Changing the UI
 

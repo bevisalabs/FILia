@@ -519,7 +519,7 @@ the first test host.
 |---|---|
 | VM sandbox prototype, sensor, this document | FILia branch `agent/2026-12-17-kvm-sandbox`, PR #17 → `dev` |
 | Single-file check (`filia check`, upload, engine overview) | FILia branch `agent/2026-12-18-single-file-check`, PR #18 → `dev` |
-| Training instance profiles (`FDT_PROFILE`) | filia-detect-train branch `agent/2026-12-18-instance-types`, PR #6 → `main` |
+| Training instance profiles (`FDT_PROFILE`) | filia-detect-train branch `agent/2026-12-18-instance-types`, PR #6 → `main` (now `dev`) |
 | Research, plans, reviews | `docs/research/` (index: `docs/research/README.md`) |
 | Android spike kit (scripts; downloads are fetched again) | `crates/filia-sandbox/android-spike/` (README there) |
 

@@ -31,7 +31,9 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    the user, SHA-256 checked) and `filia models install` or `inspect.models = "bundle.tar"`
    (offline). Do not add model files, weights, `.yar` sets, `unrar` or other binaries to the
    repository, to `include_bytes!`, to release archives or to the sandbox image you publish.
-   The sandbox image is built by the user (`filia sandbox build`) from distribution packages.
+   The sandbox image is built by the user (`filia sandbox build`) from distribution packages and,
+   for the pixel stage's tools, from PyPI or GitHub sources pinned by version and SHA-256
+   (owner, 18 Dec 2026).
 3. **Models are optional.** Duplicate finding, the static checks and the rules must work fully
    with no model installed. A model may add a low-severity finding; it never removes or lowers
    a rule finding and never changes the exit code on its own. A model is adopted only after the
@@ -49,8 +51,13 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    explanations.
 7. **Identification only.** FILia never deletes, moves, renames or modifies the scanned files and
    never writes into the scanned trees. Its only output is its own result file (atomic rename).
+   Two exceptions (owner, 18 Dec 2026), both off by default: a clean re-encoded copy that the host
+   writes from validated FRAW into FILia's own output folder (never into a scanned tree, never
+   replacing the original), and FRAW kept as training data on the user's explicit opt-in
+   ([docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md)).
 8. **Scope is media plus PDF**, and archives as containers of those. Office documents are out of
-   scope, audio is deferred.
+   scope. Audio is in scope for the pixel/sample stage (AudioSeal, audio tracks of videos;
+   owner, 18 Dec 2026).
 9. **Platforms.** Linux is required. Duplicate finding and the static scan must keep working on
    macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia sandbox`, and later the
    Windows VMs it drives) is **Linux-only**: do not port it, and do not add macOS- or
@@ -103,6 +110,12 @@ Re-run only what failed while you fix it. Run the full suite again before you co
 
 - **Branches:** work on a branch (`agent/<date>-<topic>` or the branch you were given), open a pull
   request against `dev`. Never push to `dev` or `main` directly, never force-push a shared branch.
+- **Platform and provenance markers** (what Meta, TikTok, messengers, AI generators, cameras and apps
+  write into files): all of it is worth recording, but the **main interest is private information
+  about the sender or the account that downloads or receives a file** (ids resolving to a person or an
+  upload, names, contact data, device ids, GPS, per-recipient watermarks). Research and catalogue
+  entries name what leaks and to whom it points, privacy-relevant markers first; the catalogue is
+  [docs/PLATFORM-MARKERS.md](docs/PLATFORM-MARKERS.md) (ARCHITECTURE section 0.2).
 - **Record decisions** in `docs/ARCHITECTURE.md` (and the feature's own doc). If you change a
   default, a rule id, a key in the configuration or the result schema, say so in the PR.
 - **Configuration:** every setting lives in the TOML configuration (`filia-config`);
