@@ -90,6 +90,52 @@ guest boot-loops** (kernel panic → U-Boot → again; stopped by hand after 3 l
 * `spike.sh` now has a **CPU gate**: steps that boot are skipped when the host lacks
   movbe/bmi2/avx2 (`FORCE_CPU=1` overrides).
 
+### Second host (18 Dec 2026, Broadwell, nested KVM): the spike ran
+
+Everything booted; the measurements, the go/no-go and what Phase B must change are in
+[docs/research/Android Phase A spike 2026-12-18.md](../../../docs/research/Android%20Phase%20A%20spike%202026-12-18.md).
+Kit changes from that run: adb is attached by hand (`adb connect 127.0.0.1:6520`), `boot` no
+longer runs in a subshell, leftover launchers/VMMs are stopped before a launch, `--init` reaps
+zombie VMMs, per-run files live in RAM (`RAM=1`, tmpfs in the container), QEMU user-mode
+networks get `restrict=on`, crosvm runs without a network card
+(`LAUNCH_EXTRA="--device_external_network=tap --enable_tap_devices=false"`), new steps
+`netproof` and `netsink`, a kprobe-based trigger step and an in-guest raw-partition disk step.
+
+### Encryption off without a source build (18 Dec 2026, prototype of the Android sub-bundle)
+
+```sh
+mkdir cf-filia && cp -al cf/. cf-filia/ && rm cf-filia/super.img cf-filia/vbmeta.img
+python3 -I tools/fbe-off.py cf/super.img cf-filia/super.img      # 16 options replaced in place, ~5 s
+docker run --rm --network none -u $(id -u) -v $PWD/cf:/cf:ro -v $PWD/cf-filia:/o --entrypoint sh \
+  filia-android-cf-runner:latest -c '/cf/bin/avbtool make_vbmeta_image --flags 3 --rollback_index 1796428800 \
+  --padding_size 4096 --include_descriptors_from_image /cf/vbmeta.img --output /o/vbmeta.img'
+CF=$PWD/cf-filia LAUNCH_EXTRA="--device_external_network=tap --enable_tap_devices=false" DISK_FORMATS=ext4 ./spike.sh disk
+```
+
+`cp -al` hardlinks the unchanged files (never edit them in place); the rollback index is the
+original vbmeta's (`avbtool info_image`). Result: `ro.crypto.state=unsupported`, and
+`debugfs -c` on the raw userdata lists Download and the tombstones and prints file contents.
+`--use_overlay=false` (to read the data image file on the host) still fails: Cuttlefish's crosvm
+block device cannot lock the file, under QEMU too.
+
+### Prepared image and the phone scenario
+
+`./prepare-image.sh` (after `./fetch.sh`) is the prototype of the Android sub-bundle's preparation:
+checks the downloads against the MANIFEST, unpacks `cf/`, makes `cf-filia/` (encryption off,
+vbmeta with verification disabled) and records the hashes in `cf-filia/FILIA-PREPARED`.
+
+The phone scenario (`spike.sh phone`): Cuttlefish's modem simulator presents its LTE/5G
+connection; its card goes straight to a FILia sink slot, Ethernet and the third card are dead.
+Android keeps its carrier defaults (192.168.144.2/30, gateway .1, DNS 8.8.8.8), the sink adapts:
+
+```sh
+export TMPDIR=~/.cache/filia/tmp; SD=$TMPDIR/filia-sink-$USER
+SINK_UIDSLOT= SINK_SAMPLE_IPS=192.168.144.2 ../vm/sink-pool.sh start 1
+CF=$PWD/cf-filia LAUNCH_EXTRA="--userdata_format=ext4 --data_policy=always_create --blank_data_image_mb=4096" \
+  SINK_DIR=$SD DOCKER_EXTRA="-v $SD/sock/slot0.sock:/sink/slot.sock" PHONE_MINUTES=20 ./spike.sh phone
+../vm/sink-pool.sh stop
+```
+
 ### Runner lessons (already handled in `runner/` and `spike.sh`)
 
 * `launch_cvd` reads `/proc/<ppid>/exe`: under `docker exec` it must run below a non-exec'ing shell.
@@ -143,9 +189,20 @@ runner/build-runner.sh          # once, a few minutes
 ./spike.sh resources            # one boot: RSS, QEMU command line, devices, daemons
 ./spike.sh all                  # everything, in plan order (long, see below)
 NET=tap ./spike.sh network      # after `sudo modprobe tun`, Cuttlefish's own networking
+
+# as run on the second host: no network card for everything but the network steps
+NONET="--device_external_network=tap --enable_tap_devices=false"
+./spike.sh netproof                                   # QEMU, slirp restrict=on: proof first
+VMM=crosvm LAUNCH_EXTRA="$NONET" ./spike.sh netproof  # crosvm, no card
+LAUNCH_EXTRA="$NONET" ./spike.sh boot resources parallel triggers crash observe disk
+VMM=crosvm LAUNCH_EXTRA="$NONET" DAEMON_KILLS=0 MATRIX_VMMS=crosvm ./spike.sh daemons matrix
+# network with FILia's sink (vm/sink-pool.sh, one slot, the caller's own uid; no root)
+export TMPDIR=~/.cache/filia/tmp; SINK_UIDSLOT= ../vm/sink-pool.sh start 1
+SD=$TMPDIR/filia-sink-$USER; SINK_DIR=$SD DOCKER_EXTRA="-v $SD/sock/slot0.sock:/sink/slot.sock" ./spike.sh network netsink
+../vm/sink-pool.sh stop
 ```
 
-Steps: `precheck boot matrix resources parallel daemons avx2 triggers crash observe disk network`.
+Steps: `precheck netproof boot matrix resources parallel daemons avx2 triggers crash observe disk network netsink`.
 
 | Step | Plan | What it does |
 |---|---|---|
@@ -160,6 +217,8 @@ Steps: `precheck boot matrix resources parallel daemons avx2 triggers crash obse
 | observe | A.2.7 | adb root, SELinux, BTF, raw_syscalls/syscalls tracepoints, tools present, `bpf-probe` enforcing and permissive, avc count |
 | disk | A.2.8 | boots with f2fs and ext4 userdata (`--use_overlay=false`), crypto props, /data mount, fstab line, then reads the image from outside (debugfs -c / dump.f2fs / fsck.f2fs --dry-run) and checks whether a plaintext marker is visible |
 | network | A.2.9 | `NET_MINUTES`=10 min without answers (container `--network none`); slirp: pcaps from QEMU `filter-dump`; tap: tcpdump in the runner. Destinations and DNS names in the report |
+| netproof | – | before any trigger: host-network tcpdump on every host interface; host control fetch, then guest ICMP/TCP/UDP/DNS/IPv6 to public addresses; guest packets on the host wire must be 0 |
+| netsink | A.2.9 | Ethernet (`hostnet2`) through a QEMU hub to a slot of FILia's sink plus `tools/dhcp1.py` (one lease); sink DNS/TCP logs, both ends of the wire, and a host capture that must not contain any name the guest asked for |
 
 Not automated: the second half of A.2.9 (10 min **with the FILia sink** through a QEMU hub). It
 needs FILia's sink VM, which `spike.sh` must not touch while the Linux work runs. After the Linux

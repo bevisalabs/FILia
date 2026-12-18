@@ -2,7 +2,7 @@
 
 **Owner decision (18 Dec 2026): stock Android (AOSP) first, no Samsung specifics.** Phase D (vendor codecs) is deferred until the owner asks for it; Phases A–C cover stock AOSP only.
 
-Status: plan only, made 18 Dec 2026 from `docs/research/Android guests for the sandbox.md`, `docs/ANALYSIS-HOST.md`, the `crates/filia-sandbox/vm/` prototype, AGENTS.md, ARCHITECTURE.md section 0 and ROADMAP.md. Nothing is built yet.
+Status: **Phase A done 18 Dec 2026** on a Broadwell host (nested KVM): result go with conditions; **owner decision 18 Dec 2026: go for Phase B**; also decided: Android analysis hosts need x86-64-v3 (Intel Haswell+ or AMD Excavator/Zen+); Phase B redefined as the prepared-prebuilt Android sub-bundle (no source build), encryption-off proven 18 Dec 2026 (report: [Android Phase A spike 2026-12-18](Android%20Phase%20A%20spike%202026-12-18.md); ARCHITECTURE section 0.3). Phase B approved, not started; C–D not started. Plan made 18 Dec 2026 from `docs/research/Android guests for the sandbox.md`, `docs/ANALYSIS-HOST.md`, the `crates/filia-sandbox/vm/` prototype, AGENTS.md, ARCHITECTURE.md section 0 and ROADMAP.md.
 
 Findings while reading that shape the plan:
 
@@ -118,6 +118,27 @@ Exit: Linux runs through `GuestKind::Linux` with the generalised types. A new gu
 Exit: the spike report (numbers, daemon list, device list, FBE result, network baseline), and the go/no-go recorded in ARCHITECTURE section 0 as pending.
 
 ## 3. Phase B: the FILia-owned AOSP image (2–4 weeks after a "go")
+
+> **Revised 18 Dec 2026 (owner): no source build.** Phase B is now the **Android sub-bundle**
+> (ARCHITECTURE 0.2, "Sandbox bundles and the Android guest"): the user's online bundle step
+> downloads a pinned Cuttlefish prebuilt and prepares it; FILia ships only the recipe. The
+> sections B.1–B.6 below stay as the fallback if a prebuilt ever cannot be prepared. How each
+> B.3 item is met without a build:
+>
+> | B.3 item | Prepared prebuilt | State |
+> |---|---|---|
+> | 1. Storage: no FBE, no metadata encryption, ext4 | `tools/fbe-off.py` on `super.img` + vbmeta `--flags 3`; `--userdata_format=ext4` | **proven** (spike report section 13): `ro.crypto.state=unsupported`, host reads files with `debugfs -c`; ext4 has casefold, quota, project, verity (the reader must handle them) |
+> | 2. No radio, Wi-Fi, BT, … | launch flags (`--enable_modem_simulator=false --enable_wifi=false --enable_host_bluetooth=false --enable_audio=false`); in variant B the devices are simply not attached | flags proven (boot 53 s) |
+> | 3. Security HALs in the guest | `--secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock` | proven |
+> | 4. Audio, display | audio `none`; virtio-gpu as in the spike | as in the spike |
+> | 5. Network | **phone scenario** (owner, 18 Dec 2026): the modem simulator's LTE link straight into a sink slot (sink with `SINK_SAMPLE_IPS=192.168.144.2` and DNS to any server caught), Ethernet dead, Android's network defaults kept; alternatively Ethernet + `tools/dhcp1.py` | **proven** (report section 14): 20 min, 0 restarts, every attempt at the sink, 0 on the host wire; Wi-Fi variant to do |
+> | 6. Control without adb | runner as root (userdebug); first adb/console from the runner, later an init service injected through the vendor ramdisk (`vendor_boot` repack, tools in the host package) | to do |
+> | 7. Helper app | an APK (Android SDK, not AOSP) or a dex run with `app_process`, installed at seasoning | to do |
+> | 8. Sensor | static binary pushed as root; BPF and BTF kprobes work under enforcing | proven in the spike |
+> | 9. Kept as on a phone | everything else stays stock; dm-verity is off (the cost of the in-place patch) | – |
+>
+> Bundle size: one prebuilt (1.4 GB zip + 0.9 GB host package, 3.8 GB unpacked) plus the patched
+> `super.img` (1.9 GB), instead of ≈ 400 GB of AOSP source and build output.
 
 ### B.1 Bundle host
 

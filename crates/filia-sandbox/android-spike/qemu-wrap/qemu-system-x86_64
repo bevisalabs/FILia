@@ -1,21 +1,65 @@
 #!/bin/bash
 # FILia spike wrapper, used via launch_cvd --qemu_binary_dir=/opt/qemu-wrap.
-# Logs the full QEMU command line (A.2.3) to /out/qemu/, and if /out/qemu/pcap.on
-# exists adds a filter-dump per user-mode netdev (A.2.9 in slirp mode).
+# - Logs the full QEMU command line (A.2.3) to /out/qemu/.
+# - Adds restrict=on to every user-mode (slirp) netdev: the guest gets DHCP from
+#   QEMU but no outbound NAT at all (owner rule: no path to the internet). The
+#   runner container also has --network none, so this is the second barrier.
+# - If /out/qemu/pcap.on exists: a filter-dump per user-mode netdev (A.2.9).
+# - If /out/qemu/sink.on exists and /sink/slot.sock is a socket (a slot of FILia's
+#   sink, bind-mounted into the runner; A.2.9 with the sink): the netdev named in
+#   sink.on (default hostnet2 = Android's eth2, the Ethernet) becomes a port of a
+#   QEMU hub joined to `-netdev stream` to the sink and to a DHCP-only responder
+#   (tools/dhcp1.py on /out/qemu/dhcp.sock, one lease 10.0.2.15). No user-mode
+#   network on that card; the other cards keep restrict=on.
+# - /out/qemu/net.map (see below): per card "sink" or "dead" (the phone scenario).
 REAL=/cf/bin/x86_64-linux-gnu/qemu/qemu-system-x86_64
 D=/out/qemu
-extra=()
 case " $* " in
   *" -version "*|*" --version "*|*" -help "*|*" -machine help "*) exec "$REAL" "$@" ;;
 esac
+SINKNET=""
+if [ -e "$D/sink.on" ] && [ -S /sink/slot.sock ]; then SINKNET=$(head -c 32 "$D/sink.on" | tr -cd 'a-z0-9'); SINKNET=${SINKNET:-hostnet2}; fi
+# /out/qemu/net.map: one "hostnetN=MODE" per line; MODE sink (straight -netdev stream to
+# /sink/slot.sock, no DHCP: for the mobile link, whose address comes from bootconfig) or
+# dead (an isolated hub port: link up, nothing behind it). Cards not named keep restrict=on.
+mode_of() { [ -f "$D/net.map" ] && sed -n "s/^$1=\([a-z]*\)\$/\1/p" "$D/net.map" | head -1; }
+hub=(); deadhub=20
+args=(); prev=""
+for a in "$@"; do
+  if [ "$prev" = -netdev ]; then
+    case "$a" in
+      user,*)
+        id=$(sed -n 's/.*\bid=\([^,]*\).*/\1/p' <<<"$a")
+        m=$(mode_of "$id")
+        if [ "$m" = sink ] && [ -S /sink/slot.sock ]; then
+          a="stream,id=$id,server=off,addr.type=unix,addr.path=/sink/slot.sock"
+        elif [ "$m" = dead ]; then
+          a="hubport,id=$id,hubid=$deadhub"; deadhub=$((deadhub + 1))
+        elif [ -n "$SINKNET" ] && [ "$id" = "$SINKNET" ]; then
+          a="hubport,id=$id,hubid=7"
+          hub=(-netdev stream,id=sinkn,server=off,addr.type=unix,addr.path=/sink/slot.sock -netdev hubport,id=hpsink,hubid=7,netdev=sinkn
+               -netdev dgram,id=dhcpn,local.type=unix,local.path=$D/q-dhcp.sock,remote.type=unix,remote.path=$D/dhcp.sock -netdev hubport,id=hpdhcp,hubid=7,netdev=dhcpn)
+        else
+          # QEMU refuses a dns= outside net= (Cuttlefish sets 127.0.0.1, 8.8.4.4) together
+          # with restrict=on; DNS forwarding is blocked by restrict anyway: take QEMU's
+          # in-network default (net .3), which answers nothing
+          a=$(sed -E 's/,dns=[^,]*//' <<<"$a")
+          case ",$a," in *,restrict=*) a=$(sed 's/restrict=[^,]*/restrict=on/' <<<"$a") ;; *) a="$a,restrict=on" ;; esac
+        fi ;;
+    esac
+  fi
+  args+=("$a"); prev="$a"
+done
+args+=("${hub[@]}")
+extra=()
 if mkdir -p "$D" 2>/dev/null; then
   ts=$(date +%Y%m%d-%H%M%S.%N)
-  { printf '%q ' "$REAL" "$@"; echo; } > "$D/cmdline-$ts.txt"
+  { printf '%q ' "$REAL" "${args[@]}"; echo; } > "$D/cmdline-$ts.txt"
   if [ -e "$D/pcap.on" ]; then
     for n in hostnet0 hostnet1 hostnet2 hostnet3; do
-      case " $* " in *"id=$n,"*|*"id=$n "*) extra+=(-object "filter-dump,id=fd-$n,netdev=$n,file=$D/$n-$ts.pcap") ;; esac
+      case " ${args[*]} " in *"id=$n,"*|*"id=$n "*) extra+=(-object "filter-dump,id=fd-$n,netdev=$n,file=$D/$n-$ts.pcap") ;; esac
     done
   fi
   [ ${#extra[@]} -gt 0 ] && printf '%q ' "${extra[@]}" >> "$D/cmdline-$ts.txt"
 fi
-exec "$REAL" "$@" "${extra[@]}"
+exec "$REAL" "${args[@]}" "${extra[@]}"

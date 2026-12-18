@@ -309,7 +309,12 @@ outside both guests. Nothing reaches the host's network stack.
   between slots, so samples never reach each other. In each slot:
   * every IPv4 address is the sink's (AnyIP) except the sample's: ARP is answered for every
     address in 10.0.2.0/24, and connections to any internet address land on it;
-  * dnsmasq answers every name with 10.0.2.1 and logs the query;
+  * dnsmasq answers every name with 10.0.2.1 and logs the query, also queries sent to any
+    other server: UDP and TCP port 53 to any address are redirected to it (18 Dec 2026), so
+    hard-coded resolvers such as 8.8.8.8 are caught;
+  * extra sample addresses per slot (`SINK_SAMPLE_IPS`, kernel argument `filia.sample_ips`):
+    for a guest whose address is not 10.0.2.15, e.g. an Android guest's mobile link
+    (192.168.144.2/30, gateway .1, DNS 8.8.8.8 from the carrier); the sink is then its gateway;
   * every TCP connection, any address and port, is redirected (nftables) to a catch-all that
     logs the original target and the first 4 KiB, and answers HTTP with an empty 200;
   * UDP other than DNS, ICMP and IPv6 are seen in the captures.
