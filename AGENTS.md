@@ -103,6 +103,12 @@ Re-run only what failed while you fix it. Run the full suite again before you co
 
 - **Branches:** work on a branch (`agent/<date>-<topic>` or the branch you were given), open a pull
   request against `dev`. Never push to `dev` or `main` directly, never force-push a shared branch.
+- **Platform and provenance markers** (what Meta, TikTok, messengers, AI generators, cameras and apps
+  write into files): all of it is worth recording, but the **main interest is private information
+  about the sender or the account that downloads or receives a file** (ids resolving to a person or an
+  upload, names, contact data, device ids, GPS, per-recipient watermarks). Research and catalogue
+  entries name what leaks and to whom it points, privacy-relevant markers first; the catalogue is
+  [docs/PLATFORM-MARKERS.md](docs/PLATFORM-MARKERS.md) (ARCHITECTURE section 0.2).
 - **Record decisions** in `docs/ARCHITECTURE.md` (and the feature's own doc). If you change a
   default, a rule id, a key in the configuration or the result schema, say so in the PR.
 - **Configuration:** every setting lives in the TOML configuration (`filia-config`);
