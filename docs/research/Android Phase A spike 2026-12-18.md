@@ -6,7 +6,7 @@ analysis host. Stock AOSP only (owner decision), no Samsung. No sudo was used, n
 was changed (no sysctl, module, firewall or udev change). Only harmless files from
 `make-samples.sh` were opened; no malware, and no CVE PoC (no pre-fix build was downloaded, see 6).
 
-**Result: go, with conditions** (section 9). Recorded in ARCHITECTURE section 0.3 as pending owner decision.
+**Result: go, with conditions** (section 9). **Owner decision, 18 Dec 2026: go for Phase B**, recorded in ARCHITECTURE section 0.3.
 
 ## 1. Host
 
@@ -281,8 +281,8 @@ there (0).** The no-internet check of section 2 ran again before phase 1 with th
 
 **Recommendation: go to Phase B**, with these conditions: PDF coverage comes from the helper app;
 per-run files in RAM. **Owner decision, 18 Dec 2026:** Android analysis hosts need an x86-64-v3
-CPU, Intel Haswell or newer or the AMD equivalent (Excavator, Zen or newer). The go/no-go itself
-is pending.
+CPU, Intel Haswell or newer or the AMD equivalent (Excavator, Zen or newer). **Go for Phase B
+(owner, 18 Dec 2026).**
 
 ## 10. What Phase B must change, from these results
 

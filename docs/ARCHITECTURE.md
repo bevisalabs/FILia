@@ -66,7 +66,7 @@ not been measured on real samples. The evaluation corpus (TESTING.md part G, fil
 decides what stays. Kata Containers, its VM cache and HDD-scale scans have not run yet
 (TESTING.md parts C, D and E).
 
-**Android guests, Phase A (18 Dec 2026): go with conditions, pending owner decision.** Stock AOSP
+**Android guests, Phase A (18 Dec 2026): go for Phase B (owner, 18 Dec 2026).** Stock AOSP
 (Cuttlefish build 17174557, Android 17) on a nested Broadwell host: cold boot crosvm median 53 s
 (10/10), QEMU with per-run files in RAM about 80 s; ≈ 4.6 GiB host RAM per 4 GiB guest without a
 per-run `super.img` copy; MediaProvider scan and thumbnails reach the extractor, codecs and
@@ -75,8 +75,8 @@ buffer are visible; every Cuttlefish host daemon except the launcher's own plumb
 userdata is unreadable from outside (metadata encryption plus FBE), so Phase B must turn both off;
 the guest userland needs x86-64-v3. Conditions: PDF via the helper app, per-run files in RAM.
 **Decided (owner, 18 Dec 2026): an analysis host for Android guests must have an x86-64-v3 CPU
-(MOVBE, BMI2, AVX2): Intel Haswell or newer, or AMD equivalent (Excavator, Zen or newer).** The
-go/no-go for Phase B itself is still pending. Report: [docs/research/Android Phase A spike 2026-12-18.md](research/Android%20Phase%20A%20spike%202026-12-18.md).
+(MOVBE, BMI2, AVX2): Intel Haswell or newer, or AMD equivalent (Excavator, Zen or newer).** Phase B
+(FILia's own AOSP image, plan section 3) is approved, on the conditions above. Report: [docs/research/Android Phase A spike 2026-12-18.md](research/Android%20Phase%20A%20spike%202026-12-18.md).
 
 ---
 
