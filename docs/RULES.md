@@ -53,7 +53,7 @@ refuses it with a clear message.
 ## Updating the bundled rules
 
 ```sh
-git -C detect pull origin main
+git -C detect pull origin dev
 cargo test -p filia-inspect        # every test case with the real engine
 git add detect && git commit -m "Rules: filia-media <version>"
 ```
