@@ -3,7 +3,7 @@
 The single test plan of the FILia project: FILia itself (parts A to I), its rules in
 FILia-detect (part J) and the models and evaluation corpus in filia-detect-train (part K), in the
 order to run them, with the exact commands and the expected results. Part A is what CI runs on
-every push. Most of the rest could **not** run where FILia was built (no KVM, no Kata Containers,
+every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no KVM, no Kata Containers,
 no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
 
 Related: [AGENTS.md](AGENTS.md) (rules for agents), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

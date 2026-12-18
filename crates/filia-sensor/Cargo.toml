@@ -3,7 +3,7 @@ name = "filia-sensor"
 description = "FILia's eBPF sensor for the sandbox VMs: loads sensor.bpf.o in the guest and prints one line per event of the program under test (Linux only)"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 publish = false
 # No workspace inheritance on purpose: the image recipe builds this crate on

@@ -90,7 +90,7 @@ bundle, or CI fails.
 
 ## Test
 
-The short version (what CI runs on every push):
+The short version (what CI runs on every pull request and every push to `dev` and `main`):
 
 ```sh
 cargo fmt --all --check

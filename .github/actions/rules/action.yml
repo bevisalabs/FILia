@@ -26,7 +26,7 @@ runs:
         echo "repo=$repo" >> "$GITHUB_OUTPUT"
         echo "Rules: $repo at ${sha:0:7}"
     - name: Check out the rules
-      uses: actions/checkout@v5
+      uses: actions/checkout@v7
       with:
         repository: ${{ steps.sub.outputs.repo }}
         ref: ${{ steps.sub.outputs.sha }}
