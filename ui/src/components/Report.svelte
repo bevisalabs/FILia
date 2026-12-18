@@ -16,7 +16,7 @@
   import Overview from "./Overview.svelte";
 
   /** One result: of `filia serve`, or of an export. */
-  let props: { source: DataSource } = $props();
+  let props: { source: DataSource; canCheck?: boolean } = $props();
   // fixed for the lifetime of this component
   const source = untrack(() => props.source);
 
@@ -38,6 +38,8 @@
     // only when the inspection add-on ran
     ...(overview?.inspection ? [{ key: "/findings", label: `Findings (${overview.inspection.total})`, href: href("/findings") }] : []),
     { key: "/issues", label: "Issues", href: href("/issues") },
+    // `filia serve`: one file through every engine
+    ...(props.canCheck ? [{ key: "/check", label: "Check a file", href: href("/check") }] : []),
   ]);
   // the former "Folders" pages live on in the sets
   const section = $derived(((s) => (s === "/folders" ? "/sets" : s))("/" + (route.path.split("/")[1] ?? "")));

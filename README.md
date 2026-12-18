@@ -181,7 +181,7 @@ unpacking archives; `thorough` checks every file and unpacks archives.
 | `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
 | `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
 | `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
-| `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser) |
+| `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser); the single-file check: `check_dir` (`""` = `filia-check` in the system's temporary folder), `check_keep` (`false`), `check_reserve` (`"1GiB"`) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
 
 Sizes are bytes or `"4KiB"`, `"1M"` (binary units); durations are seconds or `"90s"`, `"5m"`,
@@ -419,6 +419,30 @@ filia sandbox open suspicious.zip invoice.rar --fail-on high   # one-off, same [
 filia sandbox run scan.filia --dry-run      # phase 5 on an earlier result: what it would open
 filia sandbox run scan.filia                # ... and run it, adding the findings to the result
 ```
+
+### Checking one file with every engine
+
+```sh
+filia check suspicious.jpg                  # one row per engine, the findings, the verdict
+filia check suspicious.jpg --json -o r.filia  # the whole result as JSON; keep it as a .filia
+filia check suspicious.jpg --serve          # the same in the browser, live; more files can be checked there
+```
+
+One file goes through the whole investigation tree: name checks, content type and structure,
+bitstream checks, YARA (if you installed rule sets), and the sandbox with every program for its
+type (if it can run here; `--no-sandbox` leaves it out). The result has one row per engine, and an
+engine that did not run says why (*not installed*, *not available*, *off*, *not for this type*,
+*planned*): only an engine that ran and found nothing counts as clean, and a quiet sandbox never
+lowers a static finding. The result is a normal `.filia` file with one file.
+
+`filia serve` (and `filia scan --serve`) offer the same on the page: **Check a file** takes one
+file (drop it or choose it), follows each engine live and then shows the file like a file of a
+scan, with its findings and the bytes behind them; **Save as .filia** keeps the result. The upload
+is the only thing the page can send: only on a loopback address, with the session and a token in a
+header that other web sites cannot set, into FILia's own work folder (`serve.check_dir`, never
+inside a scanned folder), with no size limit but at least `serve.check_reserve` (1 GiB) left free;
+the file is deleted after the check and the result when the server stops (`serve.check_keep =
+true` keeps both).
 
 ## Changing the UI
 

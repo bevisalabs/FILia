@@ -546,6 +546,41 @@ fn sandbox_and_serve_defaults() {
     assert!(c.serve.bind.is_loopback());
     assert_eq!(c.serve.port, 0);
     assert!(c.serve.open);
+    assert!(c.serve.check_dir.as_os_str().is_empty());
+    assert!(!c.serve.check_keep);
+    assert_eq!(c.serve.check_reserve, 1 << 30);
+}
+
+#[test]
+fn the_check_work_folder_and_reserve() {
+    let c = ok(
+        "version = 1\n[serve]\ncheck_dir = \"work\"\ncheck_keep = true\ncheck_reserve = \"2GiB\"\n",
+    );
+    assert!(c.serve.check_keep);
+    assert_eq!(c.serve.check_reserve, 2 << 30);
+    assert!(err("version = 1\n[serve]\ncheck_reserve = \"lots\"\n").contains("is not a size"));
+    // never inside a scanned folder
+    let mut c = Config::default();
+    c.scan.paths = vec![PathBuf::from("/data/photos")];
+    c.serve.check_dir = PathBuf::from("/data/photos/.filia-check");
+    assert!(
+        c.check_dir_problem()
+            .is_some_and(|p| p.contains("never writes into a scanned tree"))
+    );
+    assert!(
+        c.validate()
+            .iter()
+            .any(|p| p.starts_with("serve.check_dir"))
+    );
+    c.serve.check_dir = PathBuf::from("/var/tmp/filia-check");
+    assert_eq!(c.check_dir_problem(), None);
+    c.serve.check_dir = PathBuf::new();
+    assert_eq!(c.check_dir_problem(), None);
+    // the work folder does not change results
+    let mut d = Config::default();
+    d.serve.check_dir = PathBuf::from("/elsewhere");
+    d.serve.check_reserve = 5;
+    assert_eq!(d.sha256(), Config::default().sha256());
 }
 
 #[test]

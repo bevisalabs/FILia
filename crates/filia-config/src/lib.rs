@@ -451,7 +451,22 @@ pub struct Serve {
     pub port: u16,
     /// Open the browser at the start.
     pub open: bool,
+    /// Work folder of the single-file check (`filia check`, the upload of
+    /// `filia serve`): uploaded files and their results. Empty: a
+    /// `filia-check` folder in the system's temporary folder. Never inside a
+    /// scanned folder.
+    pub check_dir: PathBuf,
+    /// Keep the uploaded file and its result after the check and after the
+    /// server stops (default: deleted; the page offers the result as a download).
+    pub check_keep: bool,
+    /// Free space an upload must leave in the work folder: an upload that
+    /// would leave less is stopped there, and that is a finding (FM-024).
+    #[serde(deserialize_with = "de_check_reserve")]
+    pub check_reserve: u64,
 }
+
+/// Default of `serve.check_reserve`, in bytes (1 GiB).
+pub const DEFAULT_CHECK_RESERVE: u64 = 1 << 30;
 
 impl Default for Serve {
     fn default() -> Self {
@@ -460,6 +475,9 @@ impl Default for Serve {
             bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             port: 0,
             open: true,
+            check_dir: PathBuf::new(),
+            check_keep: false,
+            check_reserve: DEFAULT_CHECK_RESERVE,
         }
     }
 }
@@ -525,6 +543,9 @@ pub const KEYS: &[&str] = &[
     "serve.bind",
     "serve.port",
     "serve.open",
+    "serve.check_dir",
+    "serve.check_keep",
+    "serve.check_reserve",
     "performance",
     "performance.threads",
     "performance.split_rules",
@@ -624,6 +645,10 @@ fn de_max_time<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
 
 fn de_disk<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"20GiB\""))
+}
+
+fn de_check_reserve<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    d.deserialize_any(NumberOrText(parse_size, "a size: bytes or \"1GiB\""))
 }
 
 fn de_temp_limit<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
@@ -1008,6 +1033,9 @@ impl Config {
         if self.output.file.as_os_str() != "-" {
             self.output.file = resolve_path(&self.output.file, base);
         }
+        if !self.serve.check_dir.as_os_str().is_empty() {
+            self.serve.check_dir = resolve_path(&self.serve.check_dir, base);
+        }
     }
 
     /// Applies one `--set KEY=VALUE`. The value is TOML (`true`, `3`,
@@ -1146,6 +1174,7 @@ impl Config {
             }
         }
         v.extend(self.models_problems());
+        v.extend(self.check_dir_problem());
         if self.sandbox.enabled
             && self.sandbox.select == SandboxSelect::Suspicious
             && !self.inspect.enabled
@@ -1157,6 +1186,28 @@ impl Config {
         }
         v.extend(self.reserved());
         v
+    }
+
+    /// `serve.check_dir` inside one of `scan.paths`: FILia never writes into
+    /// a scanned tree.
+    pub fn check_dir_problem(&self) -> Option<String> {
+        let w = &self.serve.check_dir;
+        if w.as_os_str().is_empty() {
+            return None;
+        }
+        let w = std::path::absolute(w).unwrap_or_else(|_| w.clone());
+        self.scan
+            .paths
+            .iter()
+            .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+            .find(|p| w.starts_with(p))
+            .map(|p| {
+                format!(
+                    "serve.check_dir: {} is inside the scanned folder {}; FILia never writes into a scanned tree",
+                    w.display(),
+                    p.display()
+                )
+            })
     }
 
     /// Problems of `inspect.models` / `inspect.models_manifest` that can be

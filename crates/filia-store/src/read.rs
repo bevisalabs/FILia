@@ -731,6 +731,7 @@ impl Store {
             top_groups,
             top_pairs,
             sandbox: self.sandbox_view()?,
+            check: self.json_meta("check")?,
         })
     }
 
@@ -1588,6 +1589,7 @@ impl Store {
             inspection: self.load_inspection()?,
             config: self.config_record()?,
             sandbox: self.json_meta("sandbox")?,
+            check: self.json_meta("check")?,
         })
     }
 

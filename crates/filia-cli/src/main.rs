@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod bench;
+mod check;
 mod config;
 mod features;
 mod inspect;
@@ -46,6 +47,9 @@ enum Command {
     Serve(ServeArgs),
     /// Convert a result file to a self-contained HTML page or to JSON.
     Export(ExportArgs),
+    /// Check one file with every engine: name checks, structure, bitstream,
+    /// YARA, and the sandbox with each program for its type; one row per engine.
+    Check(check::CheckArgs),
     /// Add-on: check file names, and photos, videos, PDFs and archives by content, for anomalies, without a scan.
     Inspect(inspect::InspectArgs),
     /// Add-on: list the rules of the anomaly checks, or test them.
@@ -114,6 +118,10 @@ struct ServeArgs {
     /// Do not open the browser automatically.
     #[arg(long)]
     no_open: bool,
+    /// The configuration of the single-file check of the page (`[inspect]`,
+    /// `[sandbox]`, `serve.check_*`).
+    #[command(flatten)]
+    cfg: config::ConfigArgs,
 }
 
 #[derive(clap::Args)]
@@ -169,6 +177,7 @@ fn main() -> Result<()> {
         Command::Serve(args) => serve(args),
         Command::Export(args) => export(args),
         Command::Config(args) => config::run(args),
+        Command::Check(args) => check::check(args),
         Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
         Command::Bench(args) => inspect::bench(args),
@@ -255,7 +264,8 @@ struct LiveServer {
 }
 
 impl LiveServer {
-    fn start(c: &filia_config::Config, info: filia_web::LiveInfo) -> Result<Self> {
+    fn start(eff: &config::Effective, info: filia_web::LiveInfo) -> Result<Self> {
+        let c = &eff.config;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -265,6 +275,7 @@ impl LiveServer {
             bind: c.serve.bind,
             port: c.serve.port,
             token: None,
+            check: check::setup_for(eff),
         };
         let server = rt
             .block_on(filia_web::Server::bind_live(live.clone(), &opts))
@@ -462,7 +473,7 @@ fn scan(a: ScanArgs) -> Result<()> {
     let server = serve
         .then(|| {
             LiveServer::start(
-                c,
+                &eff,
                 filia_web::LiveInfo {
                     output: output.clone(),
                     roots: c.scan.paths.clone(),
@@ -644,6 +655,13 @@ fn export(a: ExportArgs) -> Result<()> {
 
 fn serve(a: ServeArgs) -> Result<()> {
     open_store(&a.report)?; // early, clear error message
+    let eff = config::effective(&a.cfg, None, false)?;
+    // the single-file check needs a loopback address
+    let check = if a.bind.is_loopback() {
+        check::setup_for(&eff)
+    } else {
+        None
+    };
     if !a.bind.is_loopback() {
         eprintln!(
             "WARNING: listening on {} makes the report (all scanned paths) reachable from the network.",
@@ -658,6 +676,7 @@ fn serve(a: ServeArgs) -> Result<()> {
             bind: a.bind,
             port: a.port,
             token: None,
+            check,
         };
         let server = filia_web::Server::bind(&a.report, &opts).await?;
         let url = server.login_url();

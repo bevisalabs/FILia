@@ -118,6 +118,12 @@ enabled = false                 # true: every scan serves it, as --serve does
 bind = "127.0.0.1"              # loopback only: 127.0.0.1 or ::1
 port = 0                        # 0 = any free port
 open = true                     # open the browser at the start
+# The single-file check (`filia check FILE`, or a file uploaded to the page):
+# its work folder; "" = a filia-check folder in the system's temporary folder.
+# Never inside a scanned folder.
+check_dir = ""
+check_keep = false              # keep the uploaded file and its result (default: deleted afterwards)
+check_reserve = "1GiB"          # free space an upload must leave; a stopped upload is a finding
 
 [performance]                   # does not change results; not part of the result hash
 threads = 0                     # 0 = number of CPUs

@@ -13,6 +13,7 @@
 //!
 //! This crate knows nothing about terminals, databases or HTTP.
 
+pub mod check;
 pub mod error;
 pub mod exclude;
 pub mod folder;
@@ -23,6 +24,7 @@ mod scan;
 mod util;
 pub mod walk;
 
+pub use check::{CheckSummary, EngineCounts, EngineRow, EngineState, Upload};
 pub use error::{Error, Result};
 pub use folder::{DefaultScorer, FolderScorer, Suggestion};
 pub use hash::{ContentHasher, Digest, Md5Hasher};

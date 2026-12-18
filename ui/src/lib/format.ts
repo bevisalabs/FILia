@@ -73,3 +73,9 @@ export function clock(secs: number): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return s >= 3600 ? `${Math.floor(s / 3600)}:${pad(mm)}:${pad(ss)}` : `${Math.floor(s / 60)}:${pad(ss)}`;
 }
+
+/** Characters a reader would not see as they are (controls, direction overrides, invisible
+ *  ones) written as <U+XXXX>: file names are attacker-controlled. Text only, never HTML. */
+export const visible = (s: string) =>
+  s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/g,
+    (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);

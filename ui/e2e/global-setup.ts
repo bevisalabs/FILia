@@ -47,7 +47,8 @@ export default async function setup() {
   const oldExportFile = join(dir, "old.html");
   execFileSync(bin, ["export", old, "--html", oldExportFile]);
 
-  const { child, loginUrl } = await start(bin, ["serve", db, "--no-open"]);
+  // the single-file check of the page keeps its work folder in the test folder
+  const { child, loginUrl } = await start(bin, ["serve", db, "--no-open", "--no-config", "--set", `serve.check_dir=${JSON.stringify(join(dir, "check-work"))}`]);
   const origin = new URL(loginUrl).origin;
 
   // reference results straight from the server API (SQL)
@@ -68,7 +69,9 @@ export default async function setup() {
 
 /** Starts `filia serve` and waits for its login URL. */
 async function start(bin: string, args: string[]): Promise<{ child: ChildProcess; loginUrl: string }> {
-  const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], detached: false });
+  // no container engine: the sandbox of the single-file check is "not available", whatever this machine has
+  const env = { ...process.env, FILIA_SANDBOX_ENGINE: "filia-test-no-engine" };
+  const child = spawn(bin, args, { env, stdio: ["ignore", "ignore", "pipe"], detached: false });
   const loginUrl = await new Promise<string>((ok, fail) => {
     let buf = "";
     child.stderr!.on("data", (d: Buffer) => {

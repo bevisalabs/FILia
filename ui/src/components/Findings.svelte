@@ -8,7 +8,9 @@
   import SearchBox from "./SearchBox.svelte";
   import Segmented from "./Segmented.svelte";
 
-  /** Anomalies found by the inspection add-on (`scan --inspect`). */
+  /** Anomalies found by the inspection add-on (`scan --inspect`). `path` and
+   *  `params`: where the filters live in the address (another page can embed the list). */
+  let { path = "/findings", params = {}, heading = true }: { path?: string; params?: Record<string, string>; heading?: boolean } = $props();
   const { source, overview } = app();
   const ins = overview.inspection!;
   const PAGE = 100;
@@ -31,7 +33,7 @@
   }
 
   function set(k: string, v: string) {
-    navigate("/findings", { severity, rule, q, [k]: v }, true);
+    navigate(path, { ...params, severity, rule, q, [k]: v }, true);
   }
 
   async function load(reset: boolean) {
@@ -58,6 +60,7 @@
 </script>
 
 <section class="neon space-y-5 text-[var(--n-text)]">
+  {#if heading}
   <div>
     <div class="font-mono text-xs text-zinc-500">add-on / anomalies</div>
     <h1 class="mt-1 text-2xl font-bold text-zinc-900 dark:text-zinc-50">Anomalies in photos and videos</h1>
@@ -75,6 +78,7 @@
       </p>
     {/if}
   </div>
+  {/if}
 
   <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
     {#each ["high", "medium", "low", "info"] as const as s (s)}

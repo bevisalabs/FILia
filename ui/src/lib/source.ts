@@ -1,7 +1,7 @@
 import type {
   BlockDiff, BlockQuery, ChangeQuery, EvidenceQuery, FindingEvidence, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
-  LiveStatus, Snapshot, VariantView,
+  LiveStatus, Snapshot, VariantView, CheckInfo, CheckStatus,
 } from "./types";
 
 /** Where the UI gets its data: the local `filia serve` API, or a snapshot
@@ -51,11 +51,38 @@ export function liveStatus(): Promise<LiveStatus | null> {
   return apiGet<LiveStatus | null>("live");
 }
 
+/** The single-file checks of this server; null when it cannot check files (an older server, or none). */
+export async function checkInfo(): Promise<CheckInfo | null> {
+  try { return await apiGet<CheckInfo>("check"); }
+  catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; }
+}
+
+export function checkStatus(id: string): Promise<CheckStatus> {
+  return apiGet<CheckStatus>(`check/${encodeURIComponent(id)}`);
+}
+
+/** Uploads one file (the raw bytes) for a single-file check: the one request that writes.
+ *  The session cookie, the upload token in X-Filia-Token, and the page's own Origin (set by the browser). */
+export async function uploadCheck(file: File, token: string, sandbox: boolean): Promise<{ id: string }> {
+  const qs = new URLSearchParams({ name: file.name, sandbox: sandbox ? "1" : "0" });
+  const res = await fetch(`/api/check?${qs}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "X-Filia-Token": token, "Content-Type": "application/octet-stream", Accept: "application/json" },
+    body: file,
+  });
+  if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
+  return (await res.json()) as { id: string };
+}
+
 export class ApiSource implements DataSource {
   readonly mode = "server" as const;
 
+  /** `base`: "" for the server's own result, `check/<id>/r/` for a check's result. */
+  constructor(private base = "") {}
+
   private get<T>(path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
-    return apiGet<T>(path, params);
+    return apiGet<T>(this.base + path, params);
   }
 
   overview() { return this.get<Overview>("overview"); }
