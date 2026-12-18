@@ -69,9 +69,13 @@ awk -F'\t' -v type="$TYPE" '
     if (p ~ /^home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p   # never in canaries
     gsub(/\/proc\/[0-9]+\//, "/proc/#/", p)
     gsub(/\.[A-Za-z0-9]{6}(\.|\/|$)/, ".XXXXXX&", p); gsub(/\.XXXXXX\.[A-Za-z0-9]{6}/, ".XXXXXX", p)
-    gsub(/[0-9a-f]{16,}/, "#hex", p)
-    if (p ~ /^tmp\//) gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)          # random temp names
+    gsub(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, "#uuid", p)
+    gsub(/[0-9a-f]{8,}/, "#hex", p)
     gsub(/(^|[^0-9])[0-9]{4,}/, "&#", p); gsub(/[0-9]{4,}#/, "#", p)
+    if (p ~ /^tmp\// || p ~ /^home\/sandbox\/\.(cache|local\/share)\//) {      # random names
+      gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
+      gsub(/[a-z]+[A-Z][A-Za-z]*[a-z][A-Za-z]*/, "X", p)
+    }
     return p
   }
   function oct(m,   i, v) { v = 0; for (i = 1; i <= length(m); i++) v = v * 8 + substr(m, i, 1); return v }
@@ -91,7 +95,7 @@ awk -F'\t' -v type="$TYPE" '
     if (raw ~ /^tmp\//) { print "fs-tmp " p; next }
     print "fs-write " p
   }
-  $1 == "L" { p = rel($2); if ($2 !~ /^\/upper\/sandbox\/out\//) print "fs-link " p " -> " $3 }
+  $1 == "L" { p = rel($2); t = $3; gsub(/[0-9]{4,}/, "#", t); gsub(/\+[0-9]+/, "+#", t); if ($2 !~ /^\/upper\/sandbox\/out\//) print "fs-link " p " -> " t }
   $1 == "O" { p = rel($2); if (p != "" && p !~ /^sandbox\/out/) print "fs-opaque " p }
   END { if (type != "" && !seen) print "scratch-unreadable no-control-file" }
 ' "$T/raw" | sort -u >"$OUT"

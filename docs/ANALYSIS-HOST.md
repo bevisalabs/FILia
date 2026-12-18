@@ -182,25 +182,43 @@ One run, outside in:
 6. **A minimal machine:** `microvm` (no PCI, no firmware beyond qboot), no default devices, no
    USB, no display, VT-x hidden; four virtio disks, three virtio consoles and one network card
    that leads only to the sink (section 7).
-7. **Inside:** FILia's init mounts the read-only root with an overlay whose upper layer is the
-   scratch disk (`/tmp` included: there is no tmpfs the program could write unseen), copies the
-   sample in from its raw disk, starts the **eBPF sensor** as root, then the program as uid 1000,
-   writes the extraction folder as tar onto the results disk and powers off. Every VM is used
-   once.
+7. **Inside:** FILia's init mounts the read-only root with an overlay (`nosuid`) whose upper
+   layer is the scratch disk (`/tmp` included: there is no tmpfs the program could write unseen),
+   copies the sample in from its raw disk, starts the **eBPF sensor** as root, hardens the guest
+   kernel (module loading locked, io_uring, unprivileged BPF and perf off, kernel addresses and
+   log hidden, kexec off; on the command line: no 32-bit entry, no vsyscall, no slab merging,
+   memory cleared on allocation, random kernel stack offsets, an oops or warning is a panic,
+   lockdown, signed modules only), then starts the program as uid 1000 **in a mount namespace
+   of its own with `pivot_root`** into the overlay (not `chroot`: a chrooted process may not
+   create user namespaces, which Chromium's sandbox needs; and init's own files are unmounted
+   for the program), in a cgroup of its own (pids capped; what it leaves running is counted as
+   `survivors` and killed before the sensor stops), with `/proc` hiding other users' processes
+   and the sensor's files masked. Then it writes the extraction folder as tar onto the results
+   disk and powers off. Every VM is used once. The image has no set-id program at all (Chromium's
+   setuid helper removed: it uses its user-namespace sandbox).
 
 | Disk / channel | Direction | Content |
 |---|---|---|
 | vda | read-only | root file system |
 | vdb | read-only | the sample, raw bytes (length on the kernel command line) |
-| vdc | written by the guest | scratch: the overlay's upper layer, i.e. every file the run wrote anywhere |
+| vdc | written by the guest | scratch: the overlay's upper layer, i.e. the **end state** of every file the run left changed anywhere (a file made and deleted again leaves no entry; the sensor sees that) |
 | vdd | written by the guest | results: the extraction folder as a tar stream |
 | hvc0 | guest → host | control lines `FILIA:` from init and kernel messages (root only) |
 | hvc1 | guest → host | the sensor's events (root only) |
 | hvc2 | guest → host | the program's own output |
 
 The host never mounts a disk the guest wrote. Control and sensor lines come on channels the
-program cannot write to, so a sample can neither fake the end of its run nor forge or silence
-the trace.
+program's uid cannot write to, so the program cannot fake the end of its run or forge the trace
+**without first gaining root in the guest**.
+
+**Trust model** (independent review, 18 Dec 2026). Trusted, because written outside the guest:
+the capture written by the sample's own QEMU, and the scratch disk's end state. From inside the
+guest, and so forgeable by a sample that compromised the guest kernel: the sensor's events,
+heartbeat, sequence numbers and end line, the `FILIA:` control lines and the per-viewer
+`FILIA-TOOL` lines. Their integrity checks detect accidents and unprivileged interference, not
+a compromised guest kernel. A failed kernel exploit usually oopses: with `oops=panic` that ends
+the run incomplete with a `guest-kernel-fault` item, never as clean. An incomplete run, an
+unreadable scratch disk or a broken trace is never shown as clean.
 
 ### 6.1 What a run reports, and the baseline
 
@@ -210,7 +228,7 @@ the program always does:
 
 | Report | Reads | Items |
 |---|---|---|
-| `trace-report.sh` | the sensor's events (`crates/filia-sensor`, root in the guest: the program can neither see nor stop it) | `exec`, `net-connect`/`net-socket`/`net-sendto`, `call` (ptrace, unshare, setns, mount, bpf, memfd_create, module loading, io_uring, userfaultfd, perf, keyrings, setuid family, capset, prctl), `crash signal-N`, `exec-memory` (anonymous executable memory), `link`, `rename`, `unlink`, `setid`, `open-write` outside the extraction folder, `open-sensitive` (`/etc/shadow`, `.ssh`, `/proc/*/mem`, …) |
+| `trace-report.sh` | the sensor's events (`crates/filia-sensor`, root in the guest: the program's uid cannot stop or forge it, and `/proc` hides it; repeated read-only opens of the same path by the same process are reported once, the repeats counted) | `exec`, `net-connect`/`net-socket`/`net-sendto`, `call` (ptrace, unshare, setns, mount, bpf, memfd_create, module loading, io_uring, userfaultfd, perf, keyrings, setuid family, capset, prctl), `crash signal-N`, `exec-memory` (anonymous executable memory), `link`, `rename`, `unlink`, `setid`, `open-write` outside the extraction folder, `open-sensitive` (`/etc/shadow`, `.ssh`, `/proc/*/mem`, …) |
 | `scratch-report.sh` | the scratch disk's `upper/`, with `debugfs` in user space (read-only "catastrophic" mode) in bubblewrap with the seccomp filter | `fs-write` anywhere outside the extraction folder, `fs-delete` (overlay whiteouts), `fs-link PATH -> TARGET`, `fs-canary` (`.bashrc`, `.profile`, `.ssh/`, autostart, `.local/bin`, Desktop, Windows Startup), `fs-home`, `fs-tmp`, `fs-opaque` |
 | `net-report.sh` | both captures and the sink's logs (section 7) | `net-dns`, `net-tcp`, `net-udp`, `net-arp`, `net-icmp`, `net-ip6` |
 
@@ -223,17 +241,31 @@ caller's memory) and the exit (the **return value**, so a refused attempt is tol
 done one; paths read again there if the page was not in memory at entry). Paths up to 256 bytes;
 every byte that is not plain printable ASCII is escaped as `\xNN`, so one event is one line.
 Kernel-version differences (the fork tracepoint's layout) are read from tracefs at start.
-Compared with strace (`TRACE=strace`) it is invisible to the program (no `TracerPid`, no failing
-`ptrace(TRACEME)`), cannot be stopped or forged by it, does not change its behaviour (setuid,
-timing), and sees every process, not only a ptrace tree.
+Compared with strace (`TRACE=strace`) it leaves no `TracerPid` and no failing
+`ptrace(TRACEME)`, cannot be stopped or forged by the program's uid, does not change the
+program's behaviour (setuid, timing), and sees every process, not only a ptrace tree. It is not
+perfectly hidden: a determined sample can infer it (timing, the BPF programs loaded), and with
+root in the guest it can stop it (which the checks below then show, unless the kernel itself is
+compromised).
 
 The sensor's **integrity** is checked too: it must say "ready" before the program starts and
 "end" after it, its lines are numbered without gaps, and it sends a heartbeat every second. The
 kernel side numbers every event before writing it and counts what the ring buffer had no room
 for and the strings it could not read; the end line carries those counts. A missing start, end
 or heartbeat, or a gap, is "monitor tampered"; events missing, lost or unreadable in the kernel
-make the trace "incomplete" (both FM-108 `no-trace`): a sample cannot silence the sensor
-unnoticed, and a lost event is never silent.
+make the trace "incomplete" (both FM-108 `no-trace`), and both are items no baseline removes:
+the program's uid cannot silence the sensor unnoticed, and a lost event is never silent.
+
+**Three classes of items.** (1) Never removed by a baseline, whatever was seen on harmless
+files: incomplete runs or traces, programs that did not start, a guest kernel fault, an
+unreadable scratch disk, privilege gained, canaries, set-id or root-owned files, odd names,
+sensitive opens (`/etc/shadow`, `.ssh`, the sensor's files), real crashes, module loading and
+kexec, exec from writable folders. (2) Attributed to the process: calls a sandboxed program
+makes for itself (Chromium: namespaces, chroot, seccomp, ptrace by its crash handler, `exec
+/proc/self/exe`, reading `/proc/self/maps`) carry the process name (`call unshare by
+chromium`), so the baseline allows them for that program and never for another. (3) Everything
+else, compared with the baseline. Paths are normalised by known patterns only (pids, UUIDs,
+hex strings, random temp names in temp and cache folders), never inside canaries.
 
 **Baseline** (`baseline.sh`, once per installed image, on the analysis host, offline): a VM with
 the test program `mkbenign` makes harmless files with the image's own programs (video: mp4, mkv,
@@ -315,9 +347,15 @@ crates/filia-sandbox/vm/sink-pool.sh status | maintain | stop
 | Samples reach each other | Each slot is its own card and namespace; no forwarding. Checked: 4 parallel runs each saw only their own traffic. |
 | State left from an earlier run (DNS cache, connections) | The slot's namespace and services are rebuilt before every run. |
 
-**Recycling** (`sink-pool.sh maintain`, called before every shared run): a new sink after
+**Recycling** (`sink-pool.sh maintain`, called before every network run): a new sink after
 `SINK_MAX_RUNS` runs (500) or `SINK_MAX_AGE` seconds (3600), and as soon as a run flags an
-anomaly (the two captures differ, a slot does not reset); only when no slot is in use. A new
+anomaly (the two captures differ, a slot does not reset). Runs hold `$POOL.lock` shared for
+their whole run (a lock beside the pool's folder, so it survives the recycling); `maintain`
+recycles only when it gets it exclusively. Under constant load it never would: the pool then
+**drains** (no new runs on it; they take a sink of their own) until the runs in progress end,
+and the next `maintain` recycles it. A sink that died or reached its hard limit is started anew
+by the next run. Every process the pool starts closes the lock descriptors first (a sink that
+inherited the exclusive lock would block every run). A new
 sink takes about 3 s. The pool's folder is `${TMPDIR:-/tmp}/filia-sink-$USER` (mode 2770), not
 `/run/user`, which the sink's own uid cannot reach.
 
@@ -370,6 +408,7 @@ zip opened by bsdtar:
 | eBPF sensor, first version (bpftrace, compiles in the guest: ≈ 3 s) | 1.15 s | 7.70 s | 1.98 s |
 | `TRACE=strace` | 1.15 s | 4.28 s | |
 | **eBPF sensor `filia-sensor`** (aya; ready 0.11 s after start) | 1.05 s | **4.98 s** | **1.15 s** |
+| the same after the review's hardening (guest kernel, jail, reports) | 1.1–1.5 s | ≈ 3.5–5 s (archives), 25–40 s (`open`: every viewer, browsers) | see the load distribution report |
 
 The baseline (19 harmless files, 48 runs, 4 at a time) takes about 2 minutes. With
 `filia-sensor` instead of bpftrace the sample image shrank from 2.37 GB to 1.59 GB (no LLVM), the
@@ -399,6 +438,20 @@ Findings on the way:
 * Arch: `modprobe --show-depends A B C` resolves only A (the rest are module parameters); the
   module list needs `-a`. modprobe prints `/lib/modules/…`, `find` sees `/usr/lib/modules/…`:
   the keep list is normalised, and the build checks that every kept module resolves.
+* The review's hardening, found on the way: `chroot` blocks user namespaces (Chromium aborted;
+  now `pivot_root`); `nosuid` with a setuid helper in the image breaks its program (all set-id
+  bits removed); a missing `/etc/localtime` made Chromium flood the sensor (now in the image,
+  and repeated opens are de-duplicated in the kernel); `init_on_free=1` stretches the boot under
+  load and keeps all guest RAM resident (dropped; `init_on_alloc=1` kept: a single-use VM is
+  discarded, so clearing on free buys little); a recycling sink pool could vanish under runs
+  that had not locked a slot yet (runs now hold `$POOL.lock` shared, `maintain` needs it
+  exclusive).
+* Load distribution (`vm/scheduler.py`, prototype, and the report "Sandbox load distribution"
+  outside the repository): the costs per run are the viewers run one after another inside
+  `open`, the guest boot, a sink per run (the shared sink is ≈ 30 % faster) and the host-side
+  reports; a scheduler that runs cheap jobs and small files first had all archive results 5.6×
+  sooner than fixed parallelism at the same total time. Rule of thumb for parallel runs:
+  min((threads − 1), (RAM − 3 GB) / (3 GB per `open` job, 1.5 GB per archive job)).
 * Arch: bpftrace needs a writable temporary folder (`TMPDIR=/run`) and `tracefs` mounted;
   `pacman -Scc --noconfirm` keeps the cache (its question defaults to "no"), so the recipes
   delete `/var/cache/pacman/pkg` themselves (−0.6 GB).
@@ -411,6 +464,28 @@ Done: hardening (io_uring and other host-kernel interfaces denied, one host uid 
 view narrowed, caps, setup script); the shared sink with slots; Arch guests pinned to the
 archive with only the needed modules; the eBPF sensor with integrity checks; the scratch disk
 read from the host; the network always on; the baseline.
+
+From the independent review of 18 Dec 2026 (the full review outside the repository, in
+`reports/`): done in the prototype: jail layout (no host-trusted folder in any jail, files and
+sockets per VM uid, group kvm only), fail-closed runs and reports, the scratch reader's
+hardening, path handling and privilege items, a never-baseline class, the sensor's flood,
+tracking, compat/io_uring, openat2, sockaddr, call-list and signal fixes, guest kernel
+hardening, the program's cgroup with survivors, QEMU flags, the base image pinned by digest.
+For the Rust backend and sensor v2:
+
+| Review item | Plan |
+|---|---|
+| B1: the sensor reads user pointers at the syscall (TOCTOU, unresolved `..`/relative/fd-relative paths, io_uring ops not seen) | LSM/fentry hooks on the kernel's own objects (`security_file_open` with `bpf_d_path`, `security_path_*`, `bprm`, `security_socket_*`, `security_mmap_file`/`file_mprotect`, `task_fix_setuid`, `ptrace_access_check`, `bpf`, `kernel_read_file`, `sb_mount`); `raw_syscalls` kept for attempts and return values |
+| B2: credential changes by a kernel exploit | fentry on `commit_creds` (euid, fsuid, capabilities) |
+| B3, A13: attribution per viewer | one cgroup per viewer started by init (not by `open-one` as the sample's uid), the cgroup id in every event, `FILIA:tool name rc` from init on the root-only console, a viewer that did not run is a finding; baselines per viewer |
+| B5: the sensor against guest root | BPF-LSM denies `bpf()`, module loading, signals and ptrace to the sensor and tracefs writes for anything init did not start (not against a kernel write primitive) |
+| B7: use the outside evidence more | extract files written outside the extraction folder (jailed), hash them and run FILia's static scan on them; look for the canaries' bytes in the sample capture |
+| B8: first-use system-call profile per viewer | one event the first time a process uses a call number; baselined per viewer |
+| B9: QEMU's seccomp as an allowlist | the calls a microvm run makes (`seccompiler`), `ioctl` limited to KVM and tty numbers |
+| B11: baseline frequency | per-item frequency over ≥ 5 runs, bound to the image hash; a richer PDF set (fonts, forms) |
+| A4: no size guard on what a guest grows | per-uid quota on the work file system (each VM has its own uid), hitting it is a finding |
+| A23: network items | a fallback item for any frame no class matched, other DNS types, per-destination IPv6, per-frame hashes instead of counts |
+| B13: shared sink | a cgroup per slot inside the sink, per-slot captures rotated at reset (check whether `filter-dump` stamps frames with host time) |
 
 | Point | Plan |
 |---|---|

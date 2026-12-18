@@ -25,6 +25,19 @@ TRACE=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^filia\.trace=//p' | head -1)
 chmod 0600 /dev/hvc0 /dev/hvc1; chown 1000:1000 /dev/hvc2; chmod 0600 /dev/hvc2
 [ "$TRACE" = strace ] && chown 1000:1000 /dev/hvc1
 say() { echo "FILIA:$*" >/dev/hvc0; }
+# into_root CGROUP DIR CMD...: CMD as uid 1000 in CGROUP (a folder of the
+# cgroup2 tree, or "" for none), with DIR as its root, in a mount
+# namespace of its own: pivot_root, and init's own root unmounted. Not
+# chroot: a chrooted process may not create user namespaces, which
+# sandboxed programs (Chromium) need; and after the pivot the program
+# cannot reach init's files at all. /.oldroot comes from the image (lower
+# layer), so the pivot writes nothing to the scratch disk.
+into_root() {
+  unshare --mount --propagation private -- /bin/sh -c '
+    if [ -n "$1" ]; then echo $$ >"$1/cgroup.procs" || exit 125; fi; shift
+    cd "$1" && pivot_root . .oldroot && umount -l /.oldroot && shift &&
+    exec setpriv --reuid=1000 --regid=1000 --clear-groups --reset-env -- "$@"' into_root "$@"
+}
 say "boot $(cut -d' ' -f1 /proc/uptime)"
 die() { say "error $*"; echo o >/proc/sysrq-trigger; sleep 5; poweroff -f; }
 
@@ -44,9 +57,16 @@ case $TYPE in ''|*[!a-z0-9]*) die "bad type";; esac
 # The overlay: lower = the read-only root, upper = the scratch disk.
 mount -t ext4 -o nosuid,nodev /dev/vdc /sandbox/scratch || die "scratch"
 mkdir -p /sandbox/scratch/upper /sandbox/scratch/work
-mount -t overlay overlay -o lowerdir=/,upperdir=/sandbox/scratch/upper,workdir=/sandbox/scratch/work /sandbox/root || die "overlay"
+# nosuid: no set-id program of the image helps the sample to root (B4)
+# (filia.dbg_*: diagnostic switches the host sets on the command line)
+NOSUID=nosuid,; [ "$(arg dbg_nosuid)" = 0 ] && NOSUID=
+mount -t overlay overlay -o ${NOSUID}lowerdir=/,upperdir=/sandbox/scratch/upper,workdir=/sandbox/scratch/work /sandbox/root || die "overlay"
 R=/sandbox/root
-mount -t proc proc $R/proc; mount -t sysfs sys $R/sys; mount --bind /dev $R/dev
+# hidepid: the program sees only its own processes, not the sensor (B6)
+HIDE=-ohidepid=invisible; [ "$(arg dbg_hide)" = 0 ] && HIDE=
+mount -t proc $HIDE proc $R/proc; mount -t sysfs sys $R/sys; mount --bind /dev $R/dev
+# the sensor's files are not the program's business
+for f in filia-sensor sensor.bpf.o; do [ -e "$R/opt/filia/$f" ] && mount --bind /dev/null "$R/opt/filia/$f"; done
 # /tmp stays in the overlay: what the programs write there is seen too.
 # init's own files go to a tmpfs the program never sees.
 mount -t tmpfs -o nosuid,nodev,mode=0700,size=64m run /run
@@ -85,31 +105,43 @@ esac
 # as the program's user).
 if [ "$TRACE" = strace ]; then
   say "start $TOOL (strace)"
-  FILIA_TIME_LIMIT=${LIMIT:-300} chroot --userspec=1000:1000 $R /usr/bin/env -i \
-    HOME=/home/sandbox PATH=/usr/bin:/bin FILIA_TIME_LIMIT=${LIMIT:-300} \
+  into_root "" $R /usr/bin/env -i HOME=/home/sandbox PATH=/usr/bin:/bin FILIA_TIME_LIMIT=${LIMIT:-300} \
     /opt/filia/run "$@" >/dev/hvc2 2>/dev/hvc1
   say "exit $?"
 else
   mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
-  # FILia's eBPF sensor (filia-sensor + sensor.bpf.o, crates/filia-sensor)
-  /opt/filia/filia-sensor --obj /opt/filia/sensor.bpf.o --uid 1000 >/run/sensor.log 2>/run/sensor.err &
+  # FILia's eBPF sensor (crates/filia-sensor), straight to its console (A7)
+  /opt/filia/filia-sensor --obj /opt/filia/sensor.bpf.o --uid 1000 \
+    --out /dev/hvc1 --ready /run/sensor.ready 2>/run/sensor.err &
   SENSOR=$!
-  i=0; until grep -q 'FILIA-SENSOR ready' /run/sensor.log 2>/dev/null; do
+  i=0; until [ -e /run/sensor.ready ]; do
     i=$((i + 1)); [ $i -lt 600 ] && kill -0 $SENSOR 2>/dev/null || die "sensor: $(head -c 300 /run/sensor.err | tr '\n' ' ')"
     sleep 0.02
   done
-  tail -n +1 -f /run/sensor.log >/dev/hvc1 &
-  TAIL=$!
+  echo -1000 >/proc/$SENSOR/oom_score_adj; echo -1000 >/proc/self/oom_score_adj
+  # The guest kernel, hardened once the sensor runs (B4): no more modules,
+  # no io_uring, no unprivileged BPF or perf, no kernel addresses or log
+  # for the program, no kexec. (The kernel command line does the rest.)
+  [ "$(arg dbg_sysctl)" = 0 ] || for kv in kernel.modules_disabled=1 kernel.io_uring_disabled=2 kernel.unprivileged_bpf_disabled=1 \
+            kernel.perf_event_paranoid=3 kernel.kptr_restrict=2 kernel.dmesg_restrict=1 \
+            kernel.kexec_load_disabled=1; do
+    sysctl -qw "$kv" 2>/dev/null || say "error sysctl $kv"
+  done
   say "sensor $(cut -d' ' -f1 /proc/uptime)"
+  # The program in a cgroup of its own (A12): what it leaves running after
+  # its exit is counted and killed before the sensor stops.
+  CG=/sys/fs/cgroup
+  mountpoint -q $CG || mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 $CG
+  mkdir -p $CG/program && echo 4096 >$CG/program/pids.max
   say "start $TOOL"
-  chroot --userspec=1000:1000 $R /usr/bin/env -i HOME=/home/sandbox PATH=/usr/bin:/bin \
+  into_root $CG/program $R /usr/bin/env -i HOME=/home/sandbox PATH=/usr/bin:/bin \
     /bin/sh -c 'cd /sandbox/out && exec /usr/bin/timeout -s KILL "$0" "$@"' "${LIMIT:-300}" "$@" \
     >/dev/hvc2 2>&1 </dev/null
   say "exit $?"
+  left=$(wc -l <$CG/program/cgroup.procs 2>/dev/null || echo 0)
+  say "survivors $left"
+  [ "$left" -gt 0 ] && { echo 1 >$CG/program/cgroup.kill; sleep 0.2; }
   sleep 0.1; kill -INT $SENSOR; wait $SENSOR 2>/dev/null
-  # the end line (with the counters) must reach the host before tail stops
-  i=0; until grep -q 'FILIA-SENSOR end' /run/sensor.log || [ $i -ge 100 ]; do sleep 0.02; i=$((i + 1)); done
-  sleep 0.3; kill $TAIL 2>/dev/null
 fi
 
 # The extraction folder as tar onto the results disk; links are stored, not followed.

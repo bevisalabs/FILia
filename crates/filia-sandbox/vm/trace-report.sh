@@ -18,9 +18,14 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
   function norm(p) {          # known variable parts only (review A21)
     if (p ~ /^\/home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p
     gsub(/\/proc\/[0-9]+\//, "/proc/#/", p)
-    gsub(/[0-9a-f]{16,}/, "#hex", p)
+    gsub(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, "#uuid", p)
+    gsub(/[0-9a-f]{8,}/, "#hex", p)
     gsub(/(^|[^0-9])[0-9]{4,}/, "&#", p); gsub(/[0-9]{4,}#/, "#", p)
-    if (p ~ /^\/tmp\//) gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
+    # random names, only where programs make them (temp, cache, state folders)
+    if (p ~ /^\/tmp\// || p ~ /^\/home\/sandbox\/\.(cache|local\/share)\//) {
+      gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
+      gsub(/[a-z]+[A-Z][A-Za-z]*[a-z][A-Za-z]*/, "X", p)
+    }
     return p
   }
   # the path as the kernel would read it, for matching (not for display):
@@ -48,7 +53,8 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
   }
   function bit(v, b) { return int(v / b) % 2 }
   /^FILIA-SENSOR ready/ { ready = 1; next }
-  /^FILIA-SENSOR end/   { ended = 1; missing = counter("missing"); lost = counter("lost"); unreadable = counter("unreadable"); next }
+  /^FILIA-SENSOR end/   { ended = 1; missing = counter("missing"); lost = counter("lost"); unreadable = counter("unreadable")
+                          untracked = counter("untracked"); werr = counter("write_errors"); next }
   /^FILIA-HB / { hb++; next }
   $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
     ret_note = ""
@@ -64,18 +70,26 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
     ev = $6; comm = $5
     # a tracked process running as another uid than the program gained privileges (A16)
     if ($4 != "1000" && ev != "exit" && ev != "fork") item("privilege uid-" $4 " " comm)
-    if (ev == "exec")      { item("exec " $7) }
+    if (ev == "exec" && $7 ~ /^\/proc\//) { item("exec " norm($7) " by " comm) }
+    else if (ev == "exec")      { item("exec " $7) }
     else if (ev == "connect" && ($7 == "inet" || $7 == "inet6")) { item("net-connect " $8) }
     else if (ev == "connect" && $7 == "unix") { item("net-connect unix " norm($8)) }
     else if (ev == "connect") { item("net-connect family-" $8) }
     else if (ev == "sendto")  { item("net-sendto " $8) }
     else if (ev == "socket")  { item("net-socket " $7 "/" $8) }
     else if (ev == "bind" || ev == "listen") { item("net-" ev) }
+    # calls a sandboxed program may make for itself (Chromium: namespaces,
+    # chroot, ptrace by its crash handler) carry the process name: the
+    # baseline allows them for that program only, never for another
+    else if (ev == "call" && $7 ~ /^(unshare|setns|mount|chroot|pivot_root|ptrace|process_vm|clone-newns|seccomp|capset)/) { c = $7; sub(/-0x.*/, "", c); sub(/-[0-9]+$/, "", c); item("call " c " by " comm) }
     else if (ev == "call")    { item("call " $7) }
+    else if (ev == "signal" && $8 == "handled") { item("signal-handled-" $7 " " comm) }
     else if (ev == "signal")  { item("crash signal-" $7 " " comm) }
+    else if (ev == "exec-failed") { item("exec-failed " norm($7)) }
+    else if (ev == "truncate") { p = $7; if (!inside(p)) item("truncate " norm(p)) }
     else if (ev == "kill")    { item("kill signal-" $8) }
     else if (ev == "mprotect-exec" || ev == "mmap-anon-exec") { item("exec-memory " comm) }
-    else if (ev == "symlink" || ev == "hardlink") { p = $7; t = $9; if (!inside(p) || t ~ /^\// || t ~ /\.\./) item("link " norm(p) " -> " t) }
+    else if (ev == "symlink" || ev == "hardlink") { p = $7; t = $9; if (!inside(p) || t ~ /^\// || t ~ /\.\./) t = norm(t); gsub(/\+[0-9]+/, "+#", t); item("link " norm(p) " -> " t) }
     else if (ev == "setid-mode") { item("setid " norm($8)) }
     else if (ev == "rename" || ev == "unlink") { p = $7; if (!inside(p) && p !~ /^[^\/]/ || p ~ /\.\./) item(ev " " norm(p)) }
     else if (ev == "open" || ev == "open2") {
@@ -83,8 +97,11 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
       if (p == "?") { item("path-unreadable " ev); next }
       if (length(p) >= 255) item("path-truncated")
       c = canon(p)
-      sens = (c ~ /^\/etc\/(shadow|gshadow|sudoers)/ || c ~ /^\/root(\/|$)/ || c ~ /\.ssh\// || c ~ /^\/proc\/#\/(mem|environ|maps)/ || c ~ /^\/proc\/kcore/ || c ~ /^\/dev\/(mem|kmem|kvm|vd)/ || c ~ /^\/sys\/kernel\// || c ~ /^\/opt\/filia\// || c ~ /^\/etc\/ld\.so\.preload/)
-      if (sens) item("open-sensitive " norm(c))
+      sens = (c ~ /^\/etc\/(shadow|gshadow|sudoers)/ || c ~ /^\/root(\/|$)/ || c ~ /\.ssh\// || c ~ /^\/proc\/#\/(mem|environ|maps)/ || c ~ /^\/proc\/kcore/ || c ~ /^\/dev\/(mem|kmem|kvm|vd)/ || c ~ /^\/sys\/kernel\// || c ~ /^\/opt\/filia\/(filia-sensor|sensor\.bpf\.o)/ || c ~ /^\/etc\/ld\.so\.preload/)
+      # a program reading its own memory map (sandboxes, allocators) is
+      # attributed; everything else sensitive is never baselined
+      if (sens && c ~ /^\/proc\/#\/(maps|environ|mem)/) item("open-procself " norm(c) " by " comm)
+      else if (sens) item("open-sensitive " norm(c))
       else if (fl % 4 || bit(fl, 64) || bit(fl, 512)) {    # O_WRONLY/O_RDWR, O_CREAT, O_TRUNC
         if (p ~ /^[^\/]/) item("open-write rel:" norm(p))
         else if (!inside(p) && c !~ /^\/dev\/(null|tty|pts)/) item("open-write " norm(c))
@@ -96,11 +113,11 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
     secs = (last_ns - first_ns) / 1e9
     printf "sensor: %s, %d events, %d heartbeats", (ready ? "ready" : "NOT READY"), n, hb
     printf "%s%s", (ended ? ", ended" : ", NO END"), (gaps ? ", " gaps " LINES MISSING" : ", no gaps")
-    printf ", kernel: %d missing, %d lost, %d unreadable\n", missing, lost, unreadable
+    printf ", kernel: %d missing, %d lost, %d unreadable, %d untracked, %d write errors\n", missing, lost, unreadable, untracked, werr
     if (!ready || !ended || gaps || (secs > 3 && hb < secs / 3)) {
       print "  TRACE: the sensor was stopped, silenced or lost events (monitor tampered)"
       print "trace-incomplete tampered" > out
-    } else if (missing || lost || unreadable) {
+    } else if (missing || lost || unreadable || untracked || werr) {
       print "  TRACE: the sensor could not record every event (trace incomplete)"
       print "trace-incomplete lost" > out
     }

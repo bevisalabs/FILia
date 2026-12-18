@@ -2,7 +2,7 @@
 # VM reaches. As small as it can be: a kernel with FILia's initramfs, the
 # network tools, dnsmasq and the catch-all; no analysis programs. Pinned to
 # the same day of the Arch Linux Archive as the sample image.
-FROM archlinux:base
+FROM archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
 ARG ARCHIVE_DATE=2026/12/16
 RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
  && echo "$ARCHIVE_DATE" >/etc/filia-archive-date \

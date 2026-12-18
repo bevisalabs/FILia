@@ -99,6 +99,37 @@ mod linux {
         (157, "prctl"),
         (62, "kill"),
         (234, "tgkill"),
+        (59, "execve"),
+        (322, "execveat"),
+        (56, "clone"),
+        (435, "clone3"),
+        (76, "truncate"),
+        (161, "chroot"),
+        (91, "fchmod"),
+        (452, "fchmodat2"),
+        (304, "open_by_handle_at"),
+        (46, "sendmsg"),
+        (307, "sendmmsg"),
+        (428, "open_tree"),
+        (429, "move_mount"),
+        (430, "fsopen"),
+        (431, "fsconfig"),
+        (432, "fsmount"),
+        (442, "mount_setattr"),
+        (329, "pkey_mprotect"),
+        (135, "personality"),
+        (30, "shmat"),
+        (114, "setregid"),
+        (119, "setresgid"),
+        (122, "setfsuid"),
+        (123, "setfsgid"),
+        (116, "setgroups"),
+        (434, "pidfd_open"),
+        (438, "pidfd_getfd"),
+        (249, "request_key"),
+        (176, "delete_module"),
+        (320, "kexec_file_load"),
+        (317, "seccomp"),
     ];
 
     const K_ENTER: u32 = 1;
@@ -235,7 +266,7 @@ mod linux {
     /// EVENT DETAILS for a system call (enter arguments, strings from enter
     /// or, when unreadable there, from exit); None when it is not reported
     /// (e.g. chmod without set-id bits).
-    fn describe(e: &Event) -> Option<String> {
+    fn describe(e: &Event, ret: Option<i64>) -> Option<String> {
         let a = &e.args;
         let s1 = path(&e.s1);
         let s2 = path(&e.s2);
@@ -243,10 +274,29 @@ mod linux {
             2 => format!("open 0x{:x} {s1}", a[1]),
             85 => format!("open 0x241 {s1}"),
             257 => format!("open 0x{:x} {s1}", a[2]),
-            437 => format!("open2 {s1}"),
+            437 => format!("open 0x{:x} {s1}", a[3]),
             87 | 263 => format!("unlink {s1}"),
-            90 | 268 => {
-                let mode = if e.nr == 90 { a[1] } else { a[2] };
+            59 | 322 => {
+                // a successful exec is reported by the exec tracepoint
+                if ret.is_none_or(|r| r >= 0) {
+                    return None;
+                }
+                format!("exec-failed {s1}")
+            }
+            76 => format!("truncate {s1}"),
+            46 | 307 => {
+                if e.sa == [0u8; 28] {
+                    return None;
+                }
+                format!("sendmsg {}", sockaddr(&e.sa))
+            }
+            56 => format!("call clone-newns-0x{:x}", a[0]),
+            435 => format!("call clone-newns-0x{:x}", a[2]),
+            329 => format!("mprotect-exec 0x{:x} {}", a[0], a[1]),
+            30 => "call shmat-exec".into(),
+            101 | 157 | 321 | 250 | 135 => format!("call {}-{}", name(e.nr), a[0]),
+            90 | 268 | 91 | 452 => {
+                let mode = if e.nr == 90 || e.nr == 91 { a[1] } else { a[2] };
                 if mode & 0o6000 == 0 {
                     return None;
                 }
@@ -270,45 +320,53 @@ mod linux {
             62 => format!("kill {} {}", a[0] as i64, a[1]),
             234 => format!("kill {} {}", a[1] as i64, a[2]),
             165 => format!("call mount {s1} <- {s2}"),
+            n if !(0..512).contains(&n) => format!("call unknown-{n}"),
             n => format!("call {}", name(n)),
         })
     }
 
+    /// The output. A write that fails is counted, never the end of the
+    /// sensor (review A7): the count goes into the heartbeat and the end line.
     struct Out {
-        w: BufWriter<std::io::Stdout>,
+        w: BufWriter<Box<dyn Write>>,
         line: u64,
+        errors: u64,
     }
     impl Out {
-        fn event(&mut self, e: &Event, details: &str, ret: &str) -> std::io::Result<()> {
+        fn put(&mut self, text: &str) {
+            if self.w.write_all(text.as_bytes()).is_err() {
+                self.errors += 1;
+            }
+        }
+        fn event(&mut self, e: &Event, details: &str, ret: &str) {
             self.line += 1;
-            writeln!(
-                self.w,
-                "{} {} {} {} {} {details}{ret}",
+            let text = format!(
+                "{} {} {} {} {} {details}{ret}\n",
                 self.line,
                 e.ts,
                 e.tgid,
                 e.uid,
                 esc(&e.comm)
-            )
+            );
+            self.put(&text);
+        }
+        fn flush(&mut self) {
+            if self.w.flush().is_err() {
+                self.errors += 1;
+            }
         }
     }
 
-    /// Offsets of parent_pid and child_pid in sched_process_fork, from its
-    /// format file (they moved between kernels).
-    fn fork_offsets() -> Res<(u32, u32)> {
+    /// The offset of FIELD in tracepoint EVENT ("sched/sched_process_fork"),
+    /// from its format file (layouts moved between kernels).
+    fn field_offset(event: &str, field: &str) -> Option<u32> {
         let f =
-            std::fs::read_to_string("/sys/kernel/tracing/events/sched/sched_process_fork/format")?;
-        let off = |field: &str| -> Option<u32> {
-            f.lines()
-                .find(|l| l.contains(&format!(" {field};")))
-                .and_then(|l| l.split("offset:").nth(1))
-                .and_then(|r| r.split(';').next())
-                .and_then(|n| n.trim().parse().ok())
-        };
-        match (off("parent_pid"), off("child_pid")) {
-            (Some(p), Some(c)) => Ok((p, c)),
-            _ => Err("sched_process_fork: parent_pid/child_pid not in the format file".into()),
-        }
+            std::fs::read_to_string(format!("/sys/kernel/tracing/events/{event}/format")).ok()?;
+        f.lines()
+            .find(|l| l.contains(&format!(" {field};")))
+            .and_then(|l| l.split("offset:").nth(1))
+            .and_then(|r| r.split(';').next())
+            .and_then(|n| n.trim().parse().ok())
     }
 
     struct Counts {
@@ -316,37 +374,53 @@ mod linux {
         max_seq: u64,
     }
 
-    fn status(c: &Counts, counters: &Array<MapData, u64>) -> String {
+    fn status(c: &Counts, counters: &Array<MapData, u64>, errors: u64) -> String {
         let get = |i: u32| counters.get(&i, 0).unwrap_or(0);
         let kernel = get(0);
         let missing = c.max_seq.saturating_sub(c.received);
         format!(
-            "received={} kernel={kernel} missing={missing} lost={} unreadable={}",
+            "received={} kernel={kernel} missing={missing} lost={} unreadable={} untracked={} write_errors={errors} repeats={}",
             c.received,
             get(1),
-            get(2)
+            get(2),
+            get(3),
+            get(4)
         )
     }
 
     pub fn run() -> Res<()> {
         let mut obj = String::from("/opt/filia/sensor.bpf.o");
         let mut uid: u32 = 1000;
+        let mut out_path: Option<String> = None;
+        let mut ready_path: Option<String> = None;
         let mut it = std::env::args().skip(1);
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--obj" => obj = it.next().ok_or("--obj needs a path")?,
                 "--uid" => uid = it.next().ok_or("--uid needs a number")?.parse()?,
+                "--out" => out_path = Some(it.next().ok_or("--out needs a path")?),
+                "--ready" => ready_path = Some(it.next().ok_or("--ready needs a path")?),
                 _ => return Err(format!("unknown argument {a}").into()),
             }
         }
 
         let mut bpf = Ebpf::load_file(&obj)?;
-        let (po, co) = fork_offsets()?;
+        let off = |field| field_offset("sched/sched_process_fork", field);
+        let (po, co) = match (off("parent_pid"), off("child_pid")) {
+            (Some(p), Some(c)) => (p, c),
+            _ => {
+                return Err(
+                    "sched_process_fork: parent_pid/child_pid not in the format file".into(),
+                );
+            }
+        };
+        let go = field_offset("sched/sched_process_exit", "group_dead").unwrap_or(0);
         {
             let mut cfg: Array<_, u32> = Array::try_from(bpf.map_mut("cfg").ok_or("no map cfg")?)?;
             cfg.set(0, &uid, 0)?;
             cfg.set(1, &po, 0)?;
             cfg.set(2, &co, 0)?;
+            cfg.set(3, &go, 0)?;
         }
         {
             let mut want: Array<_, u8> =
@@ -377,12 +451,21 @@ mod linux {
             ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))?;
         }
 
-        let mut out = Out {
-            w: BufWriter::new(std::io::stdout()),
-            line: 0,
+        // straight to the console (review A7: no file in between that can fill up)
+        let sink: Box<dyn Write> = match &out_path {
+            Some(p) => Box::new(std::fs::OpenOptions::new().append(true).open(p)?),
+            None => Box::new(std::io::stdout()),
         };
-        writeln!(out.w, "FILIA-SENSOR ready")?;
-        out.w.flush()?;
+        let mut out = Out {
+            w: BufWriter::new(sink),
+            line: 0,
+            errors: 0,
+        };
+        out.put("FILIA-SENSOR ready\n");
+        out.flush();
+        if let Some(r) = &ready_path {
+            std::fs::write(r, b"ready\n")?;
+        }
 
         let mut pending: HashMap<u32, Event> = HashMap::new();
         let mut c = Counts {
@@ -424,33 +507,43 @@ mod linux {
                         if ev.sa == [0u8; 28] {
                             ev.sa = e.sa;
                         }
-                        if let Some(d) = describe(&ev) {
-                            out.event(&ev, &d, &format!(" ret={}", e.ret))?;
+                        if let Some(d) = describe(&ev, Some(e.ret)) {
+                            out.event(&ev, &d, &format!(" ret={}", e.ret));
                         }
                     }
-                    K_EXEC => out.event(&e, &format!("exec {}", path(&e.s1)), " ret=0")?,
-                    K_FORK => out.event(&e, &format!("fork {}", e.nr), "")?,
-                    K_PEXIT => out.event(&e, "exit", "")?,
-                    K_SIGNAL => out.event(&e, &format!("signal {}", e.nr), "")?,
+                    K_EXEC => out.event(&e, &format!("exec {}", path(&e.s1)), " ret=0"),
+                    K_FORK => out.event(&e, &format!("fork {}", e.nr), ""),
+                    K_PEXIT => out.event(&e, "exit", ""),
+                    K_SIGNAL => {
+                        // the program's own handler: not a crash (browsers do it on purpose)
+                        let how = if e.ret > 1 { " handled" } else { "" };
+                        out.event(&e, &format!("signal {}{how}", e.nr), "");
+                    }
                     _ => {}
                 }
             }
             if beat.elapsed() >= Duration::from_secs(1) {
-                writeln!(out.w, "FILIA-HB {} {}", out.line, status(&c, &counters))?;
+                let line = format!(
+                    "FILIA-HB {} {}\n",
+                    out.line,
+                    status(&c, &counters, out.errors)
+                );
+                out.put(&line);
                 beat = Instant::now();
             }
-            out.w.flush()?;
+            out.flush();
             if stopping {
                 // calls that never returned (the process was killed in them)
                 let mut rest: Vec<Event> = pending.drain().map(|(_, e)| e).collect();
                 rest.sort_by_key(|e| e.seq);
                 for ev in rest {
-                    if let Some(d) = describe(&ev) {
-                        out.event(&ev, &d, " ret=?")?;
+                    if let Some(d) = describe(&ev, None) {
+                        out.event(&ev, &d, " ret=?");
                     }
                 }
-                writeln!(out.w, "FILIA-SENSOR end {}", status(&c, &counters))?;
-                out.w.flush()?;
+                let line = format!("FILIA-SENSOR end {}\n", status(&c, &counters, out.errors));
+                out.put(&line);
+                out.flush();
                 return Ok(());
             }
             if !any {
@@ -500,10 +593,30 @@ mod linux {
             let e = parse(&b).unwrap();
             assert_eq!(e.seq, 7);
             assert_eq!(e.tgid, 42);
-            assert_eq!(describe(&e).unwrap(), "open 0x241 /etc/cron.d/x");
+            assert_eq!(describe(&e, Some(3)).unwrap(), "open 0x241 /etc/cron.d/x");
             // an unreadable string (length < 0) is "?"
             b[112..116].copy_from_slice(&(-14i32).to_le_bytes());
-            assert_eq!(describe(&parse(&b).unwrap()).unwrap(), "open 0x241 ?");
+            assert_eq!(
+                describe(&parse(&b).unwrap(), Some(3)).unwrap(),
+                "open 0x241 ?"
+            );
+        }
+
+        #[test]
+        fn exec_only_when_it_failed_and_unknown_numbers() {
+            let mut b = vec![0u8; EVENT_SIZE];
+            b[32..40].copy_from_slice(&59i64.to_le_bytes());
+            b[112..116].copy_from_slice(&8i32.to_le_bytes());
+            b[120..127].copy_from_slice(b"/tmp/x\0");
+            let e = parse(&b).unwrap();
+            assert!(describe(&e, Some(0)).is_none());
+            assert_eq!(describe(&e, Some(-13)).unwrap(), "exec-failed /tmp/x");
+            b[32..40].copy_from_slice(&(0x4000_0000i64 + 2).to_le_bytes());
+            assert!(
+                describe(&parse(&b).unwrap(), None)
+                    .unwrap()
+                    .starts_with("call unknown-")
+            );
         }
 
         #[test]
@@ -511,10 +624,10 @@ mod linux {
             let mut b = vec![0u8; EVENT_SIZE];
             b[32..40].copy_from_slice(&90i64.to_le_bytes());
             b[56..64].copy_from_slice(&0o644u64.to_le_bytes());
-            assert!(describe(&parse(&b).unwrap()).is_none());
+            assert!(describe(&parse(&b).unwrap(), Some(0)).is_none());
             b[56..64].copy_from_slice(&0o4755u64.to_le_bytes());
             assert!(
-                describe(&parse(&b).unwrap())
+                describe(&parse(&b).unwrap(), Some(0))
                     .unwrap()
                     .starts_with("setid-mode 04755")
             );

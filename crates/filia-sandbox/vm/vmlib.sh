@@ -181,7 +181,7 @@ setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
       $DBG $M -cpu host,vmx=off,svm=off,pmu=off -smp 1 -m "$mem" \
       -kernel /vm/vmlinuz -initrd /vm/initrd -append "$APPEND" \
       $(disk root /vm/rootfs.ext4 on) $DEVS \
-    9<"$dir/deny.bpf" 8>&-
+    9<"$dir/deny.bpf" 8>&- 7>&- 19>&-
 }
 
 # prepare_dir DIR: the seccomp filter and the mount points launch needs

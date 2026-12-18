@@ -90,16 +90,28 @@ NET=${NET:-1}
 if [ "$NET" = 1 ]; then
   POOL=${FILIA_SINK_DIR:-${TMPDIR:-/tmp}/filia-sink-$(id -un)}
   pool_alive() {
-    [ -f "$POOL/pid" ] && kill -0 "$(tr -cd 0-9 <"$POOL/pid")" 2>/dev/null \
+    [ -f "$POOL/ready" ] && [ ! -e "$POOL/draining" ] && [ -f "$POOL/pid" ] \
+      && kill -0 "$(tr -cd 0-9 <"$POOL/pid")" 2>/dev/null \
       && [ $(( $(date +%s) - $(stat -c %Y "$POOL/io/control.log") )) -le 6 ]
   }
-  if [ -z "${SINK:-}" ]; then pool_alive && SINK=shared || SINK=own; fi
+  # The shared sink if it is there and ready: maintain first (recycle,
+  # drain, restart a dead one), then hold its lock shared for the whole run
+  # (fd 7, beside the pool's folder: it survives a recycling). Otherwise a
+  # sink of this run's own, unless SINK=shared was asked for.
+  WANT=${SINK:-}
+  if [ "$WANT" != own ]; then
+    [ -d "$POOL" ] && "$HERE/sink-pool.sh" maintain
+    SINK=own
+    if pool_alive; then
+      exec 7>"$POOL.lock"; flock -s 7
+      if pool_alive; then SINK=shared; else exec 7>&-; fi
+    fi
+    [ "$WANT" = shared ] && [ "$SINK" != shared ] && { echo "no shared sink ready (sink-pool.sh start)" >&2; exit 2; }
+  fi
   : >"$W/sample.pcap"; VMFILES="$VMFILES $W/sample.pcap"
   mkdir -m 0700 "$W/net"
   case $SINK in
     shared)
-      pool_alive || { echo "no shared sink running (sink-pool.sh start)" >&2; exit 2; }
-      "$HERE/sink-pool.sh" maintain
       # a free slot, held for the whole run (fd 8; QEMU does not inherit it)
       slots=$(tr -cd 0-9 <"$POOL/slots"); SS=""
       while [ -z "$SS" ]; do
@@ -167,9 +179,19 @@ slot_files "${UIDSLOT:-}" $VMFILES
 BINDS="--ro-bind $W/sample.raw /vm/sample.raw --bind $W/scratch.ext4 /vm/scratch.ext4 \
 --bind $W/results.raw /vm/results.raw --bind $W/control.log /vm/control.log \
 --bind $W/trace.log /vm/trace.log --bind $W/output.log /vm/output.log --bind $W/debug.log /vm/debug.log"
-APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 \
+# The guest kernel hardened for the viewers under test (review B4): no
+# 32-bit entry, no vsyscall, no slab merging, memory cleared on alloc (not
+# on free: in a single-use VM that is discarded it buys little and costs
+# boot time and keeps all guest RAM resident, measured 18 Dec 2026), random
+# kernel stack offsets, an oops or warning is a panic (failed
+# kernel exploits oops: the run ends incomplete with a guest-kernel-fault
+# item), lockdown, only signed modules.
+HARDEN=${HARDEN-"ia32_emulation=0 vsyscall=none slab_nomerge init_on_alloc=1 randomize_kstack_offset=on oops=panic panic_on_warn=1 lockdown=integrity module.sig_enforce=1"}
+APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 $HARDEN \
 filia.len=$LEN filia.type=$TYPE filia.tool=$TOOL filia.timeout=$TIMEOUT"
 [ -n "${DEBUG:-}" ] && APPEND="$APPEND console=ttyS0"
+# diagnostic switches for init (DBG="hide=0 sysctl=0 nosuid=0")
+for d in ${DBG_INIT:-}; do case $d in hide=0|sysctl=0|nosuid=0) APPEND="$APPEND filia.dbg_$d" ;; *) echo "DBG_INIT: hide=0 sysctl=0 nosuid=0" >&2; exit 2 ;; esac; done
 [ -n "${TRACE:-}" ] && { [ "$TRACE" = strace ] || { echo "TRACE: strace or empty" >&2; exit 2; }; APPEND="$APPEND filia.trace=strace"; }
 DEVS="$(disk sample /vm/sample.raw on) $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) \
 -device $SER $(console 0 control.log) $(console 1 trace.log) $(console 2 output.log)"
@@ -212,11 +234,17 @@ ctl=$(tr -d '\r' <"$W/control.log" | grep -a '^FILIA:' | sed 's/^FILIA:\([a-z]*\
 # ready, start, exit and done must all come, in this order
 if printf '%s\n' "$ctl" | grep -qE '(^| )ready( .*)? start( .*)? exit( .*)? done( |$)'; then complete=1; else complete=0; fi
 [ "$RC" = 0 ] || complete=0
+# 126/127: the program could not be started (not executable, not found)
+pe=$(tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:exit \([0-9]*\).*/\1/p' | head -1)
+case $pe in 126|127) echo "program-not-run rc=$pe" >>"$W/items.run" ;; esac
 if [ "$complete" = 0 ]; then
   echo "run-incomplete qemu=$RC control=$(echo "$ctl" | tr ' ' ',')" >"$W/items.run"
 fi
 grep -aqE 'Kernel panic|Oops|BUG:|general protection fault|WARNING: CPU' "$W/control.log" \
   && echo "guest-kernel-fault" >>"$W/items.run"
+# what the program left running after it ended (A12: daemonising is a finding)
+sv=$(tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:survivors \([0-9]*\).*/\1/p' | head -1)
+[ "${sv:-0}" -gt 0 ] && echo "survivors" >>"$W/items.run"
 
 echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB)$( [ "$complete" = 1 ] || echo ', RUN INCOMPLETE')"
 [ -s "$W/qemu.err" ] && { echo "== qemu messages (escaped)"; head -5 "$W/qemu.err" | cut -c1-200 | cat -v; }
@@ -254,7 +282,7 @@ cat "$W/items.run" "$W/items.trace" "$W/items.fs" "$W/items.net" | sort -u >"$W/
 [ -n "${ITEMS_TO:-}" ] && cp "$W/items" "$ITEMS_TO"
 # Never subtracted by a baseline (review A22): what no viewer may do on any
 # file, however often it was seen on harmless ones.
-NEVER='^(run-incomplete|guest-kernel-fault|trace-incomplete|scratch-unreadable|privilege|fs-canary|fs-setid|fs-root-owned|fs-odd-name|open-sensitive|crash |call (ptrace|bpf|init_module|finit_module|kexec_load|mount|setns|unshare|pivot_root|process_vm)|exec /(tmp|sandbox|home|dev/shm|proc)/|setid )'
+NEVER='^(run-incomplete|program-not-run|guest-kernel-fault|trace-incomplete|scratch-unreadable|privilege|fs-canary|fs-setid|fs-root-owned|fs-odd-name|open-sensitive|crash |setid |call (bpf|init_module|finit_module|delete_module|kexec_load|kexec_file_load)|exec /(tmp|sandbox|home|dev/shm)/)'
 BL=${BASELINE:-$IMG.baseline}/$TOOL-$TYPE.items
 grep -E "$NEVER" "$W/items" >"$W/items.never" || true
 if [ -f "$BL" ]; then

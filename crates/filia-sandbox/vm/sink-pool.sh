@@ -43,7 +43,9 @@ num() { v=$(head -c 20 "$1" 2>/dev/null | tr -cd 0-9); echo "${v:-0}"; }
 ours() { [ -d "$STATE" ] && [ ! -L "$STATE" ] && [ "$(stat -c %u "$STATE")" = "$(id -u)" ]; }
 
 alive() {
-  ours && [ -f "$STATE/pid" ] && kill -0 "$(num "$STATE/pid")" 2>/dev/null || return 1
+  ours && [ -f "$STATE/ready" ] && [ -f "$STATE/pid" ] && kill -0 "$(num "$STATE/pid")" 2>/dev/null || return 1
+  # draining: due for recycling, no new runs (they take a sink of their own)
+  [ ! -e "$STATE/draining" ] || return 1
   # the heartbeat comes every 2 s
   [ $(( $(date +%s) - $(stat -c %Y "$STATE/io/control.log") )) -le 6 ]
 }
@@ -86,7 +88,7 @@ start() {
     i=$((i + 1))
   done
   # detached: it outlives this script; the hard limit is its maximum age
-  (EXEC=exec launch "$STATE" "$SLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" "$mem" $((MAX_AGE + 300))) \
+  (exec 19>&- 7>&- 8>&-; EXEC=exec launch "$STATE" "$SLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" "$mem" $((MAX_AGE + 300))) \
     >"$STATE/qemu.log" 2>&1 </dev/null &
   echo $! >"$STATE/pid"
   i=0; until grep -q '^FILIA:sink ready' "$STATE/io/control.log"; do
@@ -99,6 +101,8 @@ start() {
   done
   # the host may connect to the control socket (the sink's uid made it)
   [ -n "$SLOT" ] && mapped setfacl -m u:0:rw "$STATE/sock/ctl.sock"
+  # runs use the pool only from here on (everything set up, ACL included)
+  date +%s >"$STATE/ready"
   echo "sink running: $slots slots, $STATE$( [ -n "$SLOT" ] && echo ", host uid $(host_uid "$SLOT")")"
 }
 stop_quiet() {
@@ -116,18 +120,29 @@ status() {
   else echo "not running"; return 1; fi
 }
 maintain() {
-  alive || return 0
+  ours || return 0
+  # a pool that died (or reached its hard limit): remove it
+  if ! { [ -f "$STATE/pid" ] && kill -0 "$(num "$STATE/pid")" 2>/dev/null; }; then
+    exec 19>"$STATE.lock"; flock -x -n 19 || return 0
+    slots=$(num "$STATE/slots"); echo "the sink is gone: starting a new one" >&2
+    stop_quiet; start "${slots:-4}" >&2; exec 19>&-; return 0
+  fi
   age=$(( $(date +%s) - $(num "$STATE/started") )); runs=$(num "$STATE/runs")
   [ "$runs" -ge "$MAX_RUNS" ] || [ "$age" -ge "$MAX_AGE" ] || [ -e "$STATE/recycle" ] || return 0
-  # only when no slot is in use: hold every slot lock while recycling
-  slots=$(num "$STATE/slots"); i=0; fd=20
-  while [ "$i" -lt "$slots" ]; do
-    eval "exec $fd>\"$STATE/slot$i.lock\""
-    flock -n "$fd" || { echo "recycle due, slot $i in use: later" >&2; return 0; }
-    i=$((i + 1)); fd=$((fd + 1))
-  done
+  # only when no run uses the pool: runs hold "$STATE.lock" shared for their
+  # whole run (a lock beside the folder: it survives the recycling)
+  exec 19>"$STATE.lock"
+  if ! flock -x -n 19; then
+    # under constant load the lock is never free: stop taking new runs, the
+    # ones in progress finish, and the next maintain recycles (drain)
+    [ -e "$STATE/draining" ] || { date +%s >"$STATE/draining"; echo "recycle due: draining (no new runs on this sink)" >&2; }
+    return 0
+  fi
+  slots=$(num "$STATE/slots")
   echo "recycling the sink (runs $runs, age $age s$( [ -e "$STATE/recycle" ] && echo ", $(head -c 200 "$STATE/recycle" | cat -v)"))" >&2
   stop_quiet; start "$slots" >&2
+  exec 19>&-
+  return 0
 }
 
 case ${1:-} in

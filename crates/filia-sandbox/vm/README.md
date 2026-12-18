@@ -18,6 +18,7 @@ Setup, procedure, measurements and open points: [docs/ANALYSIS-HOST.md](../../..
 | `sink-pool.sh` | analysis host | the shared sink: start, stop, status, maintain (recycling), send |
 | `pcap-slice.py` | analysis host | cuts one run's time window out of the shared sink's capture |
 | `vmlib.sh` | analysis host | the jail and launch of one VM, shared by run-one.sh and sink-pool.sh |
+| `scheduler.py` | analysis host | prototype: runs many files' jobs within CPU, RAM, sink and disk budgets, cheap jobs and small files first, live status |
 | `Dockerfile`, `mkinitcpio-filia.conf`, `init` | (in the image) | the guest recipe (with a build stage for the eBPF sensor, `../../filia-sensor`), its initramfs and its PID 1; the program scripts come from `../src/image/` |
 | `Dockerfile.sink`, `sink`, `catchall.py` | (in the sink image) | the sink VM of network runs: one namespace per slot, answers every name, address and port, logs it |
 | `netprobe`, `fsprobe` | (in the image) | **test programs** that behave like a sample phoning home and scanning, or changing files |
