@@ -1,5 +1,11 @@
 # FILia – Platform and provenance markers
 
+> **Licence:** this page, the research notes in [research/platform-markers/](research/platform-markers/)
+> and the data file FILia-detect `platforms/markers.toml` with its generated tables are licensed
+> [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/legalcode) (owner, 18 Dec 2026);
+> FILia's code stays AGPL-3.0-or-later. Attribution: "FILia platform-marker catalogue, bevisalabs,
+> CC BY-SA 4.0". Attributions of quoted CC BY material: section 9.
+
 What Meta, TikTok, YouTube, Snapchat, X, the messengers, AI generators, cameras, phones and
 editing apps write into the images and videos they deliver, where it sits in the file, what it
 tells about a person, and whether FILia can see it without decoding pixels.
@@ -668,10 +674,24 @@ No new research was needed: each case is settled by the notes' own primary sourc
   weak" (the v2 claim generator can carry the creator's operating system), are this catalogue's and
   are marked as such.
 
-## 9. Open question for the owner: licence of the catalogue
+## 9. Licence of the catalogue (decision, owner 18 Dec 2026)
 
-The research notes suggest publishing the catalogue under **CC BY 4.0** so that others can reuse
-it, as the C2PA lists and the IPTC vocabulary are. FILia and FILia-detect are AGPL-3.0-or-later
-and nothing was changed. To decide: keep the data under the AGPL with the code, or dual-license
-`platforms/markers.toml` and this page under CC BY 4.0 (the CLA would need to cover that).
-Importing the C2PA lists (CC-BY-4.0) needs attribution either way.
+- **The catalogue** (this page, the research notes in `research/platform-markers/`, and FILia-detect
+  `platforms/markers.toml` with `platforms/LICENSE` and the tables generated from it) is licensed
+  under **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)**,
+  <https://creativecommons.org/licenses/by-sa/4.0/legalcode>. Reuse needs the attribution "FILia
+  platform-marker catalogue, bevisalabs, CC BY-SA 4.0" with a link, and adaptations are shared under
+  the same licence. The code, rules and other documents of FILia and FILia-detect stay
+  AGPL-3.0-or-later.
+- **Quoted CC BY material keeps its attribution** (CC BY 4.0 material may be adapted under
+  CC BY-SA 4.0):
+  - TikTok values from Lo Faro, Guarnera, Battiato, "Forensic Attribution of TikTok Video Provenance
+    Through Metadata and Re-Encoding Analysis", WDF 2026, CEUR-WS Vol-4329,
+    <https://ceur-ws.org/Vol-4329/paper2.pdf>, CC BY 4.0;
+  - C2PA Conforming Products List (<https://github.com/c2pa-org/conformance-public>) and C2PA Soft
+    Binding Algorithm List (<https://github.com/c2pa-org/softbinding-algorithm-list>), c2pa-org,
+    CC-BY-4.0: cited here; a later import keeps this attribution;
+  - IPTC Digital Source Type vocabulary (<https://cv.iptc.org/newscodes/digitalsourcetype/>), IPTC,
+    CC BY 4.0.
+- **ExifTool** documentation and source (Perl Artistic / GPL) are **cited, never copied**: the
+  catalogue states facts (tag ids, box names) in its own words.

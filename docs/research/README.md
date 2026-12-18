@@ -20,7 +20,8 @@ when they were written (dates inside); the binding state is in ARCHITECTURE and 
 | [Platform markers: provenance, AI generators, cameras and apps](platform-markers/provenance-ai-devices.md) | C2PA locations and assertions, CAWG, SEAL, IPTC Digital Source Type, generators, watermarks, Apple, Pixel, Samsung, cameras, editors | 18 Dec 2026 |
 
 The four platform-marker notes are consolidated, with the privacy-relevant markers first, in
-[PLATFORM-MARKERS.md](../PLATFORM-MARKERS.md); the notes are kept unchanged as its evidence.
+[PLATFORM-MARKERS.md](../PLATFORM-MARKERS.md); the notes are kept unchanged as its evidence and,
+like the catalogue, are licensed CC BY-SA 4.0 (owner, 18 Dec 2026).
 
 The research notes behind the sandbox report (isolation, observation, network capture,
 forensics and evasion, what established sandboxes do) are in

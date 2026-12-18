@@ -100,9 +100,6 @@ design, and the training plan.
    every entry stay user-supplied as today?
 5. Is Docker running as root acceptable on the analysis machine? Kata with Docker appears to
    need it.
-6. Licence of the platform-marker catalogue: keep `platforms/markers.toml` and
-   PLATFORM-MARKERS.md under the AGPL, or also publish them under CC BY 4.0 as the research notes
-   suggest (PLATFORM-MARKERS.md section 9)?
 
 ## 4. Milestones
 
