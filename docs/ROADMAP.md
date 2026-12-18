@@ -55,6 +55,7 @@ design, and the training plan.
 | Licence follow-ups | `THIRD-PARTY-NOTICES` in release archives; a "Source" link in the web page for AGPL section 13; legal review of `CLA.md` before outside contributions are merged |
 | systemd unit | Add `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `MemoryMax=`, `TasksMax=`, `PrivateTmp=yes` |
 | macOS and Windows | Scan only (decision); the sandbox commands must fail with a clear message there (TESTING.md I3) |
+| Sandbox guest distributions | The VM sandbox's guests are Arch Linux, pinned to an Arch Linux Archive date. A Debian recipe is produced **only on request** (owner, 18 Dec 2026); Android (stock AOSP) follows after the Linux sandbox, plan outside the repository |
 
 ### FILia-detect
 

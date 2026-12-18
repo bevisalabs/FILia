@@ -55,8 +55,14 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia sandbox`, and later the
    Windows VMs it drives) is **Linux-only**: do not port it, and do not add macOS- or
    Windows-specific sandbox code. On those platforms it must fail with a clear message.
-10. **Security of the tool itself:** `#![forbid(unsafe_code)]` in every crate; the web server
-   binds to loopback, needs the session token, sends the strict CSP and is GET only; every
+10. **Security of the tool itself:** `#![forbid(unsafe_code)]` in every crate (the sandbox
+   sensor's kernel side is C, `crates/filia-sensor/bpf/`, so no Rust crate needs `unsafe`); the
+   web server binds to loopback, needs the session token, sends the strict CSP and is GET only,
+   **except the single-file upload `POST /api/check`** (owner, 18 Dec 2026): it also needs the
+   token in the `X-Filia-Token` header and a matching `Origin`, takes one file per request,
+   streams it into FILia's own work folder (never into a scanned tree; no size limit, a temp
+   space guard is a finding), and the file is opened only by FILia's parsers and inside the
+   sandbox, then deleted unless the user keeps the result; no other endpoint writes. Every
    attacker-controlled string (file names, archive member names, metadata, sandbox output)
    goes through the escaping helper (`visible()`) before it reaches a terminal; the UI never
    uses `{@html}`.
