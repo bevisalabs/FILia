@@ -93,25 +93,25 @@ scope() {
   fi
 }
 
-# launch DIR SLOT ROOT KERNEL MEM LIMIT: one jailed VM. DIR holds deny.bpf
-# and the empty files root.mnt and kernel.mnt (mount points); SLOT is the
-# VM's slot (empty: the caller's uid); ROOT and KERNEL are files of the
-# image; MEM in MiB; LIMIT the hard time limit in s. The globals BINDS
+# launch DIR SLOT ROOT KERNEL INITRD MEM LIMIT: one jailed VM. DIR holds
+# deny.bpf and the empty files root.mnt, kernel.mnt and initrd.mnt (mount
+# points); SLOT is the VM's slot (empty: the caller's uid); ROOT, KERNEL and
+# INITRD are files of the image; MEM in MiB; LIMIT the hard time limit in s. The globals BINDS
 # (extra bubblewrap binds), APPEND (kernel command line) and DEVS (the VM's
 # own QEMU devices) complete it. With a slot, the image is bind-mounted
 # read-only into DIR inside the mapping's own mount namespace before the
 # switch to the VM's uid, which has no access to the caller's home.
 # EXEC=exec makes it replace the calling (sub)shell. Paths: no spaces.
 launch() {
-  dir=$1; slot=$2; rsrc=$3; ksrc=$4; mem=$5; limit=$6; pre=""
-  case "$dir$rsrc$ksrc" in *[[:space:]]*) echo "path with spaces: $dir $rsrc $ksrc" >&2; return 2;; esac
+  dir=$1; slot=$2; rsrc=$3; ksrc=$4; isrc=$5; mem=$6; limit=$7; pre=""
+  case "$dir$rsrc$ksrc$isrc" in *[[:space:]]*) echo "path with spaces: $dir $rsrc $ksrc $isrc" >&2; return 2;; esac
   if [ -n "$slot" ]; then
     pre="unshare --user --mount --propagation private --map-users=0:$U:1 --map-users=1:${SUB%:*}:${SUB#*:} \
 --map-groups=0:$G:1 --map-groups=1:${SUBG%:*}:${SUBG#*:} --setgroups allow -- \
-sh -c 'umask 007; mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" && mount --bind -o ro \"\$3\" \"\$4\" && mount -o remount,bind,ro \"\$4\" && shift 4 && exec \"\$@\"' filia-binds \
-$rsrc $dir/root.mnt $ksrc $dir/kernel.mnt \
+sh -c 'umask 007; while [ \"\$1\" != -- ]; do mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" || exit 1; shift 2; done; shift; exec \"\$@\"' filia-binds \
+$rsrc $dir/root.mnt $ksrc $dir/kernel.mnt $isrc $dir/initrd.mnt -- \
 setpriv --reuid=$slot --regid=$slot --keep-groups --"
-    rsrc=$dir/root.mnt; ksrc=$dir/kernel.mnt
+    rsrc=$dir/root.mnt; ksrc=$dir/kernel.mnt; isrc=$dir/initrd.mnt
   fi
   # shellcheck disable=SC2086
   eval "set -- $pre"
@@ -121,13 +121,13 @@ setpriv --reuid=$slot --regid=$slot --keep-groups --"
     --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
     $ROOTVIEW --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc --tmpfs /tmp \
-    --ro-bind "$rsrc" /vm/rootfs.ext4 --ro-bind "$ksrc" /vm/vmlinuz $BINDS \
+    --ro-bind "$rsrc" /vm/rootfs.ext4 --ro-bind "$ksrc" /vm/vmlinuz --ro-bind "$isrc" /vm/initrd $BINDS \
     --seccomp 9 \
     -- $QEMU \
       -nodefaults -no-user-config -display none -nic none -no-reboot \
       -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
       $DBG $M -cpu host,vmx=off,svm=off -smp 1 -m "$mem" \
-      -kernel /vm/vmlinuz -append "$APPEND" \
+      -kernel /vm/vmlinuz -initrd /vm/initrd -append "$APPEND" \
       $(disk root /vm/rootfs.ext4 on) $DEVS \
     9<"$dir/deny.bpf"
 }
@@ -135,5 +135,5 @@ setpriv --reuid=$slot --regid=$slot --keep-groups --"
 # prepare_dir DIR: the seccomp filter and the mount points launch needs
 prepare_dir() {
   python3 -I "$(dirname "$0")/seccomp-deny.py" "$1/deny.bpf" >/dev/null
-  chmod 0444 "$1/deny.bpf"; : >"$1/root.mnt"; : >"$1/kernel.mnt"
+  chmod 0444 "$1/deny.bpf"; : >"$1/root.mnt"; : >"$1/kernel.mnt"; : >"$1/initrd.mnt"
 }

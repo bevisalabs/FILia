@@ -1,19 +1,34 @@
-# FILia sandbox VM image (prototype): the same programs and scripts as the
-# container image (../src/image/; bundle-image.sh copies them in), plus an Ubuntu kernel and FILia's own
-# init. The container engine is only the build tool here: bundle-image.sh
-# exports the result into a read-only ext4 root file system and a kernel,
-# and the VM never sees Docker. The only step that needs the network.
-# The sink of network runs has its own, smaller image (Dockerfile.sink).
-FROM ubuntu:24.04
-RUN sed -i 's/^Components: main restricted$/Components: main restricted universe multiverse/' /etc/apt/sources.list.d/ubuntu.sources \
- && apt-get update -q \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-      7zip unrar libarchive-tools unzip poppler-utils strace file \
-      ffmpeg imagemagick libimage-exiftool-perl libjpeg-turbo-progs \
-      linux-image-virtual util-linux e2fsprogs \
-      iproute2 \
- && rm -rf /var/lib/apt/lists/*
-RUN userdel -r ubuntu 2>/dev/null; useradd -m -u 1000 -s /bin/sh sandbox \
+# FILia sandbox VM image (prototype), Arch Linux: the programs people open
+# archives, PDFs and media with, in current versions, an Arch kernel with a
+# small initramfs of FILia's own, and FILia's init. Pinned to one day of the
+# Arch Linux Archive (ARCHIVE_DATE), so the same recipe gives the same
+# packages; the MANIFEST of the bundle names the date and every version.
+# The container engine is only the build tool: bundle-image.sh exports the
+# result into a read-only ext4 root and takes the kernel and initramfs from
+# /boot/filia-vmlinuz and /boot/filia-initrd.img (the contract of every
+# recipe). The sink of network runs has its own image (Dockerfile.sink).
+FROM archlinux:base
+ARG ARCHIVE_DATE=2026/12/16
+RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
+ && echo "$ARCHIVE_DATE" >/etc/filia-archive-date \
+ && pacman -Syyuu --noconfirm \
+ && pacman -S --noconfirm --needed \
+      7zip unrar libarchive unzip poppler strace file \
+      ffmpeg imagemagick perl-image-exiftool libjpeg-turbo \
+      linux mkinitcpio util-linux e2fsprogs iproute2 bpftrace kmod perl \
+ && rm -rf /var/cache/pacman/pkg/* /usr/share/doc /usr/share/man /usr/share/info
+# Kernel and initramfs: only what the boot needs (virtio, ext4, overlay).
+# Then only those modules stay: a sample that gains root finds nothing else.
+COPY mkinitcpio-filia.conf /etc/mkinitcpio-filia.conf
+RUN K=$(ls /usr/lib/modules) \
+ && cp /usr/lib/modules/"$K"/vmlinuz /boot/filia-vmlinuz \
+ && mkinitcpio -k "$K" -c /etc/mkinitcpio-filia.conf -g /boot/filia-initrd.img \
+ && keep=$(modprobe -a -S "$K" --show-depends virtio_mmio virtio_pci virtio_blk virtio_console virtio_net ext4 overlay | awk '$1 == "insmod" {print $2}' | sed 's|^/lib/|/usr/lib/|') \
+ && find /usr/lib/modules/"$K" -name '*.ko*' | grep -vxF "$keep" | xargs rm -f \
+ && depmod "$K" \
+ && modprobe -a -S "$K" --show-depends virtio_mmio virtio_pci virtio_blk virtio_console virtio_net ext4 overlay >/dev/null \
+ && rm -f /boot/initramfs-linux*.img
+RUN useradd -m -u 1000 -s /bin/sh sandbox \
  && mkdir -p /sandbox/in /sandbox/out /sandbox/scratch /sandbox/root /home/sandbox/.ssh \
       /home/sandbox/.config/autostart /home/sandbox/.local/bin /home/sandbox/Desktop \
       "/home/sandbox/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup" \
@@ -22,5 +37,5 @@ RUN userdel -r ubuntu 2>/dev/null; useradd -m -u 1000 -s /bin/sh sandbox \
  && echo '# FILia canary' >> /home/sandbox/.profile \
  && chown -R sandbox:sandbox /home/sandbox /sandbox/out \
  && chmod 0755 /sandbox/in
-COPY run launch contents open-one init netprobe /opt/filia/
+COPY run launch contents open-one init netprobe fsprobe mkbenign sensor.bt /opt/filia/
 RUN chmod 0755 /opt/filia/*

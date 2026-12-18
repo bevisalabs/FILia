@@ -20,11 +20,12 @@
 say() { echo "FILIA:$*" >/dev/hvc0; }
 arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^filia\.$1=//p" | head -1; }
 SLOTS=$(arg slots); case $SLOTS in ''|*[!0-9]*) SLOTS=1 ;; esac
-for m in nf_tables nft_redir nf_nat nf_conntrack; do modprobe "$m" 2>/dev/hvc0; done
+for m in nf_tables nft_redir nft_chain_nat nf_nat nf_conntrack; do modprobe "$m" 2>/dev/hvc0 || say "error module $m"; done
 # no IPv6 of its own (the samples keep IPv6: their attempts stay visible)
 sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
 ip link set lo up
 mkdir -p /run/netns
+NOGROUP=nogroup; getent group nogroup >/dev/null || NOGROUP=nobody   # Debian / Arch
 
 nic() { # slot -> the interface with the slot's MAC, wherever it is now
   mac=$(printf '52:54:00:00:03:%02x' "$1")
@@ -53,12 +54,15 @@ slot_up() { # slot run
   " 2>/dev/hvc0 || { say "error slot $i: network"; return 1; }
   ip netns exec "$ns" dnsmasq --keep-in-foreground --pid-file= --no-resolv --no-hosts --no-poll \
     --bind-dynamic --address=/#/10.0.2.1 --log-queries=extra --log-facility=- \
-    --user=nobody --group=nogroup 2>&1 | sed -u "s/^/s$i $run /" >/dev/hvc1 &
+    --user=nobody --group="$NOGROUP" 2>&1 | sed -u "s/^/s$i $run /" >/dev/hvc1 &
   ip netns exec "$ns" python3 -I /opt/filia/catchall.py "s$i $run" >/dev/hvc2 2>&1 &
   say "slot $i ready $run"
 }
 
-i=0; while [ "$i" -lt "$SLOTS" ]; do slot_up "$i" boot; i=$((i + 1)); done
+# every slot must come up, or the sink is not ready (the host gives up)
+i=0; bad=0
+while [ "$i" -lt "$SLOTS" ]; do slot_up "$i" boot || bad=$((bad + 1)); i=$((i + 1)); done
+if [ "$bad" -gt 0 ]; then say "error $bad of $SLOTS slots did not come up"; exec sleep 3600; fi
 ( while sleep 2; do say "alive $(cut -d' ' -f1 /proc/uptime)"; done ) &
 say "sink ready $(cut -d' ' -f1 /proc/uptime) slots $SLOTS"
 

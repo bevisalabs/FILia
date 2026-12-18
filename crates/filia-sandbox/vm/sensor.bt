@@ -1,0 +1,120 @@
+/*
+ * FILia's eBPF sensor in the sample VM (prototype, bpftrace). Started by
+ * init as root before the program; the program runs as uid 1000 and can
+ * neither see nor stop it. It follows every process of the program: those
+ * that start as uid 1000, and their descendants (also after a change of
+ * uid). One line per event on hvc1, which only root may write to:
+ *   SEQ NSECS PID UID COMM EVENT DETAILS...
+ * SEQ counts every event; "FILIA-HB SEQ" every second is the heartbeat:
+ * the host flags gaps (the sensor stopped or was silenced) as a finding.
+ * Strings are raw bytes: the host escapes them.
+ */
+BEGIN { @seq = 0; printf("FILIA-SENSOR ready\n"); }
+interval:s:1 { printf("FILIA-HB %d\n", @seq); }
+
+tracepoint:sched:sched_process_exec /uid == 1000/ { @t[pid] = 1; }
+tracepoint:sched:sched_process_fork /@t[args.parent_pid]/ { @t[args.child_pid] = 1; }
+tracepoint:sched:sched_process_exit /@t[pid]/ { delete(@t[pid]); }
+
+tracepoint:syscalls:sys_enter_execve /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s exec %s | %s %s %s\n", @seq, nsecs, pid, uid, comm, str(args.filename),
+                 str(args.argv[0]), str(args.argv[1]), str(args.argv[2]));
+}
+tracepoint:syscalls:sys_enter_execveat /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s exec %s\n", @seq, nsecs, pid, uid, comm, str(args.filename));
+}
+tracepoint:syscalls:sys_enter_openat /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s open 0x%x %s\n", @seq, nsecs, pid, uid, comm, args.flags, str(args.filename));
+}
+tracepoint:syscalls:sys_enter_openat2 /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s open2 %s\n", @seq, nsecs, pid, uid, comm, str(args.filename));
+}
+tracepoint:syscalls:sys_enter_socket /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s socket %d %d\n", @seq, nsecs, pid, uid, comm, args.family, args.type);
+}
+tracepoint:syscalls:sys_enter_connect /@t[pid]/ {
+  $sa = (struct sockaddr_in *)args.uservaddr;
+  @seq++;
+  if ($sa->sin_family == 2) {
+    printf("%d %llu %d %d %s connect inet %s:%d\n", @seq, nsecs, pid, uid, comm, ntop(2, $sa->sin_addr.s_addr), ($sa->sin_port >> 8) | (($sa->sin_port & 0xff) << 8));
+  } else {
+    printf("%d %llu %d %d %s connect family %d\n", @seq, nsecs, pid, uid, comm, $sa->sin_family);
+  }
+}
+tracepoint:syscalls:sys_enter_sendto /@t[pid] && args.addr != 0/ {
+  $sa = (struct sockaddr_in *)args.addr;
+  @seq++;
+  if ($sa->sin_family == 2) {
+    printf("%d %llu %d %d %s sendto inet %s:%d\n", @seq, nsecs, pid, uid, comm, ntop(2, $sa->sin_addr.s_addr), ($sa->sin_port >> 8) | (($sa->sin_port & 0xff) << 8));
+  }
+}
+tracepoint:syscalls:sys_enter_bind /@t[pid]/ { @seq++; printf("%d %llu %d %d %s bind\n", @seq, nsecs, pid, uid, comm); }
+tracepoint:syscalls:sys_enter_listen /@t[pid]/ { @seq++; printf("%d %llu %d %d %s listen\n", @seq, nsecs, pid, uid, comm); }
+
+tracepoint:syscalls:sys_enter_symlinkat /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s symlink %s -> %s\n", @seq, nsecs, pid, uid, comm, str(args.newname), str(args.oldname));
+}
+tracepoint:syscalls:sys_enter_symlink /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s symlink %s -> %s\n", @seq, nsecs, pid, uid, comm, str(args.newname), str(args.oldname));
+}
+tracepoint:syscalls:sys_enter_linkat /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s hardlink %s -> %s\n", @seq, nsecs, pid, uid, comm, str(args.newname), str(args.oldname));
+}
+tracepoint:syscalls:sys_enter_renameat2 /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s rename %s -> %s\n", @seq, nsecs, pid, uid, comm, str(args.oldname), str(args.newname));
+}
+tracepoint:syscalls:sys_enter_unlinkat /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s unlink %s\n", @seq, nsecs, pid, uid, comm, str(args.pathname));
+}
+tracepoint:syscalls:sys_enter_fchmodat /@t[pid] && (args.mode & 06000)/ {
+  @seq++; printf("%d %llu %d %d %s setid-mode 0%o %s\n", @seq, nsecs, pid, uid, comm, args.mode, str(args.filename));
+}
+
+/* executable memory that is not a file mapping: shellcode, JIT, unpackers */
+tracepoint:syscalls:sys_enter_mprotect /@t[pid] && (args.prot & 4)/ {
+  @seq++; printf("%d %llu %d %d %s mprotect-exec 0x%lx %d\n", @seq, nsecs, pid, uid, comm, args.start, args.len);
+}
+tracepoint:syscalls:sys_enter_mmap /@t[pid] && (args.prot & 4) && (args.flags & 0x20)/ {
+  @seq++; printf("%d %llu %d %d %s mmap-anon-exec %d\n", @seq, nsecs, pid, uid, comm, args.len);
+}
+
+/* calls no unpacker or decoder needs: escapes, escalation, hiding */
+tracepoint:syscalls:sys_enter_ptrace,
+tracepoint:syscalls:sys_enter_unshare,
+tracepoint:syscalls:sys_enter_setns,
+tracepoint:syscalls:sys_enter_mount,
+tracepoint:syscalls:sys_enter_umount,
+tracepoint:syscalls:sys_enter_pivot_root,
+tracepoint:syscalls:sys_enter_bpf,
+tracepoint:syscalls:sys_enter_memfd_create,
+tracepoint:syscalls:sys_enter_init_module,
+tracepoint:syscalls:sys_enter_finit_module,
+tracepoint:syscalls:sys_enter_kexec_load,
+tracepoint:syscalls:sys_enter_io_uring_setup,
+tracepoint:syscalls:sys_enter_userfaultfd,
+tracepoint:syscalls:sys_enter_perf_event_open,
+tracepoint:syscalls:sys_enter_keyctl,
+tracepoint:syscalls:sys_enter_add_key,
+tracepoint:syscalls:sys_enter_process_vm_writev,
+tracepoint:syscalls:sys_enter_setuid,
+tracepoint:syscalls:sys_enter_setresuid,
+tracepoint:syscalls:sys_enter_setreuid,
+tracepoint:syscalls:sys_enter_setgid,
+tracepoint:syscalls:sys_enter_capset,
+tracepoint:syscalls:sys_enter_prctl
+/@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s call %s\n", @seq, nsecs, pid, uid, comm, probe);
+}
+tracepoint:syscalls:sys_enter_kill /@t[pid] && args.sig != 0/ {
+  @seq++; printf("%d %llu %d %d %s kill %d %d\n", @seq, nsecs, pid, uid, comm, args.pid, args.sig);
+}
+
+/* crashes: the fatal signals a program receives */
+tracepoint:signal:signal_deliver /@t[pid] && (args.sig == 11 || args.sig == 6 || args.sig == 7 || args.sig == 4 || args.sig == 8 || args.sig == 31)/ {
+  @seq++; printf("%d %llu %d %d %s signal %d\n", @seq, nsecs, pid, uid, comm, args.sig);
+}
+tracepoint:sched:sched_process_exec /@t[pid]/ {
+  @seq++; printf("%d %llu %d %d %s started %s\n", @seq, nsecs, pid, uid, comm, str(args.filename));
+}
+
+END { clear(@t); clear(@seq); printf("FILIA-SENSOR end\n"); }

@@ -2,7 +2,9 @@
 
 Status: **prototype** (branch `agent/2026-12-17-kvm-sandbox`). The VM sandbox replaces the
 Docker/Kata plan of SANDBOX.md with VMs that FILia starts itself on KVM: one fresh,
-single-use VM per program run, QEMU jailed by bubblewrap and seccomp, no network card yet.
+single-use VM per program run, QEMU jailed by bubblewrap and seccomp, Arch Linux guests, an
+eBPF sensor inside, every write read back from the scratch disk, the network always on against
+a sink VM, and a baseline that leaves only what is new.
 The reasons and the target architecture are in the research report "Secure KVM file
 detonation sandbox" (decision pending in ARCHITECTURE.md section 0). The prototype is the
 shell scripts in `crates/filia-sandbox/vm/`; the Rust backend follows once the setup is settled.
@@ -34,7 +36,7 @@ analysis host never needs internet access or a container engine.
 
 | | Bundle host (online) | Analysis host (offline) |
 |---|---|---|
-| Purpose | builds the guest image from Ubuntu packages, writes one bundle file | installs the bundle, runs the VMs |
+| Purpose | builds the guest images from Arch Linux packages (pinned archive date), writes one bundle file | installs the bundle, runs the VMs |
 | Needs | Docker (with buildx) or Podman, e2fsprogs ≥ 1.47.1, tar, internet | KVM, QEMU, bubblewrap, e2fsprogs, python3, util-linux, newuidmap, systemd, tcpdump, coreutils, tar |
 | Scripts | `setup-analysis-host.sh --role bundle`, `bundle-image.sh` | `setup-analysis-host.sh --role analysis`, `host-check.sh`, `install-image.sh`, `run-one.sh` |
 
@@ -95,17 +97,28 @@ crates/filia-sandbox/vm/bundle-image.sh 0.1 /path/to/out
 # sha256: <hash>      <- note it, compare it on the analysis host
 ```
 
-It builds two images from Ubuntu 24.04 packages and writes one uncompressed tar (≈ 1.2 GB):
+It builds two images from **Arch Linux** packages, pinned to one day of the Arch Linux Archive
+(`ARCHIVE_DATE` in the recipes, now 2026/12/16: the same recipe gives the same packages), and
+writes one uncompressed tar (≈ 3.2 GB) of eight files:
 
-* `rootfs.ext4` and `vmlinuz`: the **sample image** (`vm/Dockerfile`): the same programs as the
-  container image, an Ubuntu kernel, iproute2 and FILia's own init (`vm/init`, PID 1 of every
-  VM); about 0.9 GB, 340 packages;
-* `sink.ext4` and `sink-vmlinuz`: the **sink image** (`vm/Dockerfile.sink`): only a kernel,
-  iproute2, nftables, dnsmasq, python3-minimal and the sink's scripts; about 0.26 GB, 119
-  packages, most of it kernel modules;
-* `MANIFEST`: version, build date and engine, both kernels, a hash of the recipes, and every
-  package of both images with its version (for review and for reproducing the images);
-* `SHA256SUMS`: of the five files above.
+* `rootfs.ext4`, `vmlinuz`, `initrd`: the **sample image** (`vm/Dockerfile`): the programs people
+  open files with (7-Zip, unrar, libarchive/bsdtar, unzip, poppler, ffmpeg, ImageMagick, ExifTool,
+  libjpeg-turbo), bpftrace for the sensor, FILia's init (`vm/init`, PID 1 of every VM) and its
+  test programs; about 2.4 GB, of which about 0.5 GB is bpftrace's LLVM/clang (goes with the
+  Rust sensor, section 9);
+* `sink.ext4`, `sink-vmlinuz`, `sink-initrd`: the **sink image** (`vm/Dockerfile.sink`): only the
+  kernel, iproute2, nftables, dnsmasq, python and the sink's scripts; about 0.76 GB;
+* `MANIFEST`: version, build date and engine, per image the kernel and the archive date, a hash
+  of the recipes, and every package of both images with its version;
+* `SHA256SUMS`: of the seven files above.
+
+Every recipe leaves its kernel at `/boot/filia-vmlinuz` and an initramfs at
+`/boot/filia-initrd.img` (the contract that lets a Debian recipe replace the Arch one later).
+The initramfs is FILia's own (`vm/mkinitcpio-filia.conf`: virtio, ext4, overlay; no udev), and
+each image keeps **only the kernel modules it loads** (sample: the boot modules and overlay;
+sink: those plus netfilter): a guest that gains root finds nothing else to load. The build
+checks that every kept module still resolves. The bundle host needs Docker Hub
+(`archlinux:base`) and `archive.archlinux.org`.
 
 Move the file to the analysis host (removable media or a one-way transfer) and:
 
@@ -131,7 +144,8 @@ DEBUG=1 KEEP=1 crates/filia-sandbox/vm/run-one.sh x.zip unzip zip   # kernel log
 
 Options: `UIDSLOT=n` runs QEMU as host uid *subordinate base + n − 1* (the Rust pool gives each
 parallel VM its own slot), `LIMITS=0` drops the systemd scope, `VIEW=usr` shows QEMU all of
-`/usr` instead of its own files only, `MACHINE=q35` for comparison.
+`/usr` instead of its own files only, `MACHINE=q35` for comparison, `TRACE=strace` the old trace
+instead of the eBPF sensor, `NET=0` no network card (diagnosing only: the network is always on).
 
 One run, outside in:
 
@@ -150,11 +164,13 @@ One run, outside in:
    only (no netlink, packet, vsock or `AF_ALG`).
 5. **QEMU's own seccomp filter** (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
 6. **A minimal machine:** `microvm` (no PCI, no firmware beyond qboot), no default devices, no
-   network card, no USB, no display, VT-x hidden; four virtio disks and three virtio consoles.
+   USB, no display, VT-x hidden; four virtio disks, three virtio consoles and one network card
+   that leads only to the sink (section 7).
 7. **Inside:** FILia's init mounts the read-only root with an overlay whose upper layer is the
-   scratch disk, copies the sample in from its raw disk, runs the program as uid 1000 under
-   strace, writes the extraction folder as tar onto the results disk and powers off. Every VM is
-   used once.
+   scratch disk (`/tmp` included: there is no tmpfs the program could write unseen), copies the
+   sample in from its raw disk, starts the **eBPF sensor** as root, then the program as uid 1000,
+   writes the extraction folder as tar onto the results disk and powers off. Every VM is used
+   once.
 
 | Disk / channel | Direction | Content |
 |---|---|---|
@@ -162,18 +178,55 @@ One run, outside in:
 | vdb | read-only | the sample, raw bytes (length on the kernel command line) |
 | vdc | written by the guest | scratch: the overlay's upper layer, i.e. every file the run wrote anywhere |
 | vdd | written by the guest | results: the extraction folder as a tar stream |
-| hvc0 | guest → host | control lines `FILIA:` from init (root only) and kernel messages |
-| hvc1 | guest → host | the strace log |
+| hvc0 | guest → host | control lines `FILIA:` from init and kernel messages (root only) |
+| hvc1 | guest → host | the sensor's events (root only) |
 | hvc2 | guest → host | the program's own output |
 
-The host never mounts a disk the guest wrote. The results disk is read as a tar stream (in the
-Rust version by FILia's own tar reader); the scratch disk is kept for a user-space ext4 reader
-(next step). Control lines come on a channel the program cannot write to, so a sample cannot
-fake the end of its run.
+The host never mounts a disk the guest wrote. Control and sensor lines come on channels the
+program cannot write to, so a sample can neither fake the end of its run nor forge or silence
+the trace.
+
+### 6.1 What a run reports, and the baseline
+
+After the VM is gone, three reports turn the run into **items** (one line each, paths
+normalised: `/proc/<pid>`, numbers and random names become `#`), and the baseline removes what
+the program always does:
+
+| Report | Reads | Items |
+|---|---|---|
+| `trace-report.sh` | the sensor's events (`vm/sensor.bt`, bpftrace, root in the guest: the program can neither see nor stop it) | `exec`, `net-connect`/`net-socket`/`net-sendto`, `call` (ptrace, unshare, setns, mount, bpf, memfd_create, module loading, io_uring, userfaultfd, perf, keyrings, setuid family, capset, prctl), `crash signal-N`, `exec-memory` (anonymous executable memory), `link`, `rename`, `unlink`, `setid`, `open-write` outside the extraction folder, `open-sensitive` (`/etc/shadow`, `.ssh`, `/proc/*/mem`, …) |
+| `scratch-report.sh` | the scratch disk's `upper/`, with `debugfs` in user space (read-only "catastrophic" mode) in bubblewrap with the seccomp filter | `fs-write` anywhere outside the extraction folder, `fs-delete` (overlay whiteouts), `fs-link PATH -> TARGET`, `fs-canary` (`.bashrc`, `.profile`, `.ssh/`, autostart, `.local/bin`, Desktop, Windows Startup), `fs-home`, `fs-tmp`, `fs-opaque` |
+| `net-report.sh` | both captures and the sink's logs (section 7) | `net-dns`, `net-tcp`, `net-udp`, `net-arp`, `net-icmp`, `net-ip6` |
+
+The sensor's **integrity** is checked too: it must say "ready" before the program starts and
+"end" after it, its events carry a sequence number without gaps, and it sends a heartbeat every
+second. A missing start, end or heartbeat, or a gap, is reported as "monitor tampered" (FM-108
+`no-trace`): a sample cannot silence the sensor unnoticed.
+
+**Baseline** (`baseline.sh`, once per installed image, on the analysis host, offline): a VM with
+the test program `mkbenign` makes harmless files with the image's own programs (video: mp4, mkv,
+webm, avi; audio: mp3, wav, flac, ogg; images: jpg, png, gif, webp, tiff, bmp; a PDF; tar, zip,
+7z, tar.gz of them), then every program FILia uses for a type opens every file of that type
+twice. The union of their items per program and type is the baseline
+(`~/.local/share/filia/vm/VERSION.baseline/TOOL-TYPE.items`); real harmless files (the
+evaluation corpus) added to its `samples/` make it better. A run then prints only what is new:
+
+```
+== new this time: 0 (and 9 that open always shows on a jpg file)          <- a harmless JPEG
+== new this time: 2 (and 4 that bsdtar always shows on a tar file)        <- the hostile tar
+  link cfg -> /home/sandbox
+  link up -> ../../../etc/passwd
+```
+
+Test programs in the image (not analysis tools): `netprobe` (phones home, sweeps SMB),
+`fsprobe` (changes a canary, deletes `.profile`, writes `/tmp`, links to `/etc/shadow`, tries
+cron and `/etc/shadow`), `mkbenign` (the baseline's files). `fsprobe` is seen completely by
+both the sensor and the scratch disk.
 
 ## 7. Network runs: a sink VM, both ends of the wire
 
-With `NET=1` the sample VM gets one network card. It leads to nothing but a **sink**: a VM that
+**The network is always on** (owner, 17 Dec 2026): every sample VM gets one network card, so
+any traffic is recorded. It leads to nothing but a **sink**: a VM that
 pretends to be the whole internet and the local network. Every attempt to reach out, look up a
 name or scan the network shows what it wants, and is recorded on both ends of the wire by QEMU,
 outside both guests. Nothing reaches the host's network stack.
@@ -209,8 +262,8 @@ outside both guests. Nothing reaches the host's network stack.
 
 ```sh
 crates/filia-sandbox/vm/sink-pool.sh start 4        # one long-running sink with 4 slots (≈ 3 s)
-NET=1 crates/filia-sandbox/vm/run-one.sh some.pdf open pdf      # uses it: SINK=shared
-NET=1 SINK=own crates/filia-sandbox/vm/run-one.sh some.pdf open pdf   # a sink VM of its own
+crates/filia-sandbox/vm/run-one.sh some.pdf open pdf            # uses it: SINK=shared
+SINK=own crates/filia-sandbox/vm/run-one.sh some.pdf open pdf   # a sink VM of its own
 crates/filia-sandbox/vm/sink-pool.sh status | maintain | stop
 ```
 
@@ -264,7 +317,8 @@ QEMU stream server accepts the next sample after the previous one disconnected; 
 ## 8. Measurements
 
 First test host: a VM (nested KVM) on a Xeon E5-2630 (Sandy Bridge, 2012), 10 vCPUs, 31 GB;
-QEMU 11.1.4, guest kernel Ubuntu 6.8.0-155, 1 vCPU and 1 GiB per guest; a small zip opened by
+QEMU 11.1.4, guest kernel Ubuntu 6.8.0-155 (the first image; Arch since 18 Dec 2026, below),
+1 vCPU and 1 GiB per guest; a small zip opened by
 bsdtar, everything included (disks made, QEMU started, boot, run, results, teardown). Nested
 numbers: relative only, bare metal will be faster.
 
@@ -274,6 +328,18 @@ numbers: relative only, bare metal will be faster.
 | **microvm** (`pit=off,pic=off`) | **0.9 s** | **2.34 s** | 0.53 s | **0.29 s** | 0.25 s |
 | **microvm, fully hardened** (scope, own host uid per VM, both seccomp filters, narrowed view) | 1.2 s | **3.01 s** | | **0.38 s** | 0.27 s |
 | for comparison: Docker/runc container (build machine, SANDBOX.md) | – | 0.43 s | 0.21 s | | |
+
+**Arch guests** (kernel 7.3.8 with FILia's initramfs), everything on: hardening, own host uid
+per VM, network against the shared sink, the three reports and the baseline comparison; a small
+zip opened by bsdtar:
+
+| Trace | Guest boot to init | Per file, one at a time | 4 parallel |
+|---|---|---|---|
+| eBPF sensor (bpftrace, compiles in the guest: ≈ 3 s) | 1.15 s | 7.70 s | 1.98 s |
+| `TRACE=strace` | 1.15 s | 4.28 s | |
+
+The baseline (19 harmless files, 48 runs, 4 at a time) takes about 2 minutes. The sensor's
+start-up is the largest cost now: the precompiled Rust sensor (section 9) removes it.
 
 Findings on the way:
 
@@ -294,26 +360,35 @@ Findings on the way:
 * Hashing the 0.9 GB root image costs about 5 s; it is checked once per batch, not per run.
 * The Ubuntu 6.8 kernel has everything built in that the boot needs (virtio-mmio, virtio-blk,
   ext4, overlayfs, virtio console): no initramfs.
+* Arch: `modprobe --show-depends A B C` resolves only A (the rest are module parameters); the
+  module list needs `-a`. modprobe prints `/lib/modules/…`, `find` sees `/usr/lib/modules/…`:
+  the keep list is normalised, and the build checks that every kept module resolves.
+* Arch: bpftrace needs a writable temporary folder (`TMPDIR=/run`) and `tracefs` mounted;
+  `pacman -Scc --noconfirm` keeps the cache (its question defaults to "no"), so the recipes
+  delete `/var/cache/pacman/pkg` themselves (−0.6 GB).
 * The legacy Docker builder rejects `COPY --chmod` (needs BuildKit, `docker-buildx`); the VM
   recipe avoids it. The container image of `filia sandbox build` still uses it.
 
 ## 9. Open points of the prototype
 
-Done in the hardening round: io_uring and other host-kernel interfaces denied by a second
-seccomp filter, one host uid per VM, QEMU's view narrowed to its own files, memory/task/CPU caps,
-the setup script.
+Done: hardening (io_uring and other host-kernel interfaces denied, one host uid per VM, QEMU's
+view narrowed, caps, setup script); the shared sink with slots; Arch guests pinned to the
+archive with only the needed modules; the eBPF sensor with integrity checks; the scratch disk
+read from the host; the network always on; the baseline.
 
 | Point | Plan |
 |---|---|
+| the sensor is bpftrace: it compiles in the guest (≈ 3 s per run under nested KVM) and brings ≈ 0.5 GB of LLVM/clang into the image | a small precompiled sensor in Rust (`aya`, MIT/Apache-2.0) with the same line protocol |
 | the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
-| the scratch disk is not read yet | a user-space ext4 reader (`ext4-view`, read-only, no unsafe) in a confined process: every file written outside the extraction folder becomes FM-101 |
-| the strace log comes from inside and can be forged | an eBPF sensor as root in the guest with sequenced events and a heartbeat on its own channel |
-| network runs are opt-in (`NET=1`) | decide the default (every run, or files the static checks flag); with the shared sink a network run costs ≈ 1.3 s more than one without |
-| the sink image carries all kernel modules (most of its 0.26 GB) | keep only the netfilter modules it loads |
+| the scratch disk is read with `debugfs` (C, jailed) | a user-space ext4 reader in Rust (`ext4-view`, read-only, no unsafe) in a confined process |
+| the baseline's files come from `mkbenign` only | add real harmless files (the evaluation corpus) to `samples/`; RAR files (no free RAR writer) |
 | the sink's capture runs for its lifetime and is cut per run | the Rust version keeps per-slot captures and rotates them at each reset |
 | the captures have no size guard | a disk guard on the run folder, reported as a finding (no truncation) |
 | TLS: only the first bytes are kept | extract the server name (SNI) in the report; interception stays out (it needs a CA in the guest) |
 | the sink answers TCP; UDP services (NTP, QUIC, SSDP) do not answer | small UDP responders where the corpus shows a benefit |
+| the viewers people use are not in the image yet: VLC (`cvlc`), the Gwenview stack (Qt + KImageFormats, exiv2, libraw), thumbnailers (gdk-pixbuf, ffmpegthumbnailer, evince, totem), browser decoders (dwebp, avifdec, djxl), headless chromium/firefox | add them to the Arch recipe as tools of `open-one`, with their baselines (owner's request, 17 Dec 2026) |
+| a Debian recipe next to the Arch one | same contract (`/boot/filia-vmlinuz`, `/boot/filia-initrd.img`), pinned with snapshot.debian.org |
 | the sample is copied and padded to whole sectors | stream it in (NBD over a socket, or a pipe) |
 | the guest clock comes from the emulated RTC | set it from the host on the kernel command line, then `rtc=off` |
+| Android guests (stock AOSP first) | after the Linux sandbox: plan in `reports/Android integration plan.md` (outside the repository) |
 | Windows guests | later; q35 + OVMF and libguestfs (research report, step 12) |

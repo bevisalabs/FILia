@@ -1,12 +1,14 @@
 #!/bin/sh
 # Summarises one network run (prototype): NET-DIR holds sample.pcap and
 # sink.pcap (both ends of the wire, written by QEMU) and the sink's logs.
-#   net-report.sh NET-DIR
+#   net-report.sh NET-DIR [ITEMS-OUT]
+# ITEMS-OUT gets one item per line for the baseline: net-dns NAME,
+# net-tcp IP:PORT, net-udp IP:PORT, net-arp IP, net-icmp, net-ip6.
 # The captures come from a hostile guest: tcpdump reads them in a jail (no
 # network, no capabilities, FILia's seccomp filter, read-only view). The
 # Rust version reads pcap itself. Every line shown is escaped (cat -v).
 set -eu
-D=$1; HERE=$(cd "$(dirname "$0")" && pwd)
+D=$1; ITEMS=${2:-/dev/null}; HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 python3 -I "$HERE/seccomp-deny.py" "$T/deny.bpf" >/dev/null
 td() { # pcap filter...
@@ -49,6 +51,15 @@ echo "tcp received by the sink (target, first bytes):"
 grep -a '^FILIA-TCP' "$D/sink-tcp.log" 2>/dev/null | while read -r _ _ _ _ _ to len first; do
   printf '  %s %s %s\n' "$to" "$len" "$(python3 -I -c 'import sys; b = bytes.fromhex(sys.argv[1][:120]); print("".join(chr(c) if 32 <= c < 127 else "." for c in b))' "${first#first=}" 2>/dev/null)"
 done | cat -v
+# the items, for the baseline (what this program always does)
+{
+  sed -n 's/.* \(A\|AAAA\|TXT\|MX\|SRV\|PTR\|ANY\|HTTPS\)? \([^ ]*\) .*/net-dns \2/p' "$T/dns"
+  awk '{print $5}' "$T/syn" | sed 's/:$//; s/^\(.*\)\.\([0-9]*\)$/net-tcp \1:\2/'
+  awk '{print $5}' "$T/udp" | sed 's/:$//; s/^\(.*\)\.\([0-9]*\)$/net-udp \1:\2/'
+  sed -n 's/.*who-has \([0-9.]*\).*/net-arp \1/p' "$T/arp" | grep -vx 'net-arp 10.0.2.1'
+  [ -s "$T/icmp" ] && echo net-icmp
+  [ -s "$T/ip6" ] && echo net-ip6
+} 2>/dev/null | sort -u >"$ITEMS"
 # scan heuristics: many targets or ports, ARP for many local addresses
 hosts=$(awk '{print $5}' "$T/syn" | sed 's/\.[0-9]*:$//' | sort -u | wc -l)
 ports=$(awk '{print $5}' "$T/syn" | sed 's/.*\.\([0-9]*\):$/\1/' | sort -u | wc -l)

@@ -63,10 +63,11 @@ start() {
     i=$((i + 1))
   done
   # detached: it outlives this script; the hard limit is its maximum age
-  (EXEC=exec launch "$STATE" "$SLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$mem" $((MAX_AGE + 300))) \
+  (EXEC=exec launch "$STATE" "$SLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" "$mem" $((MAX_AGE + 300))) \
     >"$STATE/qemu.log" 2>&1 </dev/null &
   echo $! >"$STATE/pid"
   i=0; until grep -q '^FILIA:sink ready' "$STATE/control.log"; do
+    grep -q '^FILIA:error' "$STATE/control.log" && { echo "sink failed:" >&2; grep -a '^FILIA:error' "$STATE/control.log" >&2; stop_quiet; exit 1; }
     i=$((i + 1))
     if [ $i -ge 300 ] || ! kill -0 "$(cat "$STATE/pid")" 2>/dev/null; then
       echo "sink did not come up:" >&2; cat "$STATE/qemu.log" "$STATE/control.log" >&2; stop_quiet; exit 1
