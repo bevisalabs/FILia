@@ -44,6 +44,13 @@ updates:
     groups:
       pip-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # sympy (also its latest, 1.14.0) requires mpmath < 1.4, and torch needs
+      # sympy; with --no-deps pip would not catch the conflict. Remove this
+      # entry when a sympy release allows mpmath 1.4 (Dependabot PR #28 was
+      # closed for this reason, 18 Dec 2026)
+      - dependency-name: mpmath
+        versions: [">=1.4"]
 
   - package-ecosystem: github-actions
     directory: /
