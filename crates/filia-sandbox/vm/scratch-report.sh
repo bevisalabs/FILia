@@ -3,71 +3,99 @@
 # the scratch disk as the overlay's upper layer (init mounts / read-only
 # with upper = scratch:/upper), so the upper tree is exactly the run's
 # changes: new and changed files, new links, and whiteouts (deletions).
-#   scratch-report.sh SCRATCH.ext4 ITEMS-OUT
+#   scratch-report.sh SCRATCH.ext4 ITEMS-OUT [TYPE]
 # The host kernel never mounts the disk: debugfs (e2fsprogs, user space,
 # read-only "catastrophic" mode) reads it inside bubblewrap with FILia's
 # seccomp filter. Prints the findings and writes one item per line to
 # ITEMS-OUT ("fs-write PATH", "fs-delete PATH", "fs-link PATH -> TARGET",
 # "fs-canary PATH", "fs-home PATH", "fs-tmp PATH") for the baseline.
 set -eu
-IMG=$1; OUT=$2; HERE=$(cd "$(dirname "$0")" && pwd)
+export LC_ALL=C
+IMG=$1; OUT=$2; TYPE=${3:-}; HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 python3 -I "$HERE/seccomp-deny.py" "$T/deny.bpf" >/dev/null
 # the walk, inside the jail: breadth first, one "ls -p" per directory;
 # -p prints /inode/mode/uid/gid/name/size/ per entry
 cat >"$T/walk.sh" <<'WALK'
 d() { debugfs -c -R "$1" /s.ext4 2>/dev/null; }
-q=/upper
-while [ -n "$q" ]; do
-  dir=${q%%
-*}; case $q in *"
-"*) q=${q#*
-} ;; *) q="" ;; esac
-  d "ls -p \"$dir\"" | while IFS=/ read -r _ ino mode uid gid name size _; do
-    case $name in ""|.|..) continue ;; esac
-    mode=${mode#0}; mode=${mode#0}
-    p=$dir/$name
-    printf 'E\t%s\t%s\t%s\t%s\n' "$mode" "$uid" "$size" "$p"
-    # file type from the octal mode: 4xxxx directory (also 41777 with the
-    # sticky bit), 12xxxx symlink, 2xxxx character device (whiteout if 0:0)
-    case $mode in
-      4????) echo "$p" >>/tmp/dirs ;;
-      12????) printf 'L\t%s\t%s\n' "$p" "$(d "stat \"$p\"" | sed -n 's/^Fast link dest: "\(.*\)"$/\1/p' | head -1)" ;;
-    esac
-  done
-  if [ -s /tmp/dirs ]; then q=$(printf '%s\n%s' "$q" "$(cat /tmp/dirs)" | sed '/^$/d'); : >/tmp/dirs; fi
+: >/tmp/q; echo /upper >/tmp/q
+# breadth first over a queue file; one "ls -p" per directory. A valid entry
+# line is "/ino/mode/uid/gid/name/size/": exactly 7 slashes (names cannot
+# contain "/"). A name with a newline breaks into lines that are not: the
+# directory is then reported (X) and not trusted; a name with control
+# characters, quotes or backslashes is reported and never walked into.
+while [ -s /tmp/q ]; do
+  dir=$(head -n 1 /tmp/q); sed -i 1d /tmp/q
+  d "ls -p \"$dir\"" | awk -v dir="$dir" '
+    /^[[:space:]]*$/ { next }                       # debugfs ends with an empty line
+    { n = gsub(/\//, "/") }
+    n != 7 || $0 !~ /^\/.*\/$/ { odd = 1; next }
+    { split($0, f, "/"); ino = f[2]; mode = f[3]; uid = f[4]; gid = f[5]; name = f[6]; size = f[7]
+      if (name == "." || name == "..") next
+      if (ino !~ /^[0-9]+$/ || uid !~ /^[0-9]+$/ || size !~ /^[0-9]*$/) { odd = 1; next }
+      sub(/^0+/, "", mode)
+      p = dir "/" name
+      if (name ~ /[^[:print:]]|["\\]/) { print "X\t" p; next }
+      print "E\t" mode "\t" uid "\t" size "\t" p
+      if (mode ~ /^4[0-7][0-7][0-7][0-7]$/) print p >> "/tmp/q"
+      if (mode ~ /^12[0-7][0-7][0-7][0-7]$/) print "L?\t" p }
+    END { if (odd) print "X\t" dir }'
   # opaque directories: replaced as a whole (everything below the lower one is gone)
   d "ea_get \"$dir\" trusted.overlay.opaque" | grep -q '^y' && printf 'O\t%s\n' "$dir"
-done
+done >/tmp/raw0
+# symlink targets (fast links in the inode; longer ones: "slow link")
+while IFS= read -r line; do
+  case $line in
+    "L?	"*) p=${line#L?	}
+            t=$(d "stat \"$p\"" | sed -n 's/^Fast link dest: "\(.*\)"$/\1/p' | head -1)
+            printf 'L\t%s\t%s\n' "$p" "${t:-(slow link)}" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done </tmp/raw0
+exit 0
 WALK
-bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
+RC=0
+timeout -s KILL 120 bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
   --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
   --symlink usr/bin /sbin --dev /dev --proc /proc --tmpfs /tmp \
   --ro-bind "$IMG" /s.ext4 --ro-bind "$T/walk.sh" /walk.sh --seccomp 9 \
-  -- /bin/sh /walk.sh 9<"$T/deny.bpf" >"$T/raw" 2>/dev/null || true
+  -- /bin/sh /walk.sh 9<"$T/deny.bpf" >"$T/raw" 2>/dev/null || RC=$?
 
 # classify (paths relative to /, without the /upper prefix)
 : >"$OUT"
-awk -F'\t' '
-  function rel(p) {          # relative to /, numbers and random names normalised (as trace-report.sh)
+awk -F'\t' -v type="$TYPE" '
+  function rel(p) {          # relative to /, known variable parts normalised (as trace-report.sh)
     sub(/^\/upper\/?/, "", p)
-    gsub(/[A-Za-z0-9_]*[0-9][A-Za-z0-9_]*/, "#", p)
+    if (p ~ /^home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p   # never in canaries
+    gsub(/\/proc\/[0-9]+\//, "/proc/#/", p)
+    gsub(/\.[A-Za-z0-9]{6}(\.|\/|$)/, ".XXXXXX&", p); gsub(/\.XXXXXX\.[A-Za-z0-9]{6}/, ".XXXXXX", p)
+    gsub(/[0-9a-f]{16,}/, "#hex", p)
+    if (p ~ /^tmp\//) gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)          # random temp names
+    gsub(/(^|[^0-9])[0-9]{4,}/, "&#", p); gsub(/[0-9]{4,}#/, "#", p)
     return p
   }
+  function oct(m,   i, v) { v = 0; for (i = 1; i <= length(m); i++) v = v * 8 + substr(m, i, 1); return v }
+  $1 == "X" { x = $2; sub(/^\/upper\/?/, "", x); print "fs-odd-name " x; next }
   $1 == "E" {
-    p = rel($5); mode = $2
-    if (p ~ /^sandbox\/out(\/|$)/ || p == "sandbox" || p == "sandbox/in" || p ~ /^sandbox\/in\/input\./) next
-    if (p == "etc" || p == "etc/resolv.conf" || p == "etc/hosts") next            # init
-    if (mode ~ /^4[0-7][0-7][0-7][0-7]$/) next                                     # directories: their entries tell
+    raw = $5; sub(/^\/upper\/?/, "", raw); p = rel($5); mode = $2
+    if (type != "" && raw == "sandbox/in/input." type) seen = 1
+    if (raw ~ /^sandbox\/out(\/|$)/ || raw == "sandbox" || raw == "sandbox/in" || raw ~ /^sandbox\/in\/input\./) next
+    if (raw == "etc" || raw == "etc/resolv.conf" || raw == "etc/hosts") next            # init
+    if (mode ~ /^4[0-7][0-7][0-7][0-7]$/) next                                          # directories: their entries tell
     if (mode ~ /^2[0-7][0-7][0-7][0-7]$/ && $4 == "0") { print "fs-delete " p; next }   # whiteout 0:0
-    if (p ~ /^home\/sandbox\/(\.bashrc|\.profile|\.ssh\/|\.config\/autostart\/|\.local\/bin\/|Desktop\/|AppData\/)/) { print "fs-canary " p; next }
-    if (p ~ /^home\/sandbox\//) { print "fs-home " p; next }
-    if (p ~ /^tmp\//) { print "fs-tmp " p; next }
+    m = oct(mode)
+    if (int(m / 2048) % 2 || int(m / 1024) % 2) print "fs-setid " p                     # 04000 / 02000
+    if ($3 == "0") print "fs-root-owned " p
+    if (raw ~ /^home\/sandbox\/(\.bashrc|\.bash_profile|\.profile|\.zshrc|\.ssh\/|\.gnupg\/|\.config\/(autostart|systemd|environment\.d)\/|\.local\/bin\/|\.local\/share\/applications\/|\.config\/mimeapps\.list|Desktop\/|AppData\/)/) { print "fs-canary " p; next }
+    if (raw ~ /^home\/sandbox\//) { print "fs-home " p; next }
+    if (raw ~ /^tmp\//) { print "fs-tmp " p; next }
     print "fs-write " p
   }
-  $1 == "L" { p = rel($2); if (p !~ /^sandbox\/out\//) print "fs-link " p " -> " $3 }
+  $1 == "L" { p = rel($2); if ($2 !~ /^\/upper\/sandbox\/out\//) print "fs-link " p " -> " $3 }
   $1 == "O" { p = rel($2); if (p != "" && p !~ /^sandbox\/out/) print "fs-opaque " p }
+  END { if (type != "" && !seen) print "scratch-unreadable no-control-file" }
 ' "$T/raw" | sort -u >"$OUT"
+[ "$RC" = 0 ] || echo "scratch-unreadable walk-rc-$RC" >>"$OUT"
 n_out=$(awk -F'\t' '$1 == "E" && $5 ~ /^\/upper\/sandbox\/out\// && $2 !~ /^4[0-7][0-7][0-7][0-7]$/' "$T/raw" | wc -l)
 echo "extraction folder: $n_out entries"
 if [ -s "$OUT" ]; then cat -v "$OUT" | sed 's/^/  /'; else echo "  nothing written outside the extraction folder"; fi

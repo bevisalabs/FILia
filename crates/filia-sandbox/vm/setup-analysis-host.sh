@@ -74,15 +74,16 @@ section "A. Packages (role: $ROLE, distribution: $DISTRO)"
 #   newuidmap       maps the subordinate uid range (shadow / uidmap)
 #   systemd         user scopes with memory, task and CPU limits per VM
 #   tcpdump         reads the packet captures of network runs (jailed)
+#   acl             setfacl: a run's files and sockets for exactly its VM uid
 # Bundle host (online, once per image):
 #   docker+buildx or podman   only as the build tool for the guest image
 #   e2fsprogs >= 1.47.1       mkfs.ext4 -d reads the image's tar
 case $DISTRO in
-  arch)   A="qemu-base bubblewrap e2fsprogs python util-linux shadow systemd tcpdump"; B="docker docker-buildx e2fsprogs"
+  arch)   A="qemu-base bubblewrap e2fsprogs python util-linux shadow systemd tcpdump acl"; B="docker docker-buildx e2fsprogs"
           INSTALL="pacman -S --needed --noconfirm" ;;
-  debian) A="qemu-system-x86 bubblewrap e2fsprogs python3 util-linux uidmap systemd tcpdump"; B="docker.io docker-buildx e2fsprogs"
+  debian) A="qemu-system-x86 bubblewrap e2fsprogs python3 util-linux uidmap systemd tcpdump acl"; B="docker.io docker-buildx e2fsprogs"
           INSTALL="apt-get install -y --no-install-recommends" ;;
-  fedora) A="qemu-system-x86-core bubblewrap e2fsprogs python3 util-linux shadow-utils systemd tcpdump"; B="podman e2fsprogs"
+  fedora) A="qemu-system-x86-core bubblewrap e2fsprogs python3 util-linux shadow-utils systemd tcpdump acl"; B="podman e2fsprogs"
           INSTALL="dnf install -y" ;;
   *) A=""; B=""; INSTALL="" ;;
 esac
@@ -125,6 +126,11 @@ for f in /etc/subuid /etc/subgid; do
                            || do_ usermod --add-subgids "$start-$((start + 65535))" "$FUSER"
   fi
 done
+# the kvm group as a subordinate gid of its own: the VM processes then hold
+# kvm and nothing else (no shared group between VMs, review A2)
+kg=$(getent group kvm | cut -d: -f3)
+if grep -qE "^$FUSER:$kg:1$" /etc/subgid 2>/dev/null; then echo "ok: /etc/subgid: $FUSER:$kg:1"
+else do_ usermod --add-subgids "$kg-$kg" "$FUSER"; fi
 
 # ---------------------------------------------------------------------------
 section "C. /dev/kvm: group kvm, mode 0660"

@@ -16,6 +16,9 @@
 #  4. QEMU's own seccomp filter (-sandbox on, everything denied it allows);
 #  5. a minimal machine: microvm, no default devices, VT-x hidden.
 
+# byte-wise sorting, comparing and matching in every script (comm on the
+# baseline must not depend on the caller's locale)
+export LC_ALL=C
 QEMU=/usr/bin/qemu-system-x86_64
 IMG=${IMG:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/vm/${VERSION:-dev}}
 MACHINE=${MACHINE:-microvm}
@@ -38,19 +41,60 @@ check_slot() {
   [ "$1" -ge 1 ] && [ "$1" -lt "${SUB#*:}" ] || { echo "slot out of range 1..$((${SUB#*:} - 1))" >&2; exit 2; }
 }
 host_uid() { echo $(( ${SUB%:*} + $1 - 1 )); }
+# The group kvm for the VM uids, and nothing else: with a line
+# "USER:<kvm gid>:1" in /etc/subgid (setup-analysis-host.sh writes it) the
+# kvm gid is mapped into the namespace and set as the only supplementary
+# group. Without it the VM processes keep the caller's groups (a warning).
+KVMGID=$(getent group kvm 2>/dev/null | cut -d: -f3)
+KVMIN=$(( ${SUBG#*:} + 1 ))
+GROUPMAP=""; SETGROUPS="--keep-groups"; STRICT_GROUPS=0
+if [ -n "$KVMGID" ] && awk -F: -v u="$(id -un)" -v id="$U" -v g="$KVMGID" \
+     '($1==u||$1==id) && $2==g && $3>=1 {f=1} END {exit !f}' /etc/subgid 2>/dev/null; then
+  GROUPMAP="--map-groups=$KVMIN:$KVMGID:1"; SETGROUPS="--groups=$KVMIN"; STRICT_GROUPS=1
+fi
 # mapped CMD...: runs CMD as root of a namespace where inner 0 is the caller
 # and inner 1.. the subordinate range (to chown files to a slot's uid)
 mapped() {
+  # shellcheck disable=SC2086
   unshare --user --map-users="0:$U:1" --map-users="1:${SUB%:*}:${SUB#*:}" \
-    --map-groups="0:$G:1" --map-groups="1:${SUBG%:*}:${SUBG#*:}" --setgroups allow -- "$@"
+    --map-groups="0:$G:1" --map-groups="1:${SUBG%:*}:${SUBG#*:}" $GROUPMAP --setgroups allow -- "$@"
+}
+# slot_files SLOT FILE...: during a run the VM's own files belong to its uid
+# (0600, plus read for the caller by ACL: inner uid 0 is the caller), so no
+# other VM can touch them; give_back FILE... makes them the caller's again
+# once the VM is gone.
+slot_files() {
+  s=$1; shift
+  [ -n "$s" ] || return 0
+  mapped sh -c 's=$1; shift; chown "$s:$s" "$@" && chmod 0600 "$@" && setfacl -m u:0:r "$@"' filia "$s" "$@"
+}
+give_back() {
+  mapped sh -c 'chown -h 0:0 "$@" && setfacl -b "$@" 2>/dev/null; true' filia "$@"
+}
+# check_limits: the systemd scope (memory, tasks, CPU) is required unless
+# LIMITS=0 is given on purpose (fail closed)
+check_limits() {
+  [ "${LIMITS:-1}" = 1 ] || return 0
+  systemd-run --user --scope --quiet true 2>/dev/null || {
+    echo "no systemd user scope: VMs would run without memory/task/CPU caps (LIMITS=0 to accept that)" >&2; exit 2; }
+}
+# parse_jail BINDS... -- CMD...: a parser of guest-written data, jailed like
+# QEMU (no network, no capabilities, FILia's seccomp filter, /usr read-only)
+parse_jail() {
+  pj=$(mktemp -d); python3 -I "$HERE/seccomp-deny.py" "$pj/deny.bpf" >/dev/null
+  # shellcheck disable=SC2068
+  bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv --setenv LC_ALL C \
+    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+    --dev /dev --proc /proc --tmpfs /tmp --seccomp 9 "$@" 9<"$pj/deny.bpf"
+  rc=$?; rm -rf "$pj"; return $rc
 }
 
 # --- the machine -------------------------------------------------------------
 ISA=off; [ -n "${DEBUG:-}" ] && ISA=on
 case $MACHINE in
-  q35) M="-machine q35,accel=kvm"; BLK=virtio-blk-pci; SER=virtio-serial-pci; NETDEV=virtio-net-pci ;;
+  q35) M="-machine q35,accel=kvm,dump-guest-core=off"; BLK=virtio-blk-pci; SER=virtio-serial-pci; NETDEV=virtio-net-pci ;;
   # microvm must keep its option ROMs: they load the kernel given with -kernel
-  microvm) M="-machine microvm,accel=kvm,pit=off,pic=off,isa-serial=$ISA,rtc=on"
+  microvm) M="-machine microvm,accel=kvm,pit=off,pic=off,isa-serial=$ISA,rtc=on,dump-guest-core=off"
            BLK=virtio-blk-device; SER=virtio-serial-device; NETDEV=virtio-net-device ;;
   *) echo "MACHINE: q35 or microvm" >&2; exit 2 ;;
 esac
@@ -112,18 +156,21 @@ launch() {
   case "$dir$rsrc$ksrc$isrc" in *[[:space:]]*) echo "path with spaces: $dir $rsrc $ksrc $isrc" >&2; return 2;; esac
   if [ -n "$slot" ]; then
     pre="unshare --user --mount --propagation private --map-users=0:$U:1 --map-users=1:${SUB%:*}:${SUB#*:} \
---map-groups=0:$G:1 --map-groups=1:${SUBG%:*}:${SUBG#*:} --setgroups allow -- \
-sh -c 'umask 007; while [ \"\$1\" != -- ]; do mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" || exit 1; shift 2; done; shift; exec \"\$@\"' filia-binds \
+--map-groups=0:$G:1 --map-groups=1:${SUBG%:*}:${SUBG#*:} $GROUPMAP --setgroups allow -- \
+sh -c 'umask 077; while [ \"\$1\" != -- ]; do mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" || exit 1; shift 2; done; shift; exec \"\$@\"' filia-binds \
 $rsrc $dir/root.mnt $ksrc $dir/kernel.mnt $isrc $dir/initrd.mnt -- \
-setpriv --reuid=$slot --regid=$slot --keep-groups --"
+setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
     rsrc=$dir/root.mnt; ksrc=$dir/kernel.mnt; isrc=$dir/initrd.mnt
   fi
   # shellcheck disable=SC2086
   eval "set -- $pre"
+  # a crashing QEMU must not hand guest memory to a core dump
+  ulimit -c 0
   # shellcheck disable=SC2046,SC2086
   ${EXEC:-} timeout -s KILL "$limit" $(scope "$mem") "$@" \
     bwrap \
     --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
+    --unsetenv LC_ALL \
     $ROOTVIEW --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc --tmpfs /tmp \
     --ro-bind "$rsrc" /vm/rootfs.ext4 --ro-bind "$ksrc" /vm/vmlinuz --ro-bind "$isrc" /vm/initrd $BINDS \
@@ -131,10 +178,10 @@ setpriv --reuid=$slot --regid=$slot --keep-groups --"
     -- $QEMU \
       -nodefaults -no-user-config -display none -nic none -no-reboot \
       -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
-      $DBG $M -cpu host,vmx=off,svm=off -smp 1 -m "$mem" \
+      $DBG $M -cpu host,vmx=off,svm=off,pmu=off -smp 1 -m "$mem" \
       -kernel /vm/vmlinuz -initrd /vm/initrd -append "$APPEND" \
       $(disk root /vm/rootfs.ext4 on) $DEVS \
-    9<"$dir/deny.bpf"
+    9<"$dir/deny.bpf" 8>&-
 }
 
 # prepare_dir DIR: the seccomp filter and the mount points launch needs

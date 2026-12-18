@@ -25,7 +25,7 @@ for m in kvm_intel kvm_amd; do
 done
 extra=$(id -Gn | tr ' ' '\n' | grep -vxE "$(id -gn)|kvm" | tr '\n' ' ')
 [ -z "$extra" ] && ok "user $(id -un): groups $(id -Gn)" || warn "user $(id -un) is also in: $extra- every QEMU inherits them; run FILia as a user in group kvm only"
-for t in qemu-system-x86_64 bwrap mkfs.ext4 sha256sum timeout tar python3 unshare setpriv newuidmap newgidmap tcpdump; do
+for t in qemu-system-x86_64 bwrap mkfs.ext4 sha256sum timeout tar python3 unshare setpriv newuidmap newgidmap tcpdump setfacl debugfs; do
   have "$t" && ok "$t: $(command -v "$t")" || bad "$t missing"
 done
 have qemu-system-x86_64 && ok "$(qemu-system-x86_64 --version | head -1)"
@@ -33,6 +33,14 @@ have bwrap && ok "bubblewrap $(bwrap --version | cut -d' ' -f2)"
 v=$(mkfs.ext4 -V 2>&1 | head -1 | sed -n 's/^mke2fs \([0-9.]*\).*/\1/p')
 [ -n "$v" ] && [ "$(printf '%s\n1.47.1\n' "$v" | sort -V | head -1)" = 1.47.1 ] && ok "e2fsprogs $v (can also bundle images)" || ok "e2fsprogs ${v:-?} (enough here; bundling an image needs >= 1.47.1)"
 systemd-run --user --scope --quiet true 2>/dev/null && ok "systemd user scopes (memory, task and CPU caps per VM)" || warn "no systemd user scope: VMs run without memory/task/CPU caps (LIMITS=0)"
+kg=$(getent group kvm | cut -d: -f3)
+if [ -n "$kg" ] && awk -F: -v u="$(id -un)" -v i="$(id -u)" -v g="$kg" '($1==u||$1==i) && $2==g {f=1} END {exit !f}' /etc/subgid 2>/dev/null; then
+  ok "/etc/subgid maps group kvm ($kg): VM processes hold only kvm, none of the caller's groups"
+else
+  warn "/etc/subgid has no line $(id -un):$kg:1: VM processes keep the caller's groups (setup-analysis-host.sh adds it)"
+fi
+t=$(stat -f -c %T "${TMPDIR:-/tmp}" 2>/dev/null)
+[ "$t" = tmpfs ] && warn "TMPDIR (${TMPDIR:-/tmp}) is a tmpfs: the runs' disks are held in RAM and count against the VM's memory cap; set TMPDIR to a real disk (NVMe)" || ok "TMPDIR on ${t:-?}"
 for f in /etc/subuid /etc/subgid; do
   r=$(awk -F: -v u="$(id -un)" -v i="$(id -u)" '$1==u||$1==i {print $2":"$3; exit}' "$f" 2>/dev/null)
   [ -n "$r" ] && ok "$f: $r (one host uid per VM)" || warn "no $f range for $(id -un): VMs share the host uid (setup-analysis-host.sh adds one)"
