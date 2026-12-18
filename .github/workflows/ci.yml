@@ -1,7 +1,17 @@
 name: CI
 on:
+  # a PR branch is built once, by the pull_request event; pushes build only the
+  # long-lived branches (and any branch on demand from the Actions tab)
   push:
+    branches: [dev, main]
   pull_request:
+  workflow_dispatch:
+
+# a newer push to the same PR cancels the run that is still going; runs on
+# dev and main always finish
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -14,7 +24,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Detection rules (submodule detect/)
         uses: ./.github/actions/rules
         with:
@@ -46,7 +56,7 @@ jobs:
       FILIA_SANDBOX_ENGINE: docker
       FILIA_SANDBOX_TESTS: require
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Detection rules (submodule detect/)
         uses: ./.github/actions/rules
         with:
@@ -64,12 +74,12 @@ jobs:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Detection rules (submodule detect/)
         uses: ./.github/actions/rules
         with:
           ssh-key: ${{ secrets.FILIA_DETECT_DEPLOY_KEY }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

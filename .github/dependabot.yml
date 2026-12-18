@@ -1,0 +1,64 @@
+# Version updates, once a week, as pull requests against dev. Minor and patch
+# updates of one ecosystem come as a single grouped PR; a major update gets its
+# own PR. Security updates (Dependabot alerts) are a repository setting and
+# come in addition, as soon as an advisory is published.
+#
+# Before merging, check the rules in AGENTS.md: permissive licences only,
+# Cargo.lock and ui/package-lock.json committed, ui/dist/index.html rebuilt if
+# a UI dependency changes the bundle (CI fails otherwise).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /ui
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      # TypeScript 6 -> 7 (the new native compiler) is deferred (owner,
+      # 18 Dec 2026): svelte-check runs on the TypeScript API, so the major
+      # update needs its own PR and test; remove this entry then
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+
+  # wm-requirements.txt of the sandbox image: pinned by version and SHA-256,
+  # installed with --no-deps, so a bump must keep the constraints of the
+  # packages that depend on it (e.g. sympy 1.14 needs mpmath < 1.4) and list
+  # the hash of the cp314 manylinux x86_64 wheel
+  - package-ecosystem: pip
+    directory: /crates/filia-sandbox/vm
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+
+  # Dockerfile and Dockerfile.sink pin archlinux by digest only; Dependabot
+  # proposes the digest of archlinux:latest. Bump ARCHIVE_DATE in both files
+  # in the same PR, so the base and the packages stay from the same day.
+  - package-ecosystem: docker
+    directory: /crates/filia-sandbox/vm
+    target-branch: dev
+    schedule:
+      interval: weekly
