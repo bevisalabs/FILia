@@ -72,7 +72,8 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 | Video | steganography in the video stream (motion vectors, prediction modes, coefficients) | ❌ | everything | **deliberately not built**: full decode, fragile, no benchmark | – |
 | Audio, video soundtracks | LSB in WAV/FLAC, MP3Stego, echo hiding, ultrasonic beacons (18–20 kHz) | ❌ (audio deferred) | everything | LSB → M5; beacons → a signal rule; MP3 → targeted statistics | easy to medium |
 | All | invisible AI and platform watermarks (SynthID, Meta, TikTok) | ❌ | not detectable offline | **not feasible**: proprietary detectors, no data | – |
-| All | platform markers (Facebook `FBMD`, TikTok `vid:`, C2PA) | metadata is read | not shown as information yet | no, rule with an allow-list | easy |
+| All | platform markers (Facebook `FBMD`, TikTok `vid:`, C2PA, messenger file names): 149 in the [catalogue](docs/PLATFORM-MARKERS.md), privacy first | metadata is read | not shown yet: FILia emits no field-level signals (catalogue section 7) | no, rules on the catalogue data | easy |
+| All | private data about the sender or the receiving account (GPS kept by "send as file", names, ids that resolve to a post) | metadata is read | not reported as privacy yet | no, rules plus a privacy finding kind | easy–medium |
 | PDF | obfuscated or encrypted streams, exploits in fonts and images inside the PDF, data after `%%EOF` | ✅ active content, attachments | what hides below the object level | rules; **M3** structure model | medium |
 | Archives | links out of the folder, zip bombs, nested tricks | ✅ names, container findings, sandbox | rules on the archive structure itself | no, rules | easy |
 
