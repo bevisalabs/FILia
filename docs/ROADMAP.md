@@ -11,9 +11,12 @@ design, and the training plan.
 
 ## 1. Next steps, in order
 
-1. **Run the tests that could not run yet** on the analysis machine with KVM (TESTING.md parts B
-   to E): Kata Containers and its VM cache, the offline proof, HDD-scale scans, static checks on
-   real files. Record the numbers in the report (part L) and in SANDBOX.md.
+1. **Continue the VM sandbox on a newer machine** (state and steps: ANALYSIS-HOST.md section
+   10): set up the host, bundle and baseline, then the Android spike (Phase A; the first test
+   host's CPU was too old for Android), then the Rust backend that replaces the prototype's
+   scripts. The Kata/Docker plan is superseded by jailed single-use KVM guests (decision to be
+   recorded in ARCHITECTURE section 0). The other tests that could not run yet stay: the offline
+   proof, HDD-scale scans, static checks on real files (TESTING.md parts B, D, E).
 2. **Build the evaluation corpus and the detection matrix** (TESTING.md part KD; script
    `eval/matrix.py` in filia-detect-train). It decides every later step: which components stay
    (static rules, bitstream checks, YARA, sandbox, each model).

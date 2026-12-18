@@ -1,0 +1,21 @@
+#!/bin/bash
+# FILia spike wrapper, used via launch_cvd --qemu_binary_dir=/opt/qemu-wrap.
+# Logs the full QEMU command line (A.2.3) to /out/qemu/, and if /out/qemu/pcap.on
+# exists adds a filter-dump per user-mode netdev (A.2.9 in slirp mode).
+REAL=/cf/bin/x86_64-linux-gnu/qemu/qemu-system-x86_64
+D=/out/qemu
+extra=()
+case " $* " in
+  *" -version "*|*" --version "*|*" -help "*|*" -machine help "*) exec "$REAL" "$@" ;;
+esac
+if mkdir -p "$D" 2>/dev/null; then
+  ts=$(date +%Y%m%d-%H%M%S.%N)
+  { printf '%q ' "$REAL" "$@"; echo; } > "$D/cmdline-$ts.txt"
+  if [ -e "$D/pcap.on" ]; then
+    for n in hostnet0 hostnet1 hostnet2 hostnet3; do
+      case " $* " in *"id=$n,"*|*"id=$n "*) extra+=(-object "filter-dump,id=fd-$n,netdev=$n,file=$D/$n-$ts.pcap") ;; esac
+    done
+  fi
+  [ ${#extra[@]} -gt 0 ] && printf '%q ' "${extra[@]}" >> "$D/cmdline-$ts.txt"
+fi
+exec "$REAL" "$@" "${extra[@]}"

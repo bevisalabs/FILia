@@ -1,0 +1,3 @@
+[04:11:17] step resources
+[04:17:22] cleanup: stop_cvd, remove container filia-android-cf-20261218-041113
+[04:17:24] report: ~/.cache/filia-android/results/20261218-041113/report.md (exit 130)
