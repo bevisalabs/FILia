@@ -73,7 +73,7 @@ RUN ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 # SHA-256 (wm-requirements.txt; torch from PyTorch's CPU index), and the BCH
 # error correction of Adobe TrustMark (datalayer.py, bchecc.py, MIT) from its
 # pinned sdist. No weights: those come with `filia models bundle` and reach
-# the guest on the read-only models disk. About +1.4 GiB, of which torch
+# the guest on the read-only models disk. About +1.5 GiB, of which torch
 # 0.9 GiB (Video Seal, Stable Signature); WM_TORCH=0 leaves torch out.
 ARG WM_TORCH=1
 ARG TRUSTMARK_SDIST=https://files.pythonhosted.org/packages/53/41/32e84596af94e8696c55060d55eb9eed9d99722a673d12212a1c0c4ef1d2/trustmark-0.9.2.tar.gz

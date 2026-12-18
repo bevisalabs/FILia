@@ -326,8 +326,8 @@ opened). On the host, `wm-report.py` reads those lines in the parser jail (known
 printable ASCII, lengths capped) and adds `watermark-detected ID` to the run's items. The image
 recipe adds a venv of PyPI wheels pinned by version and SHA-256 (`vm/wm-requirements.txt`:
 numpy, Pillow, PyWavelets, opencv-python-headless, onnxruntime; torch from PyTorch's CPU index)
-and TrustMark's BCH code from its pinned sdist: **+1.4 GiB** in the image (rootfs.ext4 3.76 →
-5.12 GiB), 0.9 GiB of it PyTorch.
+and TrustMark's BCH code from its pinned sdist, byte-compiled: **+1.5 GiB** in the image
+(rootfs.ext4 3.76 → 5.28 GiB; the venv 1.4 GiB, 0.9 GiB of it PyTorch).
 
 **Findings.** A detected watermark is neutral information while only its presence is known. When
 a payload is decoded, the line carries the bits (and for TrustMark the text, if it is text) and
@@ -346,6 +346,16 @@ images, kept outside git; unmarked controls from the same generator; all seven d
 | `sdxl-dwtdct.png`, `sdxl-dwtdct-q95.jpg` | DWT-DCT SDXL payload | detected, 100 % / 94 % |
 | `videoseal.png`, `videoseal-q90.jpg` | Video Seal 1.0, random 256 bits | detected, confidence 10.7 / 5.7 (bits as embedded, a few flipped by JPEG) |
 | `control-1.png` … `control-4.webp`, `control-video.mp4` (ffmpeg testsrc2) | none | every detector quiet; Stable Signature `bits-only` as always |
+
+The same in the VM (`VERSION=wmq2 run-one.sh FILE watermark TYPE`, image built from this recipe,
+models installed with `filia models install` from a real `filia models bundle`; the six
+permissive detectors): `trustmark-q-video.mp4` Q detected (11.6, text `filia03`, three sampled
+frames), `sdxl-dwtdct-q95.jpg` DWT-DCT detected (94 %), `videoseal-q90.jpg` Video Seal detected
+(5.7), `trustmark-q-q90.jpg` Q detected (10.3) and `trustmark-p.png` P detected (7.4, text
+`filia01`), both with all seven detectors (Stable Signature 222 s); `control-1.png` and
+`control-video.mp4` all quiet. Every run complete (`ready start exit done`), no survivors, the
+detectors wrote nothing outside `/tmp` and made no network attempt. 30–60 s per run with six
+detectors (boot about 1.5 s).
 
 What this run taught: **TrustMark's BCH check alone is not a presence test.** Without the
 confidence gate it "found" a mark on 3 of 13 unmarked images and frames (Q on `control-4.webp`
