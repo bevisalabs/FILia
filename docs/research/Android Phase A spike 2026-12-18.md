@@ -382,3 +382,40 @@ few minutes; giving the guest its Ethernet card to the sink is the first thing t
 **Consequences for the reader:** FILia's ext4 reader must handle casefold, quota, project quota
 and the `verity` feature (plan 6.3; turning them off would need `mke2fs` options in the data image
 the bundle step creates, which is possible but changes the guest's behaviour).
+
+## 14. Follow-up: the phone scenario (simulated mobile connection into the sink)
+
+Owner, 18 Dec 2026: a preconfigured guest near a real phone, with a simulated Wi-Fi or mobile
+connection that catches every attempt. Built with the **mobile** connection (`spike.sh phone`,
+prepared image from section 13, ext4, QEMU, files in RAM):
+
+* Cuttlefish's modem simulator presents its carrier ("Android Virtual Operator", `NR_SA`, APN
+  `akcell.mobi`); its data card (`hostnet0`, `buried_eth0` in the guest) is wired straight to a
+  FILia sink slot (`-netdev stream`). Ethernet and the third card are **dead** (an isolated QEMU
+  hub port: link up, nothing behind it): a phone has no Ethernet. Android's defaults stay
+  (Private DNS automatic, portal check, NTP); preconfiguration only sets time zone and screen.
+* Android keeps the carrier's addresses (192.168.144.2/30, gateway .1, DNS 8.8.8.8). Overriding
+  them failed: `--extra_bootconfig_args` `:=` lines land **before** Cuttlefish's defaults, the
+  kernel rejects the whole bootconfig ("Value is redefined") and Android boots into recovery;
+  `androidboot.*` on the kernel command line lose against the bootconfig. The **sink adapts**
+  instead (two changes in `vm/sink`, ANALYSIS-HOST section 7): extra sample addresses per slot
+  (`SINK_SAMPLE_IPS=192.168.144.2`, the sink is then the gateway), and UDP/TCP port 53 to **any**
+  address redirected to the slot's dnsmasq, so hard-coded resolvers like 8.8.8.8 are answered.
+  Without the second change the phone's DNS reached no listener.
+
+20 min, the 12 trigger files after 5 min (8.5 min for all of them):
+
+| | |
+|---|---|
+| boot | 78 s |
+| mobile link | LTE/NR connected the whole time, primary network |
+| system_server restarts | **0** in 20 min (the restart after ≈ 7 min of section 13 happens only without any network) |
+| DNS at the sink (from 192.168.144.2 to 8.8.8.8) | www.google.com 21, connectivitycheck.gstatic.com 21, play.googleapis.com 5, time.android.com 4 |
+| TCP at the catch-all | 22 × port 80 (`GET /generate_204` 16, `GET /gen_204` 6), 11 × 443 (TLS ClientHello), 1 × DoT 8.8.8.8:853 |
+| dead Ethernet | 1 frame from the guest |
+| host wire (all interfaces, 593 DNS/DoT/NTP/mDNS packets) | **0** of the guest's names |
+| triggers while online | same readers per file as offline (section 5); no file made a network attempt of its own |
+
+This is the baseline of a quiet phone ("always" list): those four names, the two portal URLs,
+TLS 443, DoT 853, NTP. Wi-Fi is the next variant: Cuttlefish's `virt_wifi` (`androidboot.wifi_impl`)
+or the OpenWRT access point VM; not tried yet.
