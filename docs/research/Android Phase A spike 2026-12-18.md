@@ -505,6 +505,16 @@ The host's own QEMU (11.1.4) lacks `virtio-gpu-pci` until `qemu-hw-display-virti
 installed (Arch splits it from `qemu-hw-display-virtio-gpu`); until then the host package's QEMU
 10.2.90 runs on the host as is (`QEMU=…`, `QEMU_SHARE=…`).
 
+**Saved state and the Cuttlefish launcher: not usable.** Restoring the tar into a new runner and
+launching with `--resume=true` boots, but `/data` has no filesystem ("invalid magic" on the
+userdata device): Cuttlefish's resume path recreates the overlay that holds all of Android's writes,
+system_server then crash-loops (zygote restarted ≈ 300 times in 6 min), with host or guest security
+HALs alike. **Decision for the prototype:** Cuttlefish only assembles and seasons (offline, bundle
+step); every run from the saved state uses the own launcher, which boots the saved disks directly.
+The phone scenario with a mobile link (modem simulator) therefore still needs a fresh Cuttlefish
+boot; under the own launcher the phone has Wi-Fi only until the modem simulator is started
+standalone like the sensors simulator.
+
 Not done yet: the own launcher inside FILia's jail (bubblewrap, seccomp, uid slot), the mobile
 link without the modem simulator (none under the own launcher: Wi-Fi only), the trigger step on
 the own launcher (kprobes over the console), a seasoned `vb` variant with `BT_OFF=1`.
