@@ -86,6 +86,13 @@ x()  { docker exec -u cvd -e HOME=/work -e ANDROID_HOST_OUT=/work/hostout -e AND
 xr() { docker exec -u root "$C" "$@"; }
 adb() { x timeout 120 /cf/bin/adb ${SERIAL:+-s "$SERIAL"} "$@"; }
 sh_() { adb shell "$*"; }
+# adb root restarts adbd: wait until the shell is root again (no fixed sleep)
+become_root() {
+  adb root >/dev/null 2>&1; local i
+  for i in $(seq 1 30); do
+    reattach; [ "$(sh_ 'id -u' 2>/dev/null | tr -d '\r')" = 0 ] && return 0; sleep 1
+  done
+}
 # Cuttlefish (cvd 1.60) does not attach the container's adb server by itself: the
 # device listens on 127.0.0.1:6520 (+N per instance) through socket_vsock_proxy.
 # Re-run after every boot and after `adb root` (adbd restarts, the TCP link drops).
@@ -148,8 +155,8 @@ boot() {
     local left=$(( BOOT_TIMEOUT + ${t0%.*} - $(date +%s) )) ok=0
     while [ $left -gt 0 ]; do
       [ "$(sh_ getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { ok=1; break; }
-      sleep 5; left=$((left-5))
-      [ $((left % 60)) -lt 5 ] && reattach
+      sleep 1; left=$((left-1))
+      [ $((left % 30)) = 0 ] && reattach
     done
     [ $ok = 1 ] || BOOT_RC=99
   fi
@@ -321,7 +328,7 @@ SAMPLES="${SAMPLES:-sample.png:image/png sample.webp:image/webp sample.heic:imag
 step_triggers() {    # A.2.5
   rep "## A.2.5 Triggers"; note_load
   ensure_up trig || { rep "boot failed"; return; }
-  adb root >/dev/null; sleep 5; reattach
+  become_root
   # Who reads each file: kprobes with BTF-typed arguments (CONFIG_PROBE_EVENTS_BTF_ARGS)
   # on vfs_read, vfs_iter_read and do_mmap, filtered on the file name, in a private
   # tracing instance that records the tgid. This also sees parsers that only get an fd
@@ -343,10 +350,10 @@ step_triggers() {    # A.2.5
     # phase 1: media scan
     trace_on
     sh_ "content call --uri content://media/external/file --method scan_file --arg '$p'" >/dev/null 2>&1
-    sleep 8; trace_off "$n" scan
-    local k; for k in 1 2 3 4 5 6; do   # the scan can take a while on a nested guest
+    settle 20; trace_off "$n" scan
+    local k; for k in $(seq 1 30); do   # the scan can take a while on a nested guest
       id=$(sh_ "content query --uri content://media/external/file --projection _id --where \"_display_name='$n'\"" 2>/dev/null | tr -d '\r' | grep -oE '_id=[0-9]+' | head -1 | cut -d= -f2)
-      [ -n "$id" ] && break; sleep 5; done
+      [ -n "$id" ] && break; sleep 1; done
     # phase 2: thumbnail through MediaProvider (what a gallery or file manager triggers)
     case "$mime" in image/*) tu="images/media/$id/thumbnail" ;; video/*) tu="video/media/$id/thumbnail" ;;
                     audio/*) tu="audio/media/$id/albumart" ;; *) tu="" ;; esac
@@ -354,14 +361,14 @@ step_triggers() {    # A.2.5
     if [ -n "$tu" ] && [ -n "$id" ]; then
       trace_on
       th=$(sh_ "content read --uri content://media/external/$tu > /data/local/tmp/thumb.bin; echo rc=\$? bytes=\$(stat -c %s /data/local/tmp/thumb.bin)" 2>&1 | tr -d '\r' | tail -1)
-      sleep 5; trace_off "$n" thumb
+      settle 10; trace_off "$n" thumb
     fi
     # phase 3: VIEW intent
     h=$(sh_ "cmd package query-activities --brief -a android.intent.action.VIEW -t '$mime' -d content://media/external/file/${id:-0}" 2>/dev/null | tr -d '\r' | grep '/' | sed 's/^ *//' | tr '\n' ' ')
     trace_on
     am=$(sh_ "am start -W -a android.intent.action.VIEW -t '$mime' --grant-read-uri-permission -d content://media/external/file/${id:-0}" 2>&1 | tr -d '\r' | grep -E 'Status|Error' | tr '\n' ' ' | head -c 80)
-    sleep 15; trace_off "$n" view
-    sh_ 'input keyevent KEYCODE_HOME' >/dev/null 2>&1; sleep 4
+    settle 20 3; trace_off "$n" view   # playback can start a moment after the activity
+    sh_ 'input keyevent KEYCODE_HOME' >/dev/null 2>&1
     sh_ 'logcat -d -b all' > "$OUT/raw/logcat-$n.txt" 2>&1
     avc=$(grep -c 'avc:  *denied' "$OUT/raw/logcat-$n.txt")
     rep "| $n | ${id:-none} | $(readers "$n" scan) | ${tu:+$th, }$( [ -n "$tu" ] && readers "$n" thumb) | ${h:-none} | ${am:-?} $(readers "$n" view) | $avc |"
@@ -370,6 +377,16 @@ step_triggers() {    # A.2.5
   rep ""; rep "Readers = processes (tgid -> name) that read or mmapped the file in that phase, with event counts; raw traces in raw/trace-<file>-<phase>.txt, logcat in raw/logcat-<file>.txt."
   rep "Parser hints in logcat (extractor/codec/ImageDecoder/pdf):"
   grep -hoE '(MediaProvider|ModernMediaScanner|MediaExtractor|[A-Za-z]*Extractor|Codec2|C2[A-Za-z]+|CCodec|ImageDecoder|HeifDecoder|SkCodec|pdfium|PdfRenderer|Documents[A-Za-z]*)' "$OUT"/raw/logcat-sample* 2>/dev/null | sort | uniq -c | sort -rn | head -30 | code
+}
+# phases end when the trace is quiet, not after fixed sleeps:
+# settle MAX [QUIET]: return once the trace line count is unchanged for QUIET checks (1 s apart)
+settle() {
+  local max=$1 quiet=${2:-2} last=-1 same=0 t=0 n
+  while [ $t -lt "$max" ]; do
+    n=$(sh_ 'wc -l < /sys/kernel/tracing/instances/fsp/trace' 2>/dev/null | tr -d '\r ')
+    if [ "$n" = "$last" ]; then same=$((same + 1)); [ $same -ge "$quiet" ] && return 0; else same=0; last=$n; fi
+    sleep 1; t=$((t + 1))
+  done
 }
 trace_on()  { sh_ 'cd /sys/kernel/tracing/instances/fsp && echo > trace && echo 1 > events/fsp/enable' >/dev/null 2>&1; }
 trace_off() { # file phase
@@ -398,7 +415,7 @@ PY
 step_crash() {       # A.2.6
   rep "## A.2.6 Crash pipeline"; note_load
   ensure_up crash || { rep "boot failed"; return; }
-  adb root >/dev/null; sleep 5; reattach
+  become_root
   sh_ 'logcat -b crash -c; ls /data/tombstones' > "$OUT/raw/tombstones-before.txt" 2>&1
   local p t k; p=$(sh_ 'pidof media.extractor' | tr -d '\r')
   rep "media.extractor pid: ${p:-none}"
@@ -409,7 +426,7 @@ step_crash() {       # A.2.6
       k=$(sh_ 'cat /data/local/tmp/ctl.pid' | tr -d '\r'); else k=$p; fi
     [ -n "$k" ] || continue
     sh_ "kill -SEGV $k"; local w=0
-    while [ $w -lt 120 ]; do sleep 10; w=$((w+10))
+    while [ $w -lt 120 ]; do sleep 1; w=$((w+1))
       [ "$(sh_ 'ls /data/tombstones | grep -c tombstone_' | tr -d '\r')" -gt "$([ $t = control ] && echo 0 || echo "${ntomb:-0}")" ] && break; done
     ntomb=$(sh_ 'ls /data/tombstones | grep -c tombstone_' | tr -d '\r')
     rep "kill -SEGV $t (pid $k): tombstones after ${w}s: $ntomb"
@@ -419,7 +436,8 @@ step_crash() {       # A.2.6
   rep "crash buffer:"; sh_ 'logcat -d -b crash' 2>&1 | head -30 | code
   rep "crash_dump / DEBUG lines in logcat:"; sh_ 'logcat -d -b all | grep -E "crash_dump|DEBUG  |tombstoned" | head -20' 2>&1 | code
   rep "dropbox:"; sh_ 'dumpsys dropbox | grep -iE "TOMBSTONE|crash|native" | tail -5' 2>&1 | code
-  sleep 10; rep "media.extractor running again as pid: $(sh_ 'pidof media.extractor' | tr -d '\r')"
+  local np=""; for w in $(seq 1 30); do np=$(sh_ 'pidof media.extractor' | tr -d '\r'); [ -n "$np" ] && [ "$np" != "$p" ] && break; sleep 1; done
+  rep "media.extractor running again as pid: $np (after ${w} s)"
   stop_dev
   if [ -n "$OLD_CF" ] && [ -f "$WEBP_POC" ]; then
     rep "### WebP PoC on the old build"
@@ -437,7 +455,7 @@ step_crash() {       # A.2.6
 step_observe() {     # A.2.7
   rep "## A.2.7 Observation"; note_load
   ensure_up obs || { rep "boot failed"; return; }
-  rep "adb root: $(adb root 2>&1 | tr -d '\r')"; sleep 5; reattach
+  become_root; rep "adb root: $(sh_ 'id -u' | tr -d '\r' | sed 's/^0$/root (uid 0)/')"
   sh_ 'id; getenforce; uname -a; ls -l /sys/kernel/btf/vmlinux; ls /sys/kernel/tracing/events/raw_syscalls; ls /sys/kernel/tracing/events/syscalls 2>&1 | head -3; ls /sys/kernel/tracing/events | wc -l; which bpftool strace perfetto simpleperf; ls /sys/fs/bpf | head; grep -c avx2 /proc/cpuinfo; grep -m1 flags /proc/cpuinfo' 2>&1 | code
   adb push /tools/bpf-probe /data/local/tmp/bpf-probe >/dev/null 2>&1
   rep "bpf-probe (minimal BPF tracepoint prog + array map on raw_syscalls/sys_enter), enforcing:"
@@ -464,7 +482,7 @@ step_disk() {        # A.2.8
     has_flag userdata_format && extra+=(--userdata_format=$fmt)
     boot "disk-$fmt" "$VMM" "$CPUS" "$MEM" "${extra[@]}"; s=$BOOT_S; rep "boot rc=$BOOT_RC ${s}s"
     [ $BOOT_RC = 0 ] || continue
-    adb root >/dev/null; sleep 5; reattach
+    become_root
     sh_ 'echo "ro.crypto.state=$(getprop ro.crypto.state) ro.crypto.type=$(getprop ro.crypto.type) metadata=$(getprop ro.crypto.metadata.enabled) fstab_suffix=$(getprop ro.boot.fstab_suffix)"
          grep " /data " /proc/mounts; for f in /vendor/etc/fstab.* /odm/etc/fstab.*; do [ -f $f ] && grep -H "/data " $f; done
          echo "userdata partition: $(readlink -f /dev/block/by-name/userdata)"; dmctl list devices 2>/dev/null | head; dmctl table userdata 2>/dev/null | sed "s/[0-9a-f]\{32,\}/<key>/g"' 2>&1 | tr -d '\r' | code
@@ -476,7 +494,7 @@ step_disk() {        # A.2.8
     { echo "decrypted /data device $dm (control):"; sh_ "grep -a -o -e FILIA_PLAINTEXT_MARKER -e FILIA_MARKER.png $dm | sort | uniq -c"
       echo "raw partition $raw (outside view):"; sh_ "grep -a -o -e FILIA_PLAINTEXT_MARKER -e FILIA_MARKER.png $raw | sort | uniq -c; echo end"; } 2>&1 | tr -d '\r' | code
     # a tombstone to look for from outside
-    sh_ 'sleep 300 </dev/null >/dev/null 2>&1 & p=$!; sleep 1; kill -SEGV $p; sleep 12; ls /data/tombstones | head -3; sync' >/dev/null 2>&1
+    sh_ 'sleep 300 </dev/null >/dev/null 2>&1 & p=$!; sleep 1; kill -SEGV $p; for i in $(seq 1 30); do ls /data/tombstones | grep -q tombstone_ && break; sleep 1; done; sync' >/dev/null 2>&1
     local crypt; crypt=$(sh_ 'getprop ro.crypto.state' | tr -d '\r')
     if [ "$crypt" != encrypted ] && [ "$fmt" = ext4 ]; then
       # outside view 1: the raw partition, pulled through the guest, read with debugfs on the host side
@@ -517,7 +535,7 @@ pcap_read() { docker run --rm --network none -v "$OUT":/out:ro --entrypoint tcpd
 step_netproof() {
   rep "## No path to the internet (proof before the first trigger)"; note_load
   ensure_up proof || { rep "boot failed"; return; }
-  adb root >/dev/null; sleep 5; reattach
+  become_root
   rep "Runner container network (docker --network none):"; xr ip -br addr 2>&1 | code
   rep "VMM netdevs (from the wrapper log):"; grep -ohE -- '-netdev [^ ]+' "$OUT"/qemu/cmdline-*.txt 2>/dev/null | sort -u | code
   rep "Guest view:"; sh_ 'ip -br addr; ip route show table all | grep -v "^local\|^broadcast\|fe80\|ff00" | head -20; getprop | grep -iE "net.dns|dhcp" | head' 2>&1 | code
@@ -560,7 +578,7 @@ step_netsink() {
   capture_start hostcap "port 53 or port 853 or port 123 or port 5353"
   boot netsink "$VMM" "$CPUS" "$MEM"; rep "boot rc=$BOOT_RC ${BOOT_S}s"
   if [ $BOOT_RC = 0 ]; then
-    adb root >/dev/null; sleep 5; reattach
+    become_root
     sh_ 'ip -br addr show eth2; ip route show table all | grep eth2 | head; dumpsys connectivity | grep -E "NetworkAgentInfo|VALIDATED|PARTIAL|CAPTIVE" | head -8' 2>&1 | tr -d '\r' > "$OUT/raw/netsink-guest.txt"
     rep "Guest Ethernet after boot:"; head -20 "$OUT/raw/netsink-guest.txt" | code
     sleep $((NET_MINUTES*60))
@@ -623,7 +641,7 @@ step_phone() {
   boot phone "$VMM" "$CPUS" "$MEM" ${PHONE_FLAGS[@]+"${PHONE_FLAGS[@]}"}; rep "boot rc=$BOOT_RC ${BOOT_S}s"
   if [ $BOOT_RC = 0 ]; then
     start=$(date +%s)
-    adb root >/dev/null; sleep 5; reattach; preconfigure
+    become_root; preconfigure
     rep "Preconfiguration (private_dns_mode, captive_portal_mode as found):"; code < "$OUT/raw/preconfigure.txt"
     sh_ 'ip -br addr | grep -vE "DOWN|^lo|dummy"; ip route show table all | grep -E "default|10.0.2" | head -6; getprop gsm.operator.alpha; getprop gsm.network.type; getprop ro.boot.ril_ipaddr; getprop ro.boot.ril_dns' 2>&1 | tr -d '\r' > "$OUT/raw/phone-guest.txt"
     rep "Guest network after boot:"; code < "$OUT/raw/phone-guest.txt"
