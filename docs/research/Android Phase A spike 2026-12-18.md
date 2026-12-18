@@ -277,10 +277,12 @@ there (0).** The no-internet check of section 2 ran again before phase 1 with th
 | Triggers reach native parsers | extractor, codec, ImageDecoder, pdfium for each type | some types only | none without the UI | extractor + codec (video, audio, HEIC/AVIF), ImageDecoder (images) without UI; **pdfium not reached**, ZIP not opened, no VIEW for MKV/PDF/ZIP | **Conditional**: PDF needs the helper app (PdfRenderer) |
 | Crash visible | tombstone + crash buffer | – | not visible | both, ≤ 10 s, plus dropbox | **Go** |
 | Host daemons | only ones that can live in the guest | modem needed but stub-able | WebRTC/display mandatory | modem, Wi-Fi, BT, audio, secure_env optional; no WebRTC under QEMU; only the launcher's kernel-log monitor and vsock/adb plumbing | **Go** |
-| CPU | guest fine | host tools fail, not needed in B | guest needs AVX2 | guest userland is x86-64-v3 (MOVBE, BMI2, AVX2); fine on Broadwell, impossible on Sandy Bridge | **Requirement**: analysis hosts must be Haswell or newer |
+| CPU | guest fine | host tools fail, not needed in B | guest needs AVX2 | guest userland is x86-64-v3 (MOVBE, BMI2, AVX2); fine on Broadwell, impossible on Sandy Bridge | **Requirement, decided by the owner (18 Dec 2026)**: Intel Haswell or newer, or AMD Excavator/Zen or newer |
 
-**Recommendation: go to Phase B**, with these conditions: analysis hosts are Haswell or newer;
-PDF coverage comes from the helper app; per-run files in RAM.
+**Recommendation: go to Phase B**, with these conditions: PDF coverage comes from the helper app;
+per-run files in RAM. **Owner decision, 18 Dec 2026:** Android analysis hosts need an x86-64-v3
+CPU, Intel Haswell or newer or the AMD equivalent (Excavator, Zen or newer). The go/no-go itself
+is pending.
 
 ## 10. What Phase B must change, from these results
 

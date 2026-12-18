@@ -73,8 +73,10 @@ per-run `super.img` copy; MediaProvider scan and thumbnails reach the extractor,
 ImageDecoder without UI, **pdfium is not reached** (needs the helper app); tombstones and the crash
 buffer are visible; every Cuttlefish host daemon except the launcher's own plumbing is optional;
 userdata is unreadable from outside (metadata encryption plus FBE), so Phase B must turn both off;
-the guest userland needs x86-64-v3 (Haswell or newer). Conditions: Haswell+ analysis hosts, PDF via
-the helper app, per-run files in RAM. Report: [docs/research/Android Phase A spike 2026-12-18.md](research/Android%20Phase%20A%20spike%202026-12-18.md).
+the guest userland needs x86-64-v3. Conditions: PDF via the helper app, per-run files in RAM.
+**Decided (owner, 18 Dec 2026): an analysis host for Android guests must have an x86-64-v3 CPU
+(MOVBE, BMI2, AVX2): Intel Haswell or newer, or AMD equivalent (Excavator, Zen or newer).** The
+go/no-go for Phase B itself is still pending. Report: [docs/research/Android Phase A spike 2026-12-18.md](research/Android%20Phase%20A%20spike%202026-12-18.md).
 
 ---
 
