@@ -659,6 +659,10 @@ pub struct ScanReport {
     /// and what became of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxPhase>,
+    /// Set by a single-file check (`filia check`, the upload of `filia
+    /// serve`): one row per engine of the investigation tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<crate::check::CheckSummary>,
 }
 
 /// Phase 5 of a scan: the files selected for the sandbox, and its outcome.
@@ -701,6 +705,38 @@ pub struct SandboxFile {
     /// not run.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub outcome: String,
+    /// The program runs on it, one per program (empty in results of older
+    /// FILia versions and when the phase did not run).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<SandboxRun>,
+}
+
+/// One program run of phase 5 on one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxRun {
+    /// The program, e.g. `7z`, `bsdtar`, `qpdf`.
+    pub tool: String,
+    /// What the file was opened as (`zip`, `pdf`, …).
+    #[serde(default)]
+    pub kind: String,
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub timed_out: bool,
+    /// Stopped at the disk or memory limit.
+    #[serde(default)]
+    pub limit: bool,
+    pub ms: u64,
+    /// Its findings' rule ids (sandbox rules, FM-100…119).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst: Option<Severity>,
+    /// Lines of system-call log (0: no trace).
+    #[serde(default)]
+    pub syscalls: u64,
+    /// Files it created while it ran.
+    #[serde(default)]
+    pub extracted: u64,
 }
 
 /// The fully resolved scan configuration stored with a result, so the result

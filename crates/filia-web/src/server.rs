@@ -8,20 +8,25 @@
 //! * a random 256-bit session token, handed over once via `/auth?token=…` and
 //!   then kept in an `HttpOnly; SameSite=Strict` cookie (other local users and
 //!   other web sites cannot read the API),
-//! * GET only (the planned single-file upload `POST /api/check` is the one exception,
-//!   ARCHITECTURE section 0.2 and 8); result files are opened read-only and the scanned files are never touched,
+//! * GET only, except the single-file upload `POST /api/check` ([`crate::check`],
+//!   ARCHITECTURE section 0.2 and 8: loopback, cookie plus `X-Filia-Token`, matching
+//!   `Origin`, one file into FILia's own work folder); result files are opened
+//!   read-only and the scanned files are never touched,
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
+use crate::check::{CheckJob, CheckSetup, Checks};
 use crate::evidence::{self, EvidenceQuery, FileWindow, FindingEvidence, StoredBytes};
 use crate::hexdiff::{self, BlockDiff, BlockQuery, HexDiff, HexQuery, HexSide};
 use crate::live::Live;
 use crate::page::{INDEX_HTML, server_csp};
-use axum::extract::{Path as UrlPath, Query, Request, State};
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use filia_core::Upload;
 use filia_store::Store;
 use filia_store::view::{ChangeQuery, FindingQuery, GroupQuery, PairQuery, SetQuery, SetRootQuery};
 use serde::Deserialize;
@@ -54,6 +59,8 @@ pub struct ServeOptions {
     pub port: u16,
     /// Session token; `None` = a new random one.
     pub token: Option<String>,
+    /// The single-file check (upload); `None`: the page cannot check files.
+    pub check: Option<CheckSetup>,
 }
 
 impl Default for ServeOptions {
@@ -62,6 +69,7 @@ impl Default for ServeOptions {
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 0,
             token: None,
+            check: None,
         }
     }
 }
@@ -160,6 +168,8 @@ impl SingleReport {
 enum Source {
     Report(SingleReport),
     Live(Live),
+    /// Only single-file checks (`filia check FILE --serve`).
+    Checks,
 }
 
 struct AppState {
@@ -167,6 +177,7 @@ struct AppState {
     token: String,
     /// Accepted `Host` header values.
     hosts: Vec<String>,
+    checks: Option<Arc<Checks>>,
 }
 
 /// A bound, not yet running server.
@@ -175,6 +186,7 @@ pub struct Server {
     router: Router,
     addr: SocketAddr,
     token: String,
+    checks: Option<Arc<Checks>>,
 }
 
 /// A new random session token (256 bit, hex).
@@ -201,17 +213,18 @@ impl AppState {
         match &self.source {
             Source::Report(r) => Some(r.store()),
             Source::Live(l) => l.result().map(SingleReport::store),
+            Source::Checks => None,
         }
     }
 }
 
 /// The answer while a scan runs and nothing is written yet.
 fn not_yet() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the scan is still running: the result is shown when it is written",
-    )
-        .into_response()
+    not_yet_text("the scan is still running: the result is shown when it is written")
+}
+
+fn not_yet_text(msg: &'static str) -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, msg).into_response()
 }
 
 impl Server {
@@ -228,6 +241,17 @@ impl Server {
         Self::bind_source(Source::Live(live), opts).await
     }
 
+    /// Binds the listener for single-file checks only (`filia check FILE
+    /// --serve`); start the check with [`Server::checks`].
+    pub async fn bind_checks(opts: &ServeOptions) -> Result<Self, Error> {
+        Self::bind_source(Source::Checks, opts).await
+    }
+
+    /// The single-file checks of this server (with [`ServeOptions::check`]).
+    pub fn checks(&self) -> Option<&Arc<Checks>> {
+        self.checks.as_ref()
+    }
+
     async fn bind_source(source: Source, opts: &ServeOptions) -> Result<Self, Error> {
         let addr = SocketAddr::new(opts.bind, opts.port);
         let listener = tokio::net::TcpListener::bind(addr)
@@ -238,12 +262,19 @@ impl Server {
             Some(t) => t.clone(),
             None => random_token()?,
         };
-        let router = app(source, token.clone(), allowed_hosts(addr));
+        let hosts = allowed_hosts(addr);
+        let checks = opts
+            .check
+            .clone()
+            .map(|c| Checks::new(c, token.clone(), hosts.clone()).map(Arc::new))
+            .transpose()?;
+        let router = app(source, token.clone(), hosts, checks.clone());
         Ok(Self {
             listener,
             router,
             addr,
             token,
+            checks,
         })
     }
 
@@ -275,21 +306,52 @@ pub fn router(store: Store, token: String, hosts: Vec<String>) -> Router {
 
 /// The application for a result file that may be reopened; public for tests.
 pub fn router_with(report: SingleReport, token: String, hosts: Vec<String>) -> Router {
-    app(Source::Report(report), token, hosts)
+    app(Source::Report(report), token, hosts, None)
+}
+
+/// The application of one check's result, reached through `/api/check/{id}/r/`.
+pub(crate) fn report_app(report: SingleReport, token: String, hosts: Vec<String>) -> Router {
+    app(Source::Report(report), token, hosts, None)
 }
 
 /// The application for a running scan (`filia scan --serve`); public for tests.
 pub fn router_live(live: Live, token: String, hosts: Vec<String>) -> Router {
-    app(Source::Live(live), token, hosts)
+    app(Source::Live(live), token, hosts, None)
 }
 
-fn app(source: Source, token: String, hosts: Vec<String>) -> Router {
+/// The application with single-file checks, showing `report` (or only the
+/// checks); public for tests.
+pub fn router_checks(
+    report: Option<Store>,
+    setup: CheckSetup,
+    token: String,
+    hosts: Vec<String>,
+) -> Result<(Router, Arc<Checks>), Error> {
+    let checks = Arc::new(Checks::new(setup, token.clone(), hosts.clone())?);
+    let source = match report {
+        Some(s) => Source::Report(SingleReport::fixed(s)),
+        None => Source::Checks,
+    };
+    Ok((app(source, token, hosts, Some(checks.clone())), checks))
+}
+
+fn app(source: Source, token: String, hosts: Vec<String>, checks: Option<Arc<Checks>>) -> Router {
     let state = Arc::new(AppState {
         source,
         token,
         hosts,
+        checks,
     });
     let api = Router::new()
+        .route(
+            "/check",
+            get(check_info)
+                .post(upload)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route("/check/{id}", get(check_status))
+        .route("/check/{id}/result.filia", get(check_download))
+        .route("/check/{id}/r/{*rest}", get(check_result))
         .route("/live", get(live))
         .route("/overview", get(overview))
         .route("/groups", get(groups))
@@ -418,7 +480,10 @@ where
     F: FnOnce(&Store) -> filia_store::Result<Option<T>> + Send + 'static,
 {
     let Some(store) = st.store() else {
-        return not_yet();
+        return match st.source {
+            Source::Checks => not_yet_text("this page shows single-file checks only"),
+            _ => not_yet(),
+        };
     };
     let res = tokio::task::spawn_blocking(move || {
         let store = store.lock().unwrap_or_else(|p| p.into_inner());
@@ -443,8 +508,273 @@ type St = State<Arc<AppState>>;
 async fn live(State(st): St) -> Response {
     match &st.source {
         Source::Live(l) => Json(Some(l.status())).into_response(),
-        Source::Report(_) => Json(None::<crate::live::LiveStatus>).into_response(),
+        Source::Report(_) | Source::Checks => Json(None::<crate::live::LiveStatus>).into_response(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// the single-file check
+
+fn header(h: &HeaderMap, name: impl axum::http::header::AsHeaderName) -> Option<&str> {
+    h.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// `GET /api/check`: whether uploads work here, the token for them, what
+/// the host offers, and the checks so far.
+async fn check_info(State(st): St, headers: HeaderMap) -> Response {
+    let Some(c) = &st.checks else {
+        return (StatusCode::NOT_FOUND, "this server cannot check files").into_response();
+    };
+    let upload = header(&headers, header::HOST).is_some_and(crate::check::loopback_host);
+    let main = !matches!(st.source, Source::Checks);
+    let c = Arc::clone(c);
+    match tokio::task::spawn_blocking(move || c.info(upload, main)).await {
+        Ok(i) => Json(i).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "check info failed").into_response(),
+    }
+}
+
+async fn check_status(State(st): St, UrlPath(id): UrlPath<String>) -> Response {
+    match st.checks.as_ref().and_then(|c| c.status(&id)) {
+        Some(s) => Json(s).into_response(),
+        None => (StatusCode::NOT_FOUND, "no such check").into_response(),
+    }
+}
+
+/// The result file of a check, as a download (how the user keeps it).
+async fn check_download(State(st): St, UrlPath(id): UrlPath<String>) -> Response {
+    let Some(path) = st.checks.as_ref().and_then(|c| c.result_file(&id)) else {
+        return (StatusCode::NOT_FOUND, "no result for this check (yet)").into_response();
+    };
+    match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
+        Ok(Ok(bytes)) => {
+            let mut res = bytes.into_response();
+            let h = res.headers_mut();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/vnd.sqlite3"),
+            );
+            // the id is hex: a safe file name
+            if let Ok(v) = HeaderValue::from_str(&format!(
+                "attachment; filename=\"filia-check-{}.filia\"",
+                &id[..id.len().min(32)]
+            )) {
+                h.insert(header::CONTENT_DISPOSITION, v);
+            }
+            res
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "cannot read the result").into_response(),
+    }
+}
+
+/// The result of a check through the same queries as a scan:
+/// `/api/check/{id}/r/overview` answers like `/api/overview` for it.
+async fn check_result(
+    State(st): St,
+    UrlPath((id, rest)): UrlPath<(String, String)>,
+    req: Request,
+) -> Response {
+    use tower::ServiceExt;
+    let Some(c) = &st.checks else {
+        return (StatusCode::NOT_FOUND, "this server cannot check files").into_response();
+    };
+    let router = match c.result_router(&id) {
+        None => return (StatusCode::NOT_FOUND, "no such check").into_response(),
+        Some(Err(())) => {
+            return not_yet_text(
+                "the check is still running: the result is shown when it is written",
+            );
+        }
+        Some(Ok(r)) => r,
+    };
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let Ok(uri) = format!("/api/{rest}{query}").parse::<axum::http::Uri>() else {
+        return (StatusCode::BAD_REQUEST, "bad path").into_response();
+    };
+    let (mut parts, body) = req.into_parts();
+    parts.uri = uri;
+    match router.oneshot(Request::from_parts(parts, body)).await {
+        Ok(r) => r,
+        Err(e) => match e {},
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    /// The file's name as the browser gives it.
+    name: String,
+    /// `1` (default): open it in the sandbox too, if it is available.
+    #[serde(default)]
+    sandbox: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct Started {
+    id: String,
+    size: u64,
+    sha256: String,
+}
+
+/// How often the free space of the work folder is checked while receiving.
+const SPACE_EVERY: u64 = 64 << 20;
+
+fn refuse(code: StatusCode, msg: &str) -> Response {
+    (code, msg.to_string()).into_response()
+}
+
+/// `POST /api/check?name=NAME[&sandbox=0]`: one file, as the raw body.
+async fn upload(
+    State(st): St,
+    Query(q): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    use http_body_util::BodyExt;
+    use sha2::Digest;
+    use tokio::io::AsyncWriteExt;
+    let Some(checks) = st.checks.clone() else {
+        return refuse(StatusCode::NOT_FOUND, "this server cannot check files");
+    };
+    // loopback only, whatever address the server was started on
+    let Some(host) = header(&headers, header::HOST).filter(|h| crate::check::loopback_host(h))
+    else {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "uploads are accepted on a loopback address only",
+        );
+    };
+    // the upload token, in a header no other web site can set
+    match header(&headers, "x-filia-token") {
+        Some(t) if same(t, checks.upload_token()) => {}
+        _ => {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "the X-Filia-Token header is missing or wrong",
+            );
+        }
+    }
+    // sent by the page itself
+    if header(&headers, header::ORIGIN) != Some(format!("http://{host}").as_str()) {
+        return refuse(StatusCode::FORBIDDEN, "the Origin is not this page");
+    }
+    // one file, as the raw body: no forms
+    if header(&headers, header::CONTENT_TYPE).is_some_and(|t| {
+        let t = t.to_ascii_lowercase();
+        t.starts_with("multipart/") || t.starts_with("application/x-www-form-urlencoded")
+    }) {
+        return refuse(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "send one file as the raw request body (application/octet-stream)",
+        );
+    }
+    if q.name.is_empty() {
+        return refuse(StatusCode::BAD_REQUEST, "the file needs a name (?name=)");
+    }
+    let Some(busy) = checks.claim() else {
+        return refuse(
+            StatusCode::CONFLICT,
+            "another check is running: one file at a time",
+        );
+    };
+    let prepared = {
+        let c = Arc::clone(&checks);
+        let name = q.name.clone();
+        tokio::task::spawn_blocking(move || c.prepare_upload(&name)).await
+    };
+    let (id, dir, path) = match prepared {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!(
+                    "cannot create a folder in the work folder {}: {e}",
+                    checks.work_dir().display()
+                ),
+            );
+        }
+        Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "upload failed"),
+    };
+    let fail = |dir: &Path, msg: String| {
+        let _ = std::fs::remove_dir_all(dir);
+        refuse(StatusCode::INTERNAL_SERVER_ERROR, &msg)
+    };
+    let mut file = match tokio::fs::File::create(&path).await {
+        Ok(f) => f,
+        Err(e) => return fail(&dir, format!("cannot store the upload: {e}")),
+    };
+    let reserve = checks.reserve();
+    let (mut sent, mut stored) = (0u64, 0u64);
+    let mut stopped: Option<String> = None;
+    let mut next_look = 0u64;
+    let mut hash = sha2::Sha256::new();
+    let mut body = body;
+    while let Some(frame) = body.frame().await {
+        let frame = match frame {
+            Ok(f) => f,
+            Err(e) => return fail(&dir, format!("the upload broke off: {e}")),
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        sent += data.len() as u64;
+        if stopped.is_some() {
+            continue; // the rest is read, not stored
+        }
+        // the temporary-space guard: no size limit, but never fill the disk
+        if stored >= next_look {
+            next_look = stored + SPACE_EVERY;
+            if let Some(free) = crate::check::free_space(&dir)
+                && free < reserve.saturating_add(data.len() as u64)
+            {
+                stopped = Some(format!(
+                    "the upload was stopped after {stored} bytes: the work folder {} had {free} bytes free, and serve.check_reserve keeps {reserve}",
+                    checks.work_dir().display()
+                ));
+                continue;
+            }
+        }
+        if let Err(e) = file.write_all(&data).await {
+            stopped = Some(format!(
+                "the upload was stopped after {stored} bytes: it could not be stored ({e})"
+            ));
+            continue;
+        }
+        hash.update(&data);
+        stored += data.len() as u64;
+    }
+    if let Err(e) = file.flush().await {
+        return fail(&dir, format!("cannot store the upload: {e}"));
+    }
+    drop(file);
+    let sha256: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let sandbox = q.sandbox.as_deref() != Some("0");
+    let job = CheckJob {
+        id: id.clone(),
+        file: path,
+        name: q.name.clone(),
+        result: dir.join("result.filia"),
+        sandbox,
+        sha256: Some(sha256.clone()),
+        upload: Some(Upload {
+            sent,
+            stored,
+            stopped,
+        }),
+    };
+    checks.start_upload(job, dir, stored, busy);
+    (
+        StatusCode::ACCEPTED,
+        Json(Started {
+            id,
+            size: stored,
+            sha256,
+        }),
+    )
+        .into_response()
 }
 
 async fn overview(State(st): St) -> Response {

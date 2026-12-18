@@ -64,12 +64,12 @@ Keep hostile samples out of the repositories, in password-protected archives
 |---|---|---|
 | A1 | `cargo fmt --all --check` | no output, exit 0 |
 | A2 | `cargo clippy --all-targets -- -D warnings` | no warnings |
-| A3 | `cargo test --all` | all pass; 1 ignored (the opt-in `scale` test). About 210 tests at the time of writing; a lower count than the last report means tests were lost |
+| A3 | `cargo test --all` | all pass; 1 ignored (the opt-in `scale` test). About 285 tests at the time of writing; a lower count than the last report means tests were lost |
 | A4 | `FILIA_FUZZ_SEEDS=300 cargo test --release -p filia-core --test generated_library randomized` | passes (randomized trees around the 50 KiB boundary against the byte-wise oracle) |
 | A5 | `FILIA_FUZZ_ROUNDS=2000 cargo test --release -p filia-inspect --test stages` | passes (damaged archives and PDFs never panic, never hang past the time limit) |
 | A6 | `$F rules test detect/` | every FILia-detect test case passes with the real engine (332/332 or more) |
 | A7 | `cd ui && npm ci --ignore-scripts && npm run check && npm run build && git diff --exit-code -- dist/index.html` | type check clean; the committed bundle is current |
-| A8 | `cargo build -p filia-cli && cd ui && npx playwright install chromium && npx playwright test` | all pass (about 53, a few skipped) |
+| A8 | `cargo build -p filia-cli && cd ui && npx playwright install chromium && npx playwright test` | all pass (about 55, a few skipped; `e2e/check.spec.ts` uploads a file through **Check a file** and checks every engine row) |
 | A9 | the `systemd-analyze verify` step of `.github/workflows/ci.yml` | no errors |
 | A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F sandbox build`) | 6 pass on runc (CI job `sandbox`) |
 
@@ -82,6 +82,8 @@ Checks by hand in a real terminal (not covered by CI):
 | A13 | bare `$F`, and `$F scan` in a folder without `filia.toml` and without paths | helpful messages that say what to do, exit status not 0, no stack trace |
 | A14 | `./filia.toml` present: `$F scan` uses it; `$F scan --no-config ~/x` ignores it; `$F scan` with no file finds duplicates only | as described; `config show` names the source |
 | A15 | `$F scan -c lib.toml --rescan`, change `inspect.open_archives`, `time_limit`, `temp_limit`, `inspect.models` or `scope` in `lib.toml`, rescan again | the second rescan re-inspects every file instead of reusing findings (and says why); an unchanged setting reuses them |
+| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs), Linux VM *not available yet*, ClamAV and Android *planned*; "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
+| A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
 CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
 (no sandbox); a failure there is still a bug, but it does not block the Linux release.
@@ -97,6 +99,7 @@ CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort a
 | B5 | `$F export /tmp/s.filia --html /tmp/s.html`, open it from `file://` with the network off | opens and works; its CSP has `connect-src 'none'` |
 | B6 | `$F models install bundle.tar` and `$F scan … --set inspect.models=bundle.tar` inside `unshare -n` (bundle from F1) | both work offline |
 | B7 | `$F sandbox build` inside `unshare -n` | fails with a clear message (it is one of the two commands allowed to need the network); every other `sandbox` command works offline (part C) |
+| B8 | `$F serve /tmp/s.filia --no-open` and `$F check FILE --serve` inside `unshare -n`, upload a file on the page | the upload, the live engines and the result work; devtools show only requests to 127.0.0.1; `curl -X POST` from another page or without the `X-Filia-Token` header, or with another `Origin`, gets 403 |
 
 ## C. Sandbox on KVM with Kata Containers (never run yet)
 
@@ -109,6 +112,7 @@ traffic except what you need to administer it) before C3.
 | C1 | `$F sandbox check` | `Engine: docker`; the Kata runtime found (registered `kata*` or the shim `io.containerd.kata.v2`); image missing before C2 |
 | C2 | `$F sandbox build` | `Built filia-sandbox:<version>.`; unrar in the image is Ubuntu's 7.00 package (`docker run --rm filia-sandbox:<version> unrar \| head -2`) |
 | C3 | `tar cf /tmp/a.tar /etc/hostname && $F sandbox open /tmp/a.tar` | runs **without** `sandbox.allow_shared_kernel`; the header names the Kata runtime; "nothing remarkable"; one run per program (bsdtar, contents, 7z) |
+| C3a | `$F check /tmp/a.tar`, then the same file through **Check a file** of `$F serve` | one sandbox row per program (bsdtar, contents, 7z) with exit status and time, the observer rows (network, file-system writes, programs and system calls, trace integrity) clean; a crafted archive with a link out of the target folder shows FM-103 on the extracting programs and on the file-system row |
 | C4 | `FILIA_SANDBOX_RUNTIME=io.containerd.kata.v2 FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` | all 6 pass inside Kata VMs; the time-limit and disk-limit tests stop their runs. If the diff, `cp` or the disk watchdog do not work with Kata's storage, this is where it shows: record the failing assertion |
 | C5 | `$F sandbox open --set sandbox.engine=podman --set sandbox.runtime=kata /tmp/a.tar` | refused: Kata Containers does not support Podman |
 | C6 | Without Kata (`sudo mv /usr/local/bin/containerd-shim-kata-v2 /tmp/`): `$F sandbox open /tmp/a.tar` | refused unless `--set sandbox.allow_shared_kernel=true`; with it, it runs and warns (root engine, host kernel). Move the shim back |
@@ -379,7 +383,7 @@ Kata: <version, hypervisor>   Docker: <version>
 
 | Test | Result | Numbers / notes |
 |---|---|---|
-| A1–A15 | pass / fail | test counts |
+| A1–A17 | pass / fail | test counts |
 | B1–B7 | | |
 | C1–C22 | | C9/C10: s per file at sandbox.parallel 1 and 8, cold and warm |
 | D1–D10 | | files, bytes, wall time, peak RSS, bytes read, MB/s |

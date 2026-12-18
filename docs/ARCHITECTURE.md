@@ -591,6 +591,55 @@ and each sandbox finding as it comes.
 the configuration stored in it (or a file / `--set`), replacing earlier sandbox findings of the
 files it opens.
 
+### 6.8 Single-file check: `filia check FILE`, and an upload on the page  [0.2]
+
+One file runs through the whole investigation tree, and the page shows one row per engine, as
+a single file of a mass scan (owner, 18 Dec 2026; design draft "FILia – single-file check").
+
+* **Pipeline** (`filia-cli/src/check.rs`, `run`): the file becomes a result with one file (the
+  scan of the file itself, or of the upload's own folder), then the inspection with
+  `Scope::All` (name checks, identify, structure, bitstream, YARA if installed) and, if asked for
+  and available, phase 5 with `select = all` and no time budget (every program for the file's
+  type, from `filia-sandbox`). The result is a normal `.filia` file; `ScanReport::check`
+  (`filia_core::CheckSummary`, meta key `check`) adds the engine overview: name, size, SHA-256,
+  type by content and extension, verdict (the highest severity), one `EngineRow` per engine and
+  `EngineCounts`. The change is additive: `meta.schema_version` stays 5, older results simply
+  have no `check`, and older FILia versions ignore the key. `SandboxFile::runs` (also additive)
+  keeps each program run (tool, exit status, limits, its rule ids), so per-program rows come
+  from the result.
+* **Engine rows**: `static` (name checks; content type and structure; bitstream FM-090…092, only
+  for JPEG, PNG and MP4/MOV, otherwise *not for this type*; YARA, *not installed* without a rule
+  set or *not available* in a build without the engine; models, *not available*: no model runs
+  in this build yet; ClamAV *planned*), `sandbox` (one row per program that ran; *off* when not
+  asked for; *not available* with the reason when there is no engine, image or VM runtime; the
+  VM sandbox, *not available yet*: its backend is not in Rust yet, and its rows will be filled
+  from `SandboxFile::runs` the same way), `observer` (what the runs left behind, over all runs:
+  network FM-105, file-system writes FM-100…103, programs and system calls FM-104/110, trace
+  integrity FM-108), and Android *planned*. Rule ids are mapped to engines by range
+  (`check::engine_of`). States: `clean`, `findings`, `not-checked` (should have run, did not
+  work: counted with the findings), `not-installed`, `not-available`, `off`, `not-applicable`,
+  `planned`. **Only `clean` counts as clean**; "N of M engines reported findings" counts every
+  row but the planned ones. A quiet sandbox never lowers a static finding (the verdict is the
+  maximum).
+* **CLI**: `filia check FILE [-c FILE | --no-config] [--set …] [--json] [-o out.filia|.json]
+  [--no-sandbox] [--serve]`. The file is read where it lies and never changed. `--serve` starts a
+  page with only checks (`Server::bind_checks`), follows this one live, and can take more files.
+* **On the page** (`filia serve` and `filia scan --serve`, only when bound to loopback):
+  "Check a file" opens the start screen (drop area and file picker, the engines, what this
+  host offers, the CLI line). The browser sends the file with `fetch` to `POST /api/check`
+  (section 8), the page polls `GET /api/check/{id}` (each engine `queued`, `running`, `done`
+  with its state) and then reads the result through `GET /api/check/{id}/r/…`, the same queries
+  as `/api/…` for a scan (the result's own router), so the findings list and the bytes view are
+  the ones of a scan. `GET /api/check/{id}/result.filia` downloads the result.
+* **Work folder**: `serve.check_dir` (default `filia-check` in the system's temporary folder;
+  refused inside `scan.paths`), a private folder per check (`0700`). The upload is deleted right
+  after the check; the result when the server stops, unless `serve.check_keep`. No size limit:
+  while receiving, the free space is checked every 64 MiB, and an upload that would leave less
+  than `serve.check_reserve` (default 1 GiB) is stopped there; the stored part is checked and
+  the stop is the finding FM-024 "Inspection stopped early" (signal `limit`). One check at a time
+  (409 otherwise). The `serve.check_*` keys do not change results and are not part of
+  `config.sha256`.
+
 ## 7. Web UI  [M3]
 
 **Stack:** Svelte 5 (runes) + TypeScript + Vite + Tailwind CSS 4, built by
@@ -679,6 +728,14 @@ colors are always paired with a text label.
   the page's; it takes one file per request and streams it into FILia's own work folder. The
   report is opened read-only, and the scanned files are never written to. The CSP keeps
   `form-action 'none'`: the page uploads with `fetch` (`connect-src 'self'`).
+  Implementation (`filia-web/src/check.rs`, section 6.8): the header carries a separate random
+  **upload token**, not the session token, so the session token stays in its `HttpOnly` cookie;
+  the page reads the upload token from `GET /api/check` (session cookie needed; no other site can
+  read the answer). Checked in this order: `Host` in the allowlist (all requests), session
+  cookie (all `/api`), the `Host` names a loopback address, the token (constant-time compare),
+  `Origin` = `http://<Host>`, no `multipart/` or form body (the raw file is the body), a name,
+  one check at a time. The name as given is kept for the result and shown escaped; the stored
+  file gets it with `/`, `\` and NUL replaced (at most 255 bytes), in the check's own folder.
 * **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`)
   and the evidence of a finding (`/api/findings/<id>/evidence`):
   files are named by their id in the report (no paths from the request) and opened
@@ -718,7 +775,7 @@ filia scan    [PATH...] [-c FILE | --no-config] [--set KEY=VALUE]... [-o report.
 filia config  init [--preset analysis|duplicates|inspect|thorough] [-o filia.toml|-] [--force]
 filia config  check [FILE] [--set KEY=VALUE]...
 filia config  show [FILE | --from report.filia | --no-config] [--set KEY=VALUE]...
-filia serve   report.filia [--port 0] [--bind 127.0.0.1] [--no-open]
+filia serve   report.filia [--port 0] [--bind 127.0.0.1] [--no-open] [-c FILE | --no-config] [--set ...]
 filia export  report.filia [--html out.html] [--json out.json [--pretty]] [--force]
 filia inspect PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--min SEV] [--fail-on SEV] [--json]
 filia rules   list | test DIR  [-c FILE | --no-config] [--set KEY=VALUE]...
@@ -729,6 +786,7 @@ filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FIL
 filia sandbox check | build | clean  [-c FILE | --no-config] [--set KEY=VALUE]...   # build: the only step with network
 filia sandbox open FILE... [-c FILE] [--set ...] [--json] [--fail-on SEV] [-- COMMAND]
 filia sandbox run report.filia [-c FILE] [--set ...] [-o FILE] [--dry-run] [--fail-on SEV]
+filia check   FILE [-c FILE | --no-config] [--set ...] [--json] [-o out.filia|out.json] [--no-sandbox] [--serve] [--force]
 
 planned: filia models verify ; scan --verify ;
          export --csv ; filia verify report.filia ;

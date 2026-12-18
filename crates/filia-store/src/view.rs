@@ -33,6 +33,10 @@ pub struct Overview {
     pub top_pairs: Vec<PairRow>,
     /// Phase 5, the sandbox, when it was enabled.
     pub sandbox: Option<SandboxView>,
+    /// The engine overview of a single-file check (`filia check`, the
+    /// upload of `filia serve`); `None` for a scan.
+    #[serde(default)]
+    pub check: Option<filia_core::CheckSummary>,
 }
 
 /// Phase 5 of the scan: the files selected for the sandbox.

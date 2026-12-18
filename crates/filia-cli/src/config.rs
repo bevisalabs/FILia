@@ -23,6 +23,7 @@ pub struct ConfigArgs {
 }
 
 /// The configuration of a run and where it came from.
+#[derive(Clone)]
 pub struct Effective {
     pub config: Config,
     pub source: ConfigSource,

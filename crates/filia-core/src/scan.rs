@@ -414,6 +414,7 @@ impl<'a, H: ContentHasher, P: Progress + ?Sized> Engine<'a, H, P> {
             inspection: None,
             config: None,
             sandbox: None,
+            check: None,
         })
     }
 

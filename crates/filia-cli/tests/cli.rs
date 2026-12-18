@@ -1681,3 +1681,137 @@ fn features_lines_sum_up_the_files_inside() {
     };
     assert!(lines.iter().all(|l| cols(l) == cols(ok)));
 }
+
+/// A GIF with PHP after its end: the static engines report it.
+fn crafted_gif(dir: &Path) -> std::path::PathBuf {
+    let p = dir.join("avatar.gif");
+    let mut b = vec![
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+    ];
+    b.extend_from_slice(b"<?php system($_GET['c']); ?>");
+    std::fs::write(&p, b).unwrap();
+    p
+}
+
+#[test]
+fn check_runs_every_engine_on_one_file_and_is_honest_about_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let gif = crafted_gif(dir.path());
+    let before = std::fs::read(&gif).unwrap();
+    let out = dir.path().join("check.filia");
+    let o = filia()
+        .args(["check", "--no-config", "--json", "-o"])
+        .arg(&out)
+        .arg(&gif)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(
+        r["files"].as_array().unwrap().len(),
+        1,
+        "a result with one file"
+    );
+    let c = &r["check"];
+    assert_eq!(c["name"], "avatar.gif");
+    assert_eq!(c["verdict"], "high");
+    assert_eq!(c["content"], "gif");
+    assert_eq!(c["extension"], "gif");
+    assert_eq!(c["sha256"].as_str().unwrap().len(), 64);
+    let state = |key: &str| -> String {
+        c["engines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["key"] == key)
+            .unwrap_or_else(|| panic!("no row {key}: {c}"))["state"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(state("names"), "clean");
+    assert_eq!(state("structure"), "findings");
+    assert_eq!(state("bitstream"), "not-applicable");
+    assert!(
+        ["not-installed", "not-available"].contains(&state("yara").as_str()),
+        "{}",
+        state("yara")
+    );
+    assert_eq!(state("models"), "not-available");
+    assert_eq!(state("clamav"), "planned");
+    // no container engine here: the sandbox was asked for but could not run
+    assert_eq!(state("sandbox"), "not-available");
+    assert_eq!(state("sandbox-vm"), "not-available");
+    assert_eq!(state("android"), "planned");
+    // only engines that ran are counted as clean
+    let rows = c["engines"].as_array().unwrap();
+    let clean = rows.iter().filter(|e| e["state"] == "clean").count();
+    assert_eq!(c["counts"]["clean"], clean as u64);
+    assert_eq!(c["counts"]["findings"], 1);
+    assert_eq!(
+        c["counts"]["total"],
+        rows.iter().filter(|e| e["state"] != "planned").count() as u64
+    );
+    // the file is read, never changed; the result opens like a scan's
+    assert_eq!(std::fs::read(&gif).unwrap(), before);
+    let o = filia_store::Store::open(&out).unwrap().overview().unwrap();
+    let oc = o.check.expect("the engine overview is stored");
+    assert_eq!(oc.engines.len(), rows.len());
+    assert_eq!(o.stats.files, 1);
+
+    // without the sandbox: it is "off", never "clean"
+    let o = filia()
+        .args(["check", "--no-config", "--json", "--no-sandbox"])
+        .arg(&gif)
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let sb = r["check"]["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == "sandbox")
+        .unwrap()
+        .clone();
+    assert_eq!(sb["state"], "off");
+
+    // the table for people
+    let o = filia()
+        .args(["check", "--no-config"])
+        .arg(&gif)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("Verdict: high"), "{text}");
+    assert!(text.contains("FM-042"), "{text}");
+    assert!(text.contains("never counted as clean"), "{text}");
+}
+
+#[test]
+fn check_refuses_folders_and_a_work_folder_in_a_scanned_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = filia()
+        .args(["check", "--no-config"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is not a file"));
+    let gif = crafted_gif(dir.path());
+    let inside = dir.path().join("work");
+    let o = filia()
+        .args(["check", "--no-config", "--set"])
+        .arg(format!("scan.paths=[{:?}]", dir.path().to_string_lossy()))
+        .arg("--set")
+        .arg(format!("serve.check_dir={:?}", inside.to_string_lossy()))
+        .arg(&gif)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("never writes into a scanned tree"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}

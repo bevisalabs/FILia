@@ -233,6 +233,7 @@ impl phase5::Runner for SandboxRunner {
                     .unwrap_or_default(),
                 errors: o.errors.iter().map(|e| filia_sandbox::safe(e)).collect(),
                 opened: o.report.is_some(),
+                runs: o.report.as_ref().map(runs_of).unwrap_or_default(),
             }
         };
         filia_sandbox::pool::run_until(&paths, &self.opts, self.parallel, deadline, &|o| {
@@ -242,6 +243,35 @@ impl phase5::Runner for SandboxRunner {
         .map(convert)
         .collect()
     }
+}
+
+/// The program runs of a sandbox report, each with its findings.
+pub fn runs_of(r: &filia_sandbox::Report) -> Vec<filia_core::SandboxRun> {
+    r.runs
+        .iter()
+        .map(|run| {
+            let mine: Vec<&filia_sandbox::Finding> =
+                r.findings.iter().filter(|f| f.tool == run.tool).collect();
+            let mut rules: Vec<String> = Vec::new();
+            for f in &mine {
+                if !rules.contains(&f.rule) {
+                    rules.push(f.rule.clone());
+                }
+            }
+            filia_core::SandboxRun {
+                tool: filia_sandbox::safe(&run.tool),
+                kind: r.kind.clone(),
+                exit_code: run.exit_code,
+                timed_out: run.timed_out,
+                limit: run.disk_limit || run.out_of_memory,
+                ms: (run.seconds * 1000.0) as u64,
+                rules,
+                worst: mine.iter().map(|f| f.severity).max(),
+                syscalls: run.syscalls,
+                extracted: run.extracted as u64,
+            }
+        })
+        .collect()
 }
 
 /// Ctrl-C or SIGTERM: remove this run's containers before leaving.

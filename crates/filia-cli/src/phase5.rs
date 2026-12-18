@@ -26,6 +26,8 @@ pub struct Opened {
     pub errors: Vec<String>,
     /// At least one program ran on it.
     pub opened: bool,
+    /// Each program run on it, with its findings' rule ids.
+    pub runs: Vec<filia_core::SandboxRun>,
 }
 
 /// Opens files in the sandbox. One call per scan, with every selected file.
@@ -250,6 +252,7 @@ pub fn select(report: &ScanReport, s: &Sandbox, ctx: &Context) -> (u64, Vec<Sand
             file,
             reason,
             outcome: String::new(),
+            runs: Vec::new(),
         })
         .collect();
     (matched, files)
@@ -323,6 +326,9 @@ pub fn run(
             let by_file: HashMap<FileId, &Opened> = outcomes.iter().map(|o| (o.file, o)).collect();
             let (mut opened, mut errors, mut not_reached) = (0usize, gone, 0usize);
             for f in files.iter_mut().filter(|f| f.outcome.is_empty()) {
+                if let Some(o) = by_file.get(&f.file) {
+                    f.runs = o.runs.clone();
+                }
                 f.outcome = match by_file.get(&f.file) {
                     Some(o) if o.opened => {
                         opened += 1;
@@ -680,6 +686,7 @@ mod tests {
                     },
                     errors: Vec::new(),
                     opened: true,
+                    runs: Vec::new(),
                 };
                 done(&o);
                 out.push(o);

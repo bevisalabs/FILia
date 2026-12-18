@@ -56,6 +56,7 @@ design, and the training plan.
 | systemd unit | Add `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `MemoryMax=`, `TasksMax=`, `PrivateTmp=yes` |
 | macOS and Windows | Scan only (decision); the sandbox commands must fail with a clear message there (TESTING.md I3) |
 | Sandbox guest distributions | The VM sandbox's guests are Arch Linux, pinned to an Arch Linux Archive date. A Debian recipe is produced **only on request** (owner, 18 Dec 2026); Android (stock AOSP) follows after the Linux sandbox, plan outside the repository |
+| Single-file check | Built (`filia check`, **Check a file** on the page, ARCHITECTURE 6.8). Open: fill the VM-sandbox rows (one per program, network sink, eBPF sensor, baseline "new this time") from `SandboxFile::runs` once the VM backend is in Rust; ClamAV and the Android guest are shown as *planned*; a "stop after the running programs" button (the design's live screen) is not built; per-engine times of the static stages (they run together, so only the sandbox rows have times) |
 
 ### FILia-detect
 

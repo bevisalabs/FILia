@@ -126,6 +126,75 @@ export interface Overview {
   top_pairs: PairRow[];
   /** Phase 5, the sandbox, when it was enabled. */
   sandbox: SandboxView | null;
+  /** The engine overview of a single-file check; null (or absent in older results) for a scan. */
+  check?: CheckSummary | null;
+}
+
+// The single-file check, mirrors crates/filia-core/src/check.rs and crates/filia-web/src/check.rs
+export type EngineState = "clean" | "findings" | "not-checked" | "not-installed" | "not-available" | "off" | "not-applicable" | "planned";
+export interface EngineRow {
+  key: string;
+  /** "static", "sandbox", "observer" or "planned". */
+  group: string;
+  label: string;
+  detail: string;
+  state: EngineState;
+  note: string;
+  rules?: string[];
+  worst?: Severity | null;
+  findings: number;
+  ms?: number | null;
+  version?: string | null;
+}
+export interface EngineCounts { findings: number; clean: number; not_run: number; total: number }
+export interface Upload { sent: number; stored: number; stopped?: string | null }
+export interface CheckSummary {
+  /** The name as given: attacker-controlled, shown as text only. */
+  name: string;
+  file: number;
+  size: number;
+  sha256: string;
+  content?: string | null;
+  extension?: string | null;
+  verdict?: Severity | null;
+  engines: EngineRow[];
+  counts: EngineCounts;
+  upload?: Upload | null;
+  ms: number;
+}
+export interface HostEngine { state: EngineState; note: string }
+export interface CheckHost { sandbox: HostEngine; sandbox_vm: HostEngine; yara: HostEngine; rulesets: string[] }
+export interface LiveEngine {
+  key: string; group: string; label: string;
+  phase: "queued" | "running" | "done";
+  state: EngineState | null; note: string; rules: string[]; worst: Severity | null;
+}
+export interface CheckStatus {
+  id: string;
+  name: string;
+  size: number;
+  sha256: string | null;
+  state: "running" | "writing" | "done" | "failed";
+  step: string;
+  error: string | null;
+  started_unix_ms: number;
+  elapsed_ms: number;
+  sandbox: boolean;
+  engines: LiveEngine[];
+  findings: Record<Severity, number>;
+  upload: Upload | null;
+}
+export interface CheckInfo {
+  upload: boolean;
+  token: string | null;
+  host: CheckHost | null;
+  main: boolean;
+  focus: string | null;
+  busy: boolean;
+  checks: CheckStatus[];
+  dir: string;
+  reserve: number;
+  keep: boolean;
 }
 
 /** Phase 5 of a scan: the files selected for the sandbox. */
