@@ -1,0 +1,26 @@
+# Cuttlefish prebuilts for FILia's Android spike (Phase A). Downloaded 2026-12-18T03:11:49Z
+branch:  aosp-android-latest-release
+target:  aosp_cf_x86_64_only_phone-userdebug
+build:   17174557   (Android 17, SPL 2026-12-05, manifest default revision android17-qpr2-release)
+page:    https://ci.android.com/builds/submitted/17174557/aosp_cf_x86_64_only_phone-userdebug/latest
+terms:   none shown. The download URL (ci.android.com/builds/submitted/.../raw/<name>) answers 307 to a signed
+         storage.googleapis.com/android-build/... URL, no click-through, no licence text. AOSP source is Apache-2.0
+         plus GPL (kernel) and others; the image's own notices are in system/etc/NOTICE.xml.gz.
+         Owner decision #1: these prebuilts are used for the spike only, not shipped.
+
+file                                                 bytes  sha256
+aosp_cf_x86_64_only_phone-img-17174557.zip      1382687685  08fb01061d87741336e027e1e46cfb3c5244a484b62e07aa0550687937923d74
+cvd-host_package.tar.gz                          934332700  d8e5dfa563ff838e4ab42240f79dd20d3bb3a6740be9b3e8dded56f91aca4d51
+BUILD_INFO.json                                     684931  4514a50084dc6180c5e5d368d322e3c74a35f09987c170a80fde36002564e147
+
+url: https://ci.android.com/builds/submitted/17174557/aosp_cf_x86_64_only_phone-userdebug/latest/raw/aosp_cf_x86_64_only_phone-img-17174557.zip
+url: https://ci.android.com/builds/submitted/17174557/aosp_cf_x86_64_only_phone-userdebug/latest/raw/cvd-host_package.tar.gz
+
+older build before SPL 2023-10-06 (for the CVE-2023-4863 WebP PoC): FOUND, not downloaded (zip ~14 GB uncompressed).
+  aosp-android13-gsi, build 17257712, same target aosp_cf_x86_64_only_phone-userdebug, Android 13, SPL 2022-08-05
+    https://ci.android.com/builds/submitted/17257712/aosp_cf_x86_64_only_phone-userdebug/latest/raw/aosp_cf_x86_64_only_phone-img-17257712.zip
+    https://ci.android.com/builds/submitted/17257712/aosp_cf_x86_64_only_phone-userdebug/latest/raw/cvd-host_package.tar.gz
+    members: boot.img 64 MiB, init_boot.img 8 MiB, vendor_boot.img 64 MiB, super.img 7.0 GiB, userdata.img 6.0 GiB (uncompressed)
+  for reference: aosp-android14-gsi build 17174556: Android 14, SPL 2023-11-05 (already patched); this branch also
+    publishes licensetexts/aosp_cf_x86_64_only_phone-img-17174556.zip.txt (licence texts of the image).
+  init_boot.img of both was range-read (tools/zipget.py) into inspect/old*/ to check CPU needs: both need MOVBE.

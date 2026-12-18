@@ -1,0 +1,25 @@
+# FILia sink VM image (prototype), Arch Linux: the only "network" a sample
+# VM reaches. As small as it can be: a kernel with FILia's initramfs, the
+# network tools, dnsmasq and the catch-all; no analysis programs. Pinned to
+# the same day of the Arch Linux Archive as the sample image.
+FROM archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
+ARG ARCHIVE_DATE=2026/12/16
+RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
+ && echo "$ARCHIVE_DATE" >/etc/filia-archive-date \
+ && pacman -Syyuu --noconfirm \
+ && pacman -S --noconfirm --needed linux mkinitcpio iproute2 nftables dnsmasq python kmod \
+ && rm -rf /var/cache/pacman/pkg/* \
+ && rm -rf /usr/share/doc /usr/share/man /usr/share/locale /usr/share/info
+COPY mkinitcpio-filia.conf /etc/mkinitcpio-filia.conf
+# Kernel and initramfs as in the sample image; modules: boot plus netfilter.
+RUN K=$(ls /usr/lib/modules) \
+ && cp /usr/lib/modules/"$K"/vmlinuz /boot/filia-vmlinuz \
+ && mkinitcpio -k "$K" -c /etc/mkinitcpio-filia.conf -g /boot/filia-initrd.img \
+ && keep=$(modprobe -a -S "$K" --show-depends virtio_mmio virtio_pci virtio_blk virtio_console virtio_net ext4 overlay \
+      nf_tables nft_redir nft_chain_nat nf_nat nf_conntrack | awk '$1 == "insmod" {print $2}' | sed 's|^/lib/|/usr/lib/|') \
+ && find /usr/lib/modules/"$K" -name '*.ko*' | grep -vxF "$keep" | xargs rm -f \
+ && depmod "$K" \
+ && modprobe -a -S "$K" --show-depends virtio_mmio virtio_pci virtio_blk virtio_console virtio_net ext4 overlay nf_tables nft_redir nft_chain_nat nf_nat nf_conntrack >/dev/null \
+ && rm -f /boot/initramfs-linux*.img
+COPY init sink catchall.py /opt/filia/
+RUN chmod 0755 /opt/filia/*

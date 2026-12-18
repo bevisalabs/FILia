@@ -1,0 +1,297 @@
+#!/bin/sh
+# Opens one file with one program in a fresh, single-use VM (prototype).
+#   run-one.sh SAMPLE TOOL [TYPE]      TOOL: bsdtar 7z unzip unrar open probe
+#                                            netprobe (a test program)
+# Env:
+#   VERSION            installed image (default dev); IMG overrides the folder
+#   MACHINE            microvm (default) or q35
+#   MEM, TIMEOUT       guest MiB (1024; 2560 for "open"), time limit in s (300)
+#   UIDSLOT=n          run QEMU as a host uid of its own: subordinate uid
+#                      base+n-1 (needs /etc/subuid, newuidmap). Without it
+#                      QEMU runs as the calling user.
+#   LIMITS=0           no systemd scope (memory, tasks, CPU caps)
+#   VIEW=usr           QEMU sees all of /usr (default: only its binary,
+#                      libraries and firmware)
+#   NET                the sample VM always has a network card that leads only
+#                      to a sink VM: every DNS name, address and port answers
+#                      there; the wire is recorded on both ends and
+#                      summarised (net-report.sh). NET=0 (no card at all) is
+#                      for diagnosing only.
+#   TRACE=strace       the old trace (strace as the program's user) instead of
+#                      the eBPF sensor (root in the guest, invisible to it)
+#   BASELINE=DIR       what each program always does (baseline.sh); default
+#                      the installed image's folder + ".baseline". The report
+#                      shows only what is not in it.
+#   ITEMS_TO=FILE      also write the run's behaviour items there (baseline.sh)
+#   OUTDIR=DIR         also unpack the results (the extraction folder) there
+#   SINK=shared|own    with NET=1: the shared sink of sink-pool.sh (default
+#                      when it runs), or a sink VM of this run's own (the
+#                      strongest isolation, one more boot per run)
+#   FILIA_IMG_CHECKED=1  image hashes already checked by the batch
+#   DEBUG=1            kernel log also on a serial port (debug.log)
+#   KEEP=1             keep the work folder
+#
+# The jail is vmlib.sh (layers 1-5); inside, the program runs as an
+# unprivileged user under strace. The host never mounts a disk the guest
+# wrote: the results disk is read as a tar stream, the scratch disk is kept
+# for a user-space reader (later).
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+SAMPLE=$1; TOOL=$2; TYPE=${3:-bin}
+# TOOL and TYPE go onto the guest's kernel command line: plain names only
+case $TOOL in ''|*[!a-z0-9_-]*) echo "TOOL: [a-z0-9_-] only" >&2; exit 2 ;; esac
+case $TYPE in ''|*[!a-z0-9]*) echo "TYPE: [a-z0-9] only" >&2; exit 2 ;; esac
+[ ${#TYPE} -le 16 ] && [ ${#TOOL} -le 32 ] || { echo "TOOL or TYPE too long" >&2; exit 2; }
+# "open" runs every viewer of a type, headless browsers included: 2.5 GiB
+[ "$TOOL" = open ] && MEM=${MEM:-2560}
+MEM=${MEM:-1024}; TIMEOUT=${TIMEOUT:-300}
+case $MEM$TIMEOUT in *[!0-9]*) echo "MEM, TIMEOUT: numbers" >&2; exit 2 ;; esac
+. "$HERE/vmlib.sh"
+[ -f "$SAMPLE" ] || { echo "not a regular file: $SAMPLE" >&2; exit 2; }
+check_image; check_limits
+if [ -n "${UIDSLOT:-}" ]; then
+  check_slot "$UIDSLOT"
+  echo "== QEMU runs as host uid $(host_uid "$UIDSLOT") (slot $UIDSLOT)$( [ "$STRICT_GROUPS" = 1 ] && echo ', group kvm only' || echo ', WARNING: with the caller'"'"'s groups (add USER:<kvm gid>:1 to /etc/subgid)')"
+fi
+case $(stat -f -c %T "${TMPDIR:-/tmp}") in
+  tmpfs) echo "== note: TMPDIR is a tmpfs: the run's disks are held in RAM and count against memory" >&2 ;;
+esac
+
+W=$(mktemp -d "${TMPDIR:-/tmp}/filia-vm.XXXXXX")
+RUN=$(basename "$W" | tr -cd 'A-Za-z0-9')
+SINK_PID=""; ACL_SOCK=""
+stop_sink() { [ -z "$SINK_PID" ] || { kill "$SINK_PID" 2>/dev/null || true; wait "$SINK_PID" 2>/dev/null || true; SINK_PID=""; }; }
+cleanup() {
+  stop_sink
+  # the shared sink's slot socket is the next run's: take this run's uid off it
+  [ -n "$ACL_SOCK" ] && mapped setfacl -x "u:$UIDSLOT" "$ACL_SOCK" 2>/dev/null
+  [ "${KEEP:-0}" = 1 ] || { mapped rm -rf "$W" 2>/dev/null || rm -rf "$W"; }
+}
+trap cleanup EXIT
+
+# --- the run's files: the caller's folder (0711, the VM uid may only pass
+# through), each file bound into the jail on its own, owned by the VM's uid
+# during the run and given back afterwards (review A1, A2) -------------------
+chmod 0711 "$W"
+LEN=$(stat -L -c %s "$SAMPLE")
+# The sample as a read-only raw disk; QEMU wants whole sectors, so a padded
+# copy for the prototype (the Rust version streams it through a pipe/NBD).
+cp "$SAMPLE" "$W/sample.raw"; truncate -s %512 "$W/sample.raw"
+[ "$LEN" -gt 0 ] || truncate -s 512 "$W/sample.raw"
+chmod 0444 "$W/sample.raw"
+truncate -s 20G "$W/scratch.ext4"; mkfs.ext4 -q -F -O ^has_journal "$W/scratch.ext4"
+truncate -s 20G "$W/results.raw"
+for f in control trace output debug; do : >"$W/$f.log"; done
+prepare_dir "$W"
+VMFILES="$W/scratch.ext4 $W/results.raw $W/control.log $W/trace.log $W/output.log $W/debug.log"
+
+# --- the network: always on (NET=0 only for diagnosing) -------------------------
+NET=${NET:-1}
+if [ "$NET" = 1 ]; then
+  POOL=${FILIA_SINK_DIR:-${TMPDIR:-/tmp}/filia-sink-$(id -un)}
+  pool_alive() {
+    [ -f "$POOL/ready" ] && [ ! -e "$POOL/draining" ] && [ -f "$POOL/pid" ] \
+      && kill -0 "$(tr -cd 0-9 <"$POOL/pid")" 2>/dev/null \
+      && [ $(( $(date +%s) - $(stat -c %Y "$POOL/io/control.log") )) -le 6 ]
+  }
+  # The shared sink if it is there and ready: maintain first (recycle,
+  # drain, restart a dead one), then hold its lock shared for the whole run
+  # (fd 7, beside the pool's folder: it survives a recycling). Otherwise a
+  # sink of this run's own, unless SINK=shared was asked for.
+  WANT=${SINK:-}
+  if [ "$WANT" != own ]; then
+    [ -d "$POOL" ] && "$HERE/sink-pool.sh" maintain
+    SINK=own
+    if pool_alive; then
+      exec 7>"$POOL.lock"; flock -s 7
+      if pool_alive; then SINK=shared; else exec 7>&-; fi
+    fi
+    [ "$WANT" = shared ] && [ "$SINK" != shared ] && { echo "no shared sink ready (sink-pool.sh start)" >&2; exit 2; }
+  fi
+  : >"$W/sample.pcap"; VMFILES="$VMFILES $W/sample.pcap"
+  mkdir -m 0700 "$W/net"
+  case $SINK in
+    shared)
+      # a free slot, held for the whole run (fd 8; QEMU does not inherit it)
+      slots=$(tr -cd 0-9 <"$POOL/slots"); SS=""
+      while [ -z "$SS" ]; do
+        i=0; while [ "$i" -lt "$slots" ]; do
+          exec 8>"$POOL/slot$i.lock"
+          if flock -n 8; then SS=$i; break; fi
+          i=$((i + 1))
+        done
+        [ -n "$SS" ] || sleep 0.1
+      done
+      # a fresh network namespace and services in that slot, for this run
+      mark=$(wc -l <"$POOL/io/control.log")
+      "$HERE/sink-pool.sh" send reset "$SS" "$RUN"
+      i=0; until tail -n +"$((mark + 1))" "$POOL/io/control.log" | grep -q "^FILIA:slot $SS ready $RUN"; do
+        i=$((i + 1)); [ $i -lt 200 ] || { echo "sink slot $SS did not reset" >&2; echo "slot $SS did not reset" >"$POOL/recycle"; exit 1; }
+        sleep 0.05
+      done
+      WIRE=$POOL/sock/slot$SS.sock
+      # this run's VM uid may connect to the slot's socket (taken off at the end)
+      if [ -n "${UIDSLOT:-}" ]; then mapped setfacl -m "u:$UIDSLOT:rw" "$WIRE"; ACL_SOCK=$WIRE; fi
+      echo "== network: shared sink, slot $SS, run $RUN" ;;
+    own)
+      SS=0; RUN=boot
+      SSLOT=""; [ -n "${UIDSLOT:-}" ] && SSLOT=$((UIDSLOT + 32768))
+      [ -z "$SSLOT" ] || [ "$SSLOT" -lt "${SUB#*:}" ] || SSLOT=$((UIDSLOT + 1))
+      mkdir -m 0711 "$W/sock"
+      SINKFILES=""
+      for f in sink-control sink-dns sink-tcp; do : >"$W/net/$f.log"; SINKFILES="$SINKFILES $W/net/$f.log"; done
+      : >"$W/net/sink.pcap"; SINKFILES="$SINKFILES $W/net/sink.pcap"
+      chmod 0711 "$W/net"
+      if [ -n "$SSLOT" ]; then
+        # shellcheck disable=SC2086
+        slot_files "$SSLOT" $SINKFILES
+        mapped setfacl -m "u:$SSLOT:rwx" "$W/sock"
+      fi
+      BINDS="--bind $W/net/sink-control.log /vm/io/control.log --bind $W/net/sink-dns.log /vm/io/dns.log \
+--bind $W/net/sink-tcp.log /vm/io/tcp.log --bind $W/net/sink.pcap /vm/io/slot0.pcap --bind $W/sock /vm/sock"
+      APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 filia.role=sink filia.slots=1"
+      DEVS="-device $SER $(console 0 io/control.log) $(console 1 io/dns.log) $(console 2 io/tcp.log) \
+-netdev stream,id=n0,server=on,addr.type=unix,addr.path=/vm/sock/slot0.sock \
+-object filter-dump,id=d0,netdev=n0,file=/vm/io/slot0.pcap \
+-device $NETDEV,netdev=n0,mac=52:54:00:00:03:00"
+      # exec: $! is the timeout process, and stopping it ends the chain to QEMU
+      (EXEC=exec launch "$W" "$SSLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" 384 $((TIMEOUT + 60))) \
+        >"$W/net/sink-qemu.log" 2>&1 &
+      SINK_PID=$!
+      i=0; until grep -q '^FILIA:sink ready' "$W/net/sink-control.log" 2>/dev/null; do
+        grep -q '^FILIA:error' "$W/net/sink-control.log" 2>/dev/null && { echo "sink VM failed:" >&2; grep -a '^FILIA:error' "$W/net/sink-control.log" | cat -v >&2; exit 1; }
+        i=$((i + 1))
+        if [ $i -ge 300 ] || ! kill -0 "$SINK_PID" 2>/dev/null; then
+          echo "sink VM did not come up:" >&2; cat -v "$W/net/sink-qemu.log" "$W/net/sink-control.log" >&2; exit 1
+        fi
+        sleep 0.05
+      done
+      WIRE=$W/sock/slot0.sock
+      [ -n "${UIDSLOT:-}" ] && mapped setfacl -m "u:$UIDSLOT:rw" "$WIRE"
+      echo "== network: own sink VM" ;;
+    *) echo "SINK: shared or own" >&2; exit 2 ;;
+  esac
+fi
+
+# --- the sample VM -------------------------------------------------------------
+# shellcheck disable=SC2086
+slot_files "${UIDSLOT:-}" $VMFILES
+BINDS="--ro-bind $W/sample.raw /vm/sample.raw --bind $W/scratch.ext4 /vm/scratch.ext4 \
+--bind $W/results.raw /vm/results.raw --bind $W/control.log /vm/control.log \
+--bind $W/trace.log /vm/trace.log --bind $W/output.log /vm/output.log --bind $W/debug.log /vm/debug.log"
+# The guest kernel hardened for the viewers under test (review B4): no
+# 32-bit entry, no vsyscall, no slab merging, memory cleared on alloc (not
+# on free: in a single-use VM that is discarded it buys little and costs
+# boot time and keeps all guest RAM resident, measured 18 Dec 2026), random
+# kernel stack offsets, an oops or warning is a panic (failed
+# kernel exploits oops: the run ends incomplete with a guest-kernel-fault
+# item), lockdown, only signed modules.
+HARDEN=${HARDEN-"ia32_emulation=0 vsyscall=none slab_nomerge init_on_alloc=1 randomize_kstack_offset=on oops=panic panic_on_warn=1 lockdown=integrity module.sig_enforce=1"}
+APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 $HARDEN \
+filia.len=$LEN filia.type=$TYPE filia.tool=$TOOL filia.timeout=$TIMEOUT"
+[ -n "${DEBUG:-}" ] && APPEND="$APPEND console=ttyS0"
+# diagnostic switches for init (DBG="hide=0 sysctl=0 nosuid=0")
+for d in ${DBG_INIT:-}; do case $d in hide=0|sysctl=0|nosuid=0) APPEND="$APPEND filia.dbg_$d" ;; *) echo "DBG_INIT: hide=0 sysctl=0 nosuid=0" >&2; exit 2 ;; esac; done
+[ -n "${TRACE:-}" ] && { [ "$TRACE" = strace ] || { echo "TRACE: strace or empty" >&2; exit 2; }; APPEND="$APPEND filia.trace=strace"; }
+DEVS="$(disk sample /vm/sample.raw on) $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) \
+-device $SER $(console 0 control.log) $(console 1 trace.log) $(console 2 output.log)"
+if [ "$NET" = 1 ]; then
+  BINDS="$BINDS --bind $W/sample.pcap /vm/sample.pcap --bind $WIRE /vm/wire.sock"
+  APPEND="$APPEND filia.net=1"
+  DEVS="$DEVS -netdev stream,id=n0,server=off,addr.type=unix,addr.path=/vm/wire.sock \
+-object filter-dump,id=d0,netdev=n0,file=/vm/sample.pcap \
+-device $NETDEV,netdev=n0,mac=52:54:00:12:34:56"
+fi
+T0=$(date +%s.%N)
+set +e
+launch "$W" "${UIDSLOT:-}" "$IMG/rootfs.ext4" "$IMG/vmlinuz" "$IMG/initrd" "$MEM" $((TIMEOUT + 60)) 2>"$W/qemu.err"
+RC=$?
+set -e
+T1=$(date +%s.%N)
+# the VM is gone: its files are the caller's again
+# shellcheck disable=SC2086
+[ -n "${UIDSLOT:-}" ] && give_back $VMFILES
+
+# --- the sink's side of this run -------------------------------------------------
+if [ "$NET" = 1 ]; then
+  if [ "$SINK" = shared ]; then
+    sleep 0.2   # the sink logs a connection when it closes
+    grep -a "^s$SS $RUN " "$POOL/io/dns.log" >"$W/net/sink-dns.log" || true
+    grep -a "^FILIA-TCP s$SS $RUN " "$POOL/io/tcp.log" >"$W/net/sink-tcp.log" || true
+    python3 -I "$HERE/pcap-slice.py" "$POOL/io/slot$SS.pcap" "$W/net/sink.pcap" "$T0" "$(awk "BEGIN{printf \"%.3f\", $T1 + 0.5}")" >/dev/null
+    ( flock 9; n=$(tr -cd 0-9 <"$POOL/runs"); echo $(( ${n:-0} + 1 )) >"$POOL/runs" ) 9>"$POOL/runs.lock"
+  else
+    stop_sink
+    # shellcheck disable=SC2086
+    [ -n "${SSLOT:-}" ] && give_back $SINKFILES
+  fi
+  cp "$W/sample.pcap" "$W/net/sample.pcap"
+fi
+
+# --- was the run complete? (review A20: an incomplete run is never clean) -----
+: >"$W/items.run"
+ctl=$(tr -d '\r' <"$W/control.log" | grep -a '^FILIA:' | sed 's/^FILIA:\([a-z]*\).*/\1/' | tr '\n' ' ')
+# ready, start, exit and done must all come, in this order
+if printf '%s\n' "$ctl" | grep -qE '(^| )ready( .*)? start( .*)? exit( .*)? done( |$)'; then complete=1; else complete=0; fi
+[ "$RC" = 0 ] || complete=0
+# 126/127: the program could not be started (not executable, not found)
+pe=$(tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:exit \([0-9]*\).*/\1/p' | head -1)
+case $pe in 126|127) echo "program-not-run rc=$pe" >>"$W/items.run" ;; esac
+if [ "$complete" = 0 ]; then
+  echo "run-incomplete qemu=$RC control=$(echo "$ctl" | tr ' ' ',')" >"$W/items.run"
+fi
+grep -aqE 'Kernel panic|Oops|BUG:|general protection fault|WARNING: CPU' "$W/control.log" \
+  && echo "guest-kernel-fault" >>"$W/items.run"
+# what the program left running after it ended (A12: daemonising is a finding)
+sv=$(tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:survivors \([0-9]*\).*/\1/p' | head -1)
+[ "${sv:-0}" -gt 0 ] && echo "survivors" >>"$W/items.run"
+
+echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB)$( [ "$complete" = 1 ] || echo ', RUN INCOMPLETE')"
+[ -s "$W/qemu.err" ] && { echo "== qemu messages (escaped)"; head -5 "$W/qemu.err" | cut -c1-200 | cat -v; }
+echo "== control (kernel messages and FILIA: lines from init)"
+tr -d '\r' <"$W/control.log" | head -20 | cat -v
+echo "== program output (escaped, first 20 lines)"
+head -20 "$W/output.log" | cat -v
+echo "== results (tar listing, read in the parser jail)"
+parse_jail --ro-bind "$W/results.raw" /r.tar -- /usr/bin/tar -tvf /r.tar 2>&1 | head -20 | cat -v
+if [ -n "${OUTDIR:-}" ]; then
+  mkdir -p "$OUTDIR"
+  parse_jail --ro-bind "$W/results.raw" /r.tar --bind "$OUTDIR" /out -- \
+    /usr/bin/tar -xf /r.tar -C /out --no-same-owner --no-same-permissions 2>/dev/null || true
+fi
+
+# --- what the run did: sensor, scratch disk, network; then the baseline ---------
+: >"$W/items.trace"; : >"$W/items.net"
+if [ "${TRACE:-}" = strace ]; then
+  echo "== trace: strace, $(wc -l <"$W/trace.log") lines (not summarised)"
+else
+  echo "== sensor (trace-report.sh)"
+  "$HERE/trace-report.sh" "$W/trace.log" "$W/items.trace"
+fi
+echo "== written in the VM outside the extraction folder (scratch-report.sh)"
+"$HERE/scratch-report.sh" "$W/scratch.ext4" "$W/items.fs" "$TYPE"
+if [ "$NET" = 1 ]; then
+  echo "== network (net-report.sh: both ends of the wire and the sink's logs)"
+  "$HERE/net-report.sh" "$W/net" "$W/items.net" | tee "$W/net/report.txt"
+  # an anomaly retires the shared sink (sink-pool.sh maintain recycles it)
+  if [ "$SINK" = shared ] && grep -q '^  WIRE:' "$W/net/report.txt"; then
+    echo "run $RUN: the two captures differ" >"$POOL/recycle"
+  fi
+fi
+cat "$W/items.run" "$W/items.trace" "$W/items.fs" "$W/items.net" | sort -u >"$W/items"
+[ -n "${ITEMS_TO:-}" ] && cp "$W/items" "$ITEMS_TO"
+# Never subtracted by a baseline (review A22): what no viewer may do on any
+# file, however often it was seen on harmless ones.
+NEVER='^(run-incomplete|program-not-run|guest-kernel-fault|trace-incomplete|scratch-unreadable|privilege|fs-canary|fs-setid|fs-root-owned|fs-odd-name|open-sensitive|crash |setid |call (bpf|init_module|finit_module|delete_module|kexec_load|kexec_file_load)|exec /(tmp|sandbox|home|dev/shm)/)'
+BL=${BASELINE:-$IMG.baseline}/$TOOL-$TYPE.items
+grep -E "$NEVER" "$W/items" >"$W/items.never" || true
+if [ -f "$BL" ]; then
+  grep -vE "$NEVER" "$W/items" | comm -23 - "$BL" | sort -u - "$W/items.never" >"$W/items.new"
+  echo "== new this time: $(wc -l <"$W/items.new") (and $(grep -vE "$NEVER" "$W/items" | comm -12 - "$BL" | wc -l) that $TOOL always shows on a $TYPE file)"
+  cat -v "$W/items.new" | sed 's/^/  /'
+else
+  echo "== no baseline for $TOOL on $TYPE ($BL): all $(wc -l <"$W/items") items are shown above (baseline.sh)"
+fi
+[ -n "${DEBUG:-}" ] && { echo "== debug (serial, last 15 lines)"; tail -15 "$W/debug.log" | cat -v; }
+[ "${KEEP:-0}" = 1 ] && echo "kept: $W"
+exit 0

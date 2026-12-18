@@ -1,0 +1,10 @@
+# downloads and build results stay on the machine (fetch.sh, build-debs.sh,
+# make-samples.sh and spike.sh make them again)
+artifacts/
+cf/
+debs/
+src/
+samples/
+inspect/
+results/
+tools/bpf-probe

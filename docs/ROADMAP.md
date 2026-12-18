@@ -11,9 +11,12 @@ design, and the training plan.
 
 ## 1. Next steps, in order
 
-1. **Run the tests that could not run yet** on the analysis machine with KVM (TESTING.md parts B
-   to E): Kata Containers and its VM cache, the offline proof, HDD-scale scans, static checks on
-   real files. Record the numbers in the report (part L) and in SANDBOX.md.
+1. **Continue the VM sandbox on a newer machine** (state and steps: ANALYSIS-HOST.md section
+   10): set up the host, bundle and baseline, then the Android spike (Phase A; the first test
+   host's CPU was too old for Android), then the Rust backend that replaces the prototype's
+   scripts. The Kata/Docker plan is superseded by jailed single-use KVM guests (decision to be
+   recorded in ARCHITECTURE section 0). The other tests that could not run yet stay: the offline
+   proof, HDD-scale scans, static checks on real files (TESTING.md parts B, D, E).
 2. **Build the evaluation corpus and the detection matrix** (TESTING.md part KD; script
    `eval/matrix.py` in filia-detect-train). It decides every later step: which components stay
    (static rules, bitstream checks, YARA, sandbox, each model).
@@ -55,6 +58,8 @@ design, and the training plan.
 | Licence follow-ups | `THIRD-PARTY-NOTICES` in release archives; a "Source" link in the web page for AGPL section 13; legal review of `CLA.md` before outside contributions are merged |
 | systemd unit | Add `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `MemoryMax=`, `TasksMax=`, `PrivateTmp=yes` |
 | macOS and Windows | Scan only (decision); the sandbox commands must fail with a clear message there (TESTING.md I3) |
+| Sandbox guest distributions | The VM sandbox's guests are Arch Linux, pinned to an Arch Linux Archive date. A Debian recipe is produced **only on request** (owner, 18 Dec 2026); Android (stock AOSP) follows after the Linux sandbox, plan outside the repository |
+| Idea: hidden signals in the audio track of videos (owner, 17 Dec 2026) | Check the audio tracks of video files for information hidden at the edges of hearing: near-ultrasonic beacons (about 17.5–22 kHz) as used by the advertising industry for cross-device tracking (e.g. SilverPush-style "audio beacons" that an app on a phone picks up), and infrasonic or very low-frequency markers (below about 20 Hz). Possible approach: decode the audio track (a permissively licensed pure-Rust decoder such as `symphonia`), compute the energy per band over time, and flag narrowband carriers, on-off or FSK patterns and energy above or below the audible band that the rest of the track does not explain. New signals (e.g. `audio:ultrasonic-carrier`, `audio:infrasonic-marker`) go into FILia-detect's vocabulary with their rules, probably at low or medium severity. Open: audio is deferred by the scope rule (AGENTS rule 8), so the owner decides whether audio tracks inside videos come first; samples and the false-alarm rate (music, camera noise, lossy codecs that cut above 16 kHz) to be measured in the evaluation corpus first |
 
 ### FILia-detect
 
