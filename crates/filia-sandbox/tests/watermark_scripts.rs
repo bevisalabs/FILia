@@ -3,6 +3,9 @@
 //! third-party package. Skipped where `python3` (3.11 or newer) is missing.
 //! The detectors themselves are tested with real marks as described in
 //! docs/SANDBOX.md ("Quick start: watermark detectors").
+//!
+//! Linux only, like the sandbox itself (AGENTS rule 9; same as tests/engine.rs).
+#![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
