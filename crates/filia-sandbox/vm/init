@@ -80,8 +80,8 @@ case $TOOL in
   mkbenign) set -- /opt/filia/mkbenign ;;   # harmless files for baseline.sh
   *) die "unknown tool" ;;
 esac
-# The sensor first (eBPF, as root; the program can neither see nor stop
-# it), then the program; with filia.trace=strace the old way (run: strace
+# The sensor first (FILia's eBPF sensor, as root; the program can neither
+# see nor stop it), then the program; with filia.trace=strace the old way (run: strace
 # as the program's user).
 if [ "$TRACE" = strace ]; then
   say "start $TOOL (strace)"
@@ -91,8 +91,8 @@ if [ "$TRACE" = strace ]; then
   say "exit $?"
 else
   mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
-  # bpftrace needs a writable temporary folder: init's own tmpfs
-  TMPDIR=/run bpftrace -q -o /run/sensor.log /opt/filia/sensor.bt 2>/run/sensor.err &
+  # FILia's eBPF sensor (filia-sensor + sensor.bpf.o, crates/filia-sensor)
+  /opt/filia/filia-sensor --obj /opt/filia/sensor.bpf.o --uid 1000 >/run/sensor.log 2>/run/sensor.err &
   SENSOR=$!
   i=0; until grep -q 'FILIA-SENSOR ready' /run/sensor.log 2>/dev/null; do
     i=$((i + 1)); [ $i -lt 600 ] && kill -0 $SENSOR 2>/dev/null || die "sensor: $(head -c 300 /run/sensor.err | tr '\n' ' ')"

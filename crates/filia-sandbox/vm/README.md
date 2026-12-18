@@ -12,13 +12,13 @@ Setup, procedure, measurements and open points: [docs/ANALYSIS-HOST.md](../../..
 | `seccomp-deny.py` | analysis host | writes the extra seccomp filter for QEMU |
 | `run-one.sh` | analysis host | opens one file with one program in a fresh, jailed VM |
 | `net-report.sh` | analysis host | summarises a network run: both captures, the sink's logs, scans |
-| `trace-report.sh` | analysis host | summarises the eBPF sensor's events, checks its integrity |
+| `trace-report.sh` | analysis host | summarises the eBPF sensor's events (`filia-sensor`), checks its integrity |
 | `scratch-report.sh` | analysis host | lists every write of the run from the scratch disk (debugfs, jailed, no mount) |
 | `baseline.sh` | analysis host | records what each program always does on harmless files |
 | `sink-pool.sh` | analysis host | the shared sink: start, stop, status, maintain (recycling), send |
 | `pcap-slice.py` | analysis host | cuts one run's time window out of the shared sink's capture |
 | `vmlib.sh` | analysis host | the jail and launch of one VM, shared by run-one.sh and sink-pool.sh |
-| `Dockerfile`, `mkinitcpio-filia.conf`, `init`, `sensor.bt` | (in the image) | the guest recipe, its initramfs, its PID 1 and the eBPF sensor; the program scripts come from `../src/image/` |
+| `Dockerfile`, `mkinitcpio-filia.conf`, `init` | (in the image) | the guest recipe (with a build stage for the eBPF sensor, `../../filia-sensor`), its initramfs and its PID 1; the program scripts come from `../src/image/` |
 | `Dockerfile.sink`, `sink`, `catchall.py` | (in the sink image) | the sink VM of network runs: one namespace per slot, answers every name, address and port, logs it |
 | `netprobe`, `fsprobe` | (in the image) | **test programs** that behave like a sample phoning home and scanning, or changing files |
 | `mkbenign` | (in the image) | makes the harmless files of the baseline |

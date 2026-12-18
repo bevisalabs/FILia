@@ -103,9 +103,9 @@ writes one uncompressed tar (≈ 3.2 GB) of eight files:
 
 * `rootfs.ext4`, `vmlinuz`, `initrd`: the **sample image** (`vm/Dockerfile`): the programs people
   open files with (7-Zip, unrar, libarchive/bsdtar, unzip, poppler, ffmpeg, ImageMagick, ExifTool,
-  libjpeg-turbo), bpftrace for the sensor, FILia's init (`vm/init`, PID 1 of every VM) and its
-  test programs; about 2.4 GB, of which about 0.5 GB is bpftrace's LLVM/clang (goes with the
-  Rust sensor, section 9);
+  libjpeg-turbo), FILia's eBPF sensor (`crates/filia-sensor`, built in a build stage of the
+  recipe: the BPF program with clang, the loader with cargo; no compiler in the image), FILia's
+  init (`vm/init`, PID 1 of every VM) and its test programs;
 * `sink.ext4`, `sink-vmlinuz`, `sink-initrd`: the **sink image** (`vm/Dockerfile.sink`): only the
   kernel, iproute2, nftables, dnsmasq, python and the sink's scripts; about 0.76 GB;
 * `MANIFEST`: version, build date and engine, per image the kernel and the archive date, a hash
@@ -194,14 +194,30 @@ the program always does:
 
 | Report | Reads | Items |
 |---|---|---|
-| `trace-report.sh` | the sensor's events (`vm/sensor.bt`, bpftrace, root in the guest: the program can neither see nor stop it) | `exec`, `net-connect`/`net-socket`/`net-sendto`, `call` (ptrace, unshare, setns, mount, bpf, memfd_create, module loading, io_uring, userfaultfd, perf, keyrings, setuid family, capset, prctl), `crash signal-N`, `exec-memory` (anonymous executable memory), `link`, `rename`, `unlink`, `setid`, `open-write` outside the extraction folder, `open-sensitive` (`/etc/shadow`, `.ssh`, `/proc/*/mem`, …) |
+| `trace-report.sh` | the sensor's events (`crates/filia-sensor`, root in the guest: the program can neither see nor stop it) | `exec`, `net-connect`/`net-socket`/`net-sendto`, `call` (ptrace, unshare, setns, mount, bpf, memfd_create, module loading, io_uring, userfaultfd, perf, keyrings, setuid family, capset, prctl), `crash signal-N`, `exec-memory` (anonymous executable memory), `link`, `rename`, `unlink`, `setid`, `open-write` outside the extraction folder, `open-sensitive` (`/etc/shadow`, `.ssh`, `/proc/*/mem`, …) |
 | `scratch-report.sh` | the scratch disk's `upper/`, with `debugfs` in user space (read-only "catastrophic" mode) in bubblewrap with the seccomp filter | `fs-write` anywhere outside the extraction folder, `fs-delete` (overlay whiteouts), `fs-link PATH -> TARGET`, `fs-canary` (`.bashrc`, `.profile`, `.ssh/`, autostart, `.local/bin`, Desktop, Windows Startup), `fs-home`, `fs-tmp`, `fs-opaque` |
 | `net-report.sh` | both captures and the sink's logs (section 7) | `net-dns`, `net-tcp`, `net-udp`, `net-arp`, `net-icmp`, `net-ip6` |
 
+**The sensor** (`crates/filia-sensor`): a BPF program in C (`bpf/sensor.bpf.c`) and a loader in
+Rust (aya, MIT/Apache-2.0; no `unsafe`). The BPF program attaches to the generic system-call
+tracepoints (`raw_syscalls`) and to exec, fork, exit and signal delivery; it follows the
+processes that start as the program's uid and everything forked from them, also after a change
+of uid. For each reported system call it records the entry (arguments; paths read from the
+caller's memory) and the exit (the **return value**, so a refused attempt is told apart from a
+done one; paths read again there if the page was not in memory at entry). Paths up to 256 bytes;
+every byte that is not plain printable ASCII is escaped as `\xNN`, so one event is one line.
+Kernel-version differences (the fork tracepoint's layout) are read from tracefs at start.
+Compared with strace (`TRACE=strace`) it is invisible to the program (no `TracerPid`, no failing
+`ptrace(TRACEME)`), cannot be stopped or forged by it, does not change its behaviour (setuid,
+timing), and sees every process, not only a ptrace tree.
+
 The sensor's **integrity** is checked too: it must say "ready" before the program starts and
-"end" after it, its events carry a sequence number without gaps, and it sends a heartbeat every
-second. A missing start, end or heartbeat, or a gap, is reported as "monitor tampered" (FM-108
-`no-trace`): a sample cannot silence the sensor unnoticed.
+"end" after it, its lines are numbered without gaps, and it sends a heartbeat every second. The
+kernel side numbers every event before writing it and counts what the ring buffer had no room
+for and the strings it could not read; the end line carries those counts. A missing start, end
+or heartbeat, or a gap, is "monitor tampered"; events missing, lost or unreadable in the kernel
+make the trace "incomplete" (both FM-108 `no-trace`): a sample cannot silence the sensor
+unnoticed, and a lost event is never silent.
 
 **Baseline** (`baseline.sh`, once per installed image, on the analysis host, offline): a VM with
 the test program `mkbenign` makes harmless files with the image's own programs (video: mp4, mkv,
@@ -335,11 +351,15 @@ zip opened by bsdtar:
 
 | Trace | Guest boot to init | Per file, one at a time | 4 parallel |
 |---|---|---|---|
-| eBPF sensor (bpftrace, compiles in the guest: ≈ 3 s) | 1.15 s | 7.70 s | 1.98 s |
+| eBPF sensor, first version (bpftrace, compiles in the guest: ≈ 3 s) | 1.15 s | 7.70 s | 1.98 s |
 | `TRACE=strace` | 1.15 s | 4.28 s | |
+| **eBPF sensor `filia-sensor`** (aya; ready 0.11 s after start) | 1.05 s | **4.98 s** | **1.15 s** |
 
-The baseline (19 harmless files, 48 runs, 4 at a time) takes about 2 minutes. The sensor's
-start-up is the largest cost now: the precompiled Rust sensor (section 9) removes it.
+The baseline (19 harmless files, 48 runs, 4 at a time) takes about 2 minutes. With
+`filia-sensor` instead of bpftrace the sample image shrank from 2.37 GB to 1.59 GB (no LLVM), the
+VM of an `fsprobe` run from 6.2 s to 2.9 s, and refused attempts are told apart
+(`open-write /etc/cron.d/evil (refused)`); a non-blocking connect under way (EINPROGRESS) is not
+a refusal.
 
 Findings on the way:
 
@@ -378,7 +398,8 @@ read from the host; the network always on; the baseline.
 
 | Point | Plan |
 |---|---|
-| the sensor is bpftrace: it compiles in the guest (≈ 3 s per run under nested KVM) and brings ≈ 0.5 GB of LLVM/clang into the image | a small precompiled sensor in Rust (`aya`, MIT/Apache-2.0) with the same line protocol |
+| the sensor reads the program's uid and its descendants; a kernel exploit that gains root can stop it (a gap or a missing end shows that) | the verdict stays with the outside evidence (scratch disk, wire) |
+| exec is recorded with its path, not its arguments | read argv from the new process's memory at exec |
 | the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
 | the scratch disk is read with `debugfs` (C, jailed) | a user-space ext4 reader in Rust (`ext4-view`, read-only, no unsafe) in a confined process |
 | the baseline's files come from `mkbenign` only | add real harmless files (the evaluation corpus) to `samples/`; RAR files (no free RAR writer) |

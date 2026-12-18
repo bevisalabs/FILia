@@ -7,6 +7,20 @@
 # result into a read-only ext4 root and takes the kernel and initramfs from
 # /boot/filia-vmlinuz and /boot/filia-initrd.img (the contract of every
 # recipe). The sink of network runs has its own image (Dockerfile.sink).
+# --- build stage: FILia's eBPF sensor (bpf/sensor.bpf.c with clang, the
+# loader filia-sensor with cargo); only the two results go into the image
+FROM archlinux:base AS sensor-build
+ARG ARCHIVE_DATE=2026/12/16
+RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
+ && pacman -Syyuu --noconfirm && pacman -S --noconfirm --needed rust gcc clang libbpf linux-api-headers
+COPY filia-sensor /src/filia-sensor
+COPY Cargo.lock /src/filia-sensor/Cargo.lock
+RUN cd /src/filia-sensor \
+ && clang -O2 -g -target bpf -Wall -Werror -c bpf/sensor.bpf.c -o /sensor.bpf.o \
+ && cargo build --release \
+ && cp target/release/filia-sensor /filia-sensor
+
+# --- the sample image
 FROM archlinux:base
 ARG ARCHIVE_DATE=2026/12/16
 RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
@@ -15,7 +29,7 @@ RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\
  && pacman -S --noconfirm --needed \
       7zip unrar libarchive unzip poppler strace file \
       ffmpeg imagemagick perl-image-exiftool libjpeg-turbo \
-      linux mkinitcpio util-linux e2fsprogs iproute2 bpftrace kmod perl \
+      linux mkinitcpio util-linux e2fsprogs iproute2 kmod perl \
  && rm -rf /var/cache/pacman/pkg/* /usr/share/doc /usr/share/man /usr/share/info
 # Kernel and initramfs: only what the boot needs (virtio, ext4, overlay).
 # Then only those modules stay: a sample that gains root finds nothing else.
@@ -37,5 +51,8 @@ RUN useradd -m -u 1000 -s /bin/sh sandbox \
  && echo '# FILia canary' >> /home/sandbox/.profile \
  && chown -R sandbox:sandbox /home/sandbox /sandbox/out \
  && chmod 0755 /sandbox/in
-COPY run launch contents open-one init netprobe fsprobe mkbenign sensor.bt /opt/filia/
-RUN chmod 0755 /opt/filia/*
+COPY run launch contents open-one init netprobe fsprobe mkbenign /opt/filia/
+COPY --from=sensor-build /filia-sensor /sensor.bpf.o /opt/filia/
+RUN chmod 0755 /opt/filia/run /opt/filia/launch /opt/filia/contents /opt/filia/open-one /opt/filia/init \
+      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/filia-sensor \
+ && chmod 0644 /opt/filia/sensor.bpf.o

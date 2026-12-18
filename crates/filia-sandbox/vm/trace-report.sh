@@ -1,11 +1,15 @@
 #!/bin/sh
 # Summarises the eBPF sensor's events of one run (prototype).
 #   trace-report.sh TRACE.log ITEMS-OUT
-# TRACE.log: "SEQ NSECS PID UID COMM EVENT DETAILS" lines, "FILIA-HB SEQ"
-# heartbeats, "FILIA-SENSOR ready|end" (sensor.bt). Writes one item per line
-# to ITEMS-OUT for the baseline (paths normalised: /proc/<pid>, numbers and
-# random names), and prints the findings plus the sensor's integrity: start
-# and end seen, sequence without gaps, a heartbeat at least every 3 s.
+# TRACE.log (filia-sensor, crates/filia-sensor): "SEQ NSECS PID UID COMM
+# EVENT DETAILS ret=N" lines (ret=? when the call never returned),
+# "FILIA-HB SEQ received= kernel= missing= lost= unreadable=" heartbeats,
+# "FILIA-SENSOR ready" and "FILIA-SENSOR end <the same counters>". Writes one
+# item per line to ITEMS-OUT for the baseline (paths normalised: /proc/<pid>,
+# numbers and random names; a refused call is marked "(refused)", one that
+# never returned "(no return)"), and prints the findings plus the sensor's
+# integrity: start and end seen, lines without gaps, a heartbeat at least
+# every 3 s, and no event missing, lost or unreadable in the kernel.
 # The lines come from the guest: everything shown is escaped (cat -v).
 set -eu
 TR=$1; OUT=$2
@@ -15,7 +19,11 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
     gsub(/[A-Za-z0-9_]*[0-9][A-Za-z0-9_]*/, "#", p)      # tokens with digits: pids, random names
     return p
   }
-  function item(s) { items[s]++ }
+  function item(s) { items[s ret_note]++ }
+  function counter(name,   i, f) {                       # "lost=3" from the end line
+    for (i = 1; i <= NF; i++) if (index($i, name "=") == 1) { f = substr($i, length(name) + 2); return f + 0 }
+    return 0
+  }
   function hex(h,   i, c, v) {                         # "0x241" -> 577 (POSIX awk, no strtonum)
     h = tolower(h); sub(/^0x/, "", h); v = 0
     for (i = 1; i <= length(h); i++) { c = index("0123456789abcdef", substr(h, i, 1)) - 1; v = v * 16 + c }
@@ -23,21 +31,28 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
   }
   function bit(v, b) { return int(v / b) % 2 }
   /^FILIA-SENSOR ready/ { ready = 1; next }
-  /^FILIA-SENSOR end/   { ended = 1; next }
+  /^FILIA-SENSOR end/   { ended = 1; missing = counter("missing"); lost = counter("lost"); unreadable = counter("unreadable"); next }
   /^FILIA-HB / { hb++; next }
   $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+    ret_note = ""
+    if ($NF ~ /^ret=/) {
+      r = substr($NF, 5); NF--
+      # -115 EINPROGRESS (a non-blocking connect under way) and -11 EAGAIN are not refusals
+      if (r == "?") ret_note = " (no return)"; else if (r + 0 < 0 && r + 0 != -115 && r + 0 != -11) ret_note = " (refused)"
+    }
     seq = $1 + 0; n++
     if (last && seq != last + 1) gaps += seq - last - 1
     last = seq
     if (!first_ns) first_ns = $2; last_ns = $2
     ev = $6; comm = $5
     if (ev == "exec")      { item("exec " $7) }
-    else if (ev == "connect" && $7 == "inet") { item("net-connect " $8) }
-    else if (ev == "connect") { item("net-connect family-" $9) }
+    else if (ev == "connect" && ($7 == "inet" || $7 == "inet6")) { item("net-connect " $8) }
+    else if (ev == "connect" && $7 == "unix") { item("net-connect unix " norm($8)) }
+    else if (ev == "connect") { item("net-connect family-" $8) }
     else if (ev == "sendto")  { item("net-sendto " $8) }
     else if (ev == "socket")  { item("net-socket " $7 "/" $8) }
     else if (ev == "bind" || ev == "listen") { item("net-" ev) }
-    else if (ev == "call")    { c = $7; sub(/.*sys_enter_/, "", c); item("call " c) }
+    else if (ev == "call")    { item("call " $7) }
     else if (ev == "signal")  { item("crash signal-" $7 " " comm) }
     else if (ev == "kill")    { item("kill signal-" $8) }
     else if (ev == "mprotect-exec" || ev == "mmap-anon-exec") { item("exec-memory " comm) }
@@ -58,8 +73,10 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
     for (s in items) print s > out
     secs = (last_ns - first_ns) / 1e9
     printf "sensor: %s, %d events, %d heartbeats", (ready ? "ready" : "NOT READY"), n, hb
-    printf "%s%s\n", (ended ? ", ended" : ", NO END"), (gaps ? ", " gaps " EVENTS MISSING" : ", no gaps")
+    printf "%s%s", (ended ? ", ended" : ", NO END"), (gaps ? ", " gaps " LINES MISSING" : ", no gaps")
+    printf ", kernel: %d missing, %d lost, %d unreadable\n", missing, lost, unreadable
     if (!ready || !ended || gaps || (secs > 3 && hb < secs / 3)) print "  TRACE: the sensor was stopped, silenced or lost events (monitor tampered)"
+    else if (missing || lost || unreadable) print "  TRACE: the sensor could not record every event (trace incomplete)"
   }
 '
 sort -o "$OUT" "$OUT"

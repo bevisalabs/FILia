@@ -30,7 +30,11 @@ trap 'rm -rf "$T"; for c in $CTS; do $ENGINE rm -f "$c" >/dev/null 2>&1 || true;
 # Build context: the recipes, init and sink files from here, the program
 # scripts shared with the container image from ../src/image.
 mkdir "$T/ctx" "$T/b"
-cp "$HERE/Dockerfile" "$HERE/Dockerfile.sink" "$HERE/mkinitcpio-filia.conf" "$HERE/init" "$HERE/sink" "$HERE/catchall.py" "$HERE/netprobe" "$HERE/fsprobe" "$HERE/mkbenign" "$HERE/sensor.bt" "$T/ctx/"
+cp "$HERE/Dockerfile" "$HERE/Dockerfile.sink" "$HERE/mkinitcpio-filia.conf" "$HERE/init" "$HERE/sink" "$HERE/catchall.py" "$HERE/netprobe" "$HERE/fsprobe" "$HERE/mkbenign" "$T/ctx/"
+# the eBPF sensor's source (built in the recipe's build stage) and the lock file
+mkdir "$T/ctx/filia-sensor"
+cp -r "$HERE/../../filia-sensor/Cargo.toml" "$HERE/../../filia-sensor/src" "$HERE/../../filia-sensor/bpf" "$T/ctx/filia-sensor/"
+cp "$HERE/../../../Cargo.lock" "$T/ctx/Cargo.lock"
 for f in run launch contents open-one; do cp "$HERE/../src/image/$f" "$T/ctx/"; done
 
 # image NAME DOCKERFILE PREFIX: build, export, kernel and initramfs out, ext4 from the tar
@@ -62,7 +66,7 @@ image sink Dockerfile.sink sink-
   echo "filia-sandbox-vm $V"
   echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ) with $($ENGINE --version | head -1)"
   cat "$T/kernels"
-  echo "recipe $(cd "$T/ctx" && cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign sensor.bt run launch contents open-one | sha256sum | cut -d' ' -f1)"
+  echo "recipe $(cd "$T/ctx" && cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign run launch contents open-one filia-sensor/Cargo.toml filia-sensor/src/main.rs filia-sensor/bpf/sensor.bpf.c Cargo.lock | sha256sum | cut -d' ' -f1)"
   cat "$T/packages"
 } >"$T/b/MANIFEST"
 (cd "$T/b" && sha256sum rootfs.ext4 vmlinuz initrd sink.ext4 sink-vmlinuz sink-initrd MANIFEST >SHA256SUMS)
