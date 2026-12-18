@@ -28,7 +28,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-CF="$HERE/cf"
+CF="${CF:-$HERE/cf}"   # CF=…/cf-filia: a prepared image (tools/fbe-off.py + vbmeta with verification off)
 IMG="${IMG:-filia-android-cf-runner:latest}"
 NET="${NET:-slirp}"; VSOCK="${VSOCK:-user}"
 VMM="${VMM:-qemu_cli}"; CPUS="${CPUS:-4}"; MEM="${MEM:-4096}"
@@ -455,9 +455,12 @@ step_disk() {        # A.2.8
   # mount, and --use_overlay=false (to read the image file on the host) fails with crosvm
   # ("failed to lock file") and cannot follow an overlay boot in the same home.
   local fmt s raw dm
-  for fmt in f2fs ext4; do
+  # DISK_FORMATS (default "f2fs ext4"); DISK_EXTRA: more launch flags, e.g. --use_overlay=false
+  # (only as the first launch in a container), so the host can read the data image file itself
+  for fmt in ${DISK_FORMATS:-f2fs ext4}; do
     rep "### userdata $fmt"
-    local extra=(--data_policy=always_create --blank_data_image_mb=2048)
+    # shellcheck disable=SC2206
+    local extra=(--data_policy=always_create --blank_data_image_mb=2048 ${DISK_EXTRA:-})
     has_flag userdata_format && extra+=(--userdata_format=$fmt)
     boot "disk-$fmt" "$VMM" "$CPUS" "$MEM" "${extra[@]}"; s=$BOOT_S; rep "boot rc=$BOOT_RC ${s}s"
     [ $BOOT_RC = 0 ] || continue
@@ -472,11 +475,27 @@ step_disk() {        # A.2.8
     rep "plaintext marker (64 lines in /data/local/tmp, file name FILIA_MARKER in Download) found:"
     { echo "decrypted /data device $dm (control):"; sh_ "grep -a -o -e FILIA_PLAINTEXT_MARKER -e FILIA_MARKER.png $dm | sort | uniq -c"
       echo "raw partition $raw (outside view):"; sh_ "grep -a -o -e FILIA_PLAINTEXT_MARKER -e FILIA_MARKER.png $raw | sort | uniq -c; echo end"; } 2>&1 | tr -d '\r' | code
+    # a tombstone to look for from outside
+    sh_ 'sleep 300 </dev/null >/dev/null 2>&1 & p=$!; sleep 1; kill -SEGV $p; sleep 12; ls /data/tombstones | head -3; sync' >/dev/null 2>&1
+    local crypt; crypt=$(sh_ 'getprop ro.crypto.state' | tr -d '\r')
+    if [ "$crypt" != encrypted ] && [ "$fmt" = ext4 ]; then
+      # outside view 1: the raw partition, pulled through the guest, read with debugfs on the host side
+      x sh -c "/cf/bin/adb -s $SERIAL exec-out 'dd if=$raw bs=4M 2>/dev/null' > /work/userdata-$fmt.raw"
+      rep "Outside view of the raw partition ($(x sh -c "du -h /work/userdata-$fmt.raw | cut -f1"), pulled through the guest), \`debugfs -c\` on the host side:"
+      x sh -c "f=/work/userdata-$fmt.raw; dumpe2fs -h \$f 2>/dev/null | grep -E 'volume name|features|state'; for d in /media/0/Download /tombstones /local/tmp; do echo \"== ls \$d\"; debugfs -c -R \"ls -l \$d\" \$f 2>/dev/null | head -8; done; echo '== cat /local/tmp/FILIA_MARKER.txt'; debugfs -c -R 'cat /local/tmp/FILIA_MARKER.txt' \$f 2>/dev/null | head -2; rm -f \$f" 2>&1 | code
+    fi
     adb exec-out "dd if=$raw bs=1M count=16 2>/dev/null" > "$OUT/raw/userdata-$fmt-head16M.bin" 2>/dev/null
     rep "First 16 MiB of the raw partition, read on the host:"
     { echo "file: $(file -b "$OUT/raw/userdata-$fmt-head16M.bin")"
       echo "entropy (bits/byte): $(python3 -I -c 'import math,sys,collections; d=open(sys.argv[1],"rb").read(); c=collections.Counter(d); print(round(-sum(v/len(d)*math.log2(v/len(d)) for v in c.values()),3) if d else "-")' "$OUT/raw/userdata-$fmt-head16M.bin")"
       x sh -c "dumpe2fs -h /out/raw/userdata-$fmt-head16M.bin 2>&1 | head -3; debugfs -c -R 'ls -l /' /out/raw/userdata-$fmt-head16M.bin 2>&1 | head -5"; } | code
+    # outside view 2 (DISK_EXTRA=--use_overlay=false): the data image file on the host, after shutdown
+    if [ "$crypt" != encrypted ] && [ "$fmt" = ext4 ] && grep -q -- '--use_overlay=false' <<<"${DISK_EXTRA:-}"; then
+      stop_dev
+      local img; img=$(xr sh -c "find /var/tmp/cvd /work -xdev -type f \( -name 'userdata.img' -o -name 'data.img' \) -size +100M 2>/dev/null | head -1")
+      rep "Data image file on the host after shutdown: ${img:-none found}"
+      [ -n "$img" ] && xr sh -c "file -b '$img'; debugfs -c -R 'ls -l /media/0/Download' '$img' 2>/dev/null | head -6; debugfs -c -R 'ls -l /tombstones' '$img' 2>/dev/null | head -5; debugfs -c -R 'cat /local/tmp/FILIA_MARKER.txt' '$img' 2>/dev/null | head -1" 2>&1 | code
+    fi
   done
   rep "Rust ext4 reader: not available yet (FILia backend step 0.1); compare when it exists."
 }

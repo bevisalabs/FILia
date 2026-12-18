@@ -329,3 +329,56 @@ None were needed. Host changes that would only be needed for modes not used here
 (Cuttlefish's tap networking) and `modprobe vhost_vsock` (kernel vsock), see the kit README;
 `tcpdump` is not installed on the host (host-check FAIL), the spike read captures with the
 runner image's tcpdump instead.
+
+## 13. Follow-up: encryption off without a source build (18 Dec 2026, evening)
+
+Owner decisions after the report: go for Phase B; Android analysis hosts need x86-64-v3 (Intel
+Haswell+, AMD Excavator/Zen+); **no AOSP source build**. The preparation of a pinned prebuilt
+becomes the Android **sub-bundle** of the user-run bundle step (ARCHITECTURE 0.2, "Sandbox bundles
+and the Android guest"). This section is the proof that the prebuilt can be prepared.
+
+**How** (kit: `tools/fbe-off.py`, README "Encryption off without a source build"):
+
+1. The vendor partition's four fstabs lie **uncompressed** in `super.img`. `fbe-off.py` copies
+   `super.img` and overwrites the 16 options `,fileencryption=…` and
+   `,keydirectory=/metadata/vold/metadata_encryption` on the 8 userdata lines **in place, with
+   filler of the same length** (`,check`/`,wait`, flags the lines already have). Nothing moves; no
+   unpacking or rebuilding, so file contexts and inodes stay as they are. 5.5 s.
+2. The patched blocks no longer match the vendor hash tree, so the top-level `vbmeta.img` is made
+   anew with `avbtool make_vbmeta_image --flags 3` (verity and verification disabled), the
+   original rollback index and all original descriptors (`--include_descriptors_from_image`).
+   U-Boot reports `OK_NOT_SIGNED`, then "Returning Verification success due to unlocked
+   bootloader"; dm-verity is not set up.
+3. Unchanged files are hardlinked (`cp -al`); the prepared image is `super.img` (1.9 GB) and
+   `vbmeta.img` (12 KB) more than the download.
+
+**Results** (QEMU, files in RAM; then crosvm for triggers and crashes):
+
+| | ext4 userdata | f2fs userdata |
+|---|---|---|
+| boot | 83 s | 71 s |
+| `ro.crypto.state` | `unsupported` | `unsupported` |
+| /data device | `dm-9` (dm-bow, from `checkpoint=block`), plaintext below | `vda11` directly |
+| plaintext marker (64 lines) and file name on the raw partition | found, same counts as on the mounted device | found |
+| host-side `debugfs -c` on the raw partition | **lists `/media/0/Download/FILIA_MARKER.png`, `/tombstones/tombstone_00` (+ `.pb`), prints `/local/tmp/FILIA_MARKER.txt`** | `file`: F2FS; no debugfs for f2fs |
+| ext4 features | `has_journal ext_attr dir_index filetype extent casefold sparse_super large_file huge_file uninit_bg dir_nlink extra_isize quota project verity` | – |
+
+The raw partition was read through the guest (`adb exec-out dd`) because Cuttlefish's crosvm
+block device cannot run with `--use_overlay=false` ("failed to lock file", also under QEMU); with
+FILia's own QEMU (variant B) the host opens the data image file itself.
+
+Triggers (12 files) and the crash pipeline on the prepared image (crosvm, ext4): **the same
+readers per file as on the stock image** (section 5), tombstones within 10 s, `media.extractor`
+restarted. A fresh blank userdata is needed (`--data_policy=always_create`): the prebuilt
+`userdata.img` is f2fs, and `--userdata_format=ext4` on it leaves `/data` unmounted (boot loop).
+
+**Reproducible:** about 7 min after boot in the configuration without a network card,
+`com.android.networkstack.process` is killed for "Too many Binders sent to SYSTEM" and
+system_server restarts (stock and prepared image alike). With the sink connected, system_server
+ran the 10 min without a restart (the network agents still carried their creation time from boot);
+the run without answers was not checked. Phase B must find the cause before runs are timed past a
+few minutes; giving the guest its Ethernet card to the sink is the first thing to try.
+
+**Consequences for the reader:** FILia's ext4 reader must handle casefold, quota, project quota
+and the `verity` feature (plan 6.3; turning them off would need `mke2fs` options in the data image
+the bundle step creates, which is possible but changes the guest's behaviour).

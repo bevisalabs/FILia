@@ -101,6 +101,23 @@ networks get `restrict=on`, crosvm runs without a network card
 (`LAUNCH_EXTRA="--device_external_network=tap --enable_tap_devices=false"`), new steps
 `netproof` and `netsink`, a kprobe-based trigger step and an in-guest raw-partition disk step.
 
+### Encryption off without a source build (18 Dec 2026, prototype of the Android sub-bundle)
+
+```sh
+mkdir cf-filia && cp -al cf/. cf-filia/ && rm cf-filia/super.img cf-filia/vbmeta.img
+python3 -I tools/fbe-off.py cf/super.img cf-filia/super.img      # 16 options replaced in place, ~5 s
+docker run --rm --network none -u $(id -u) -v $PWD/cf:/cf:ro -v $PWD/cf-filia:/o --entrypoint sh \
+  filia-android-cf-runner:latest -c '/cf/bin/avbtool make_vbmeta_image --flags 3 --rollback_index 1796428800 \
+  --padding_size 4096 --include_descriptors_from_image /cf/vbmeta.img --output /o/vbmeta.img'
+CF=$PWD/cf-filia LAUNCH_EXTRA="--device_external_network=tap --enable_tap_devices=false" DISK_FORMATS=ext4 ./spike.sh disk
+```
+
+`cp -al` hardlinks the unchanged files (never edit them in place); the rollback index is the
+original vbmeta's (`avbtool info_image`). Result: `ro.crypto.state=unsupported`, and
+`debugfs -c` on the raw userdata lists Download and the tombstones and prints file contents.
+`--use_overlay=false` (to read the data image file on the host) still fails: Cuttlefish's crosvm
+block device cannot lock the file, under QEMU too.
+
 ### Runner lessons (already handled in `runner/` and `spike.sh`)
 
 * `launch_cvd` reads `/proc/<ppid>/exe`: under `docker exec` it must run below a non-exec'ing shell.
