@@ -54,6 +54,7 @@ section wins and the other one is out of date. The test plan for all of it is
 | Steganography | Optional: a steganalysis model may be part of a user's bundle, and is **off by default** on scans (explicit opt-in, at most a low finding) |
 | Sandbox | `filia sandbox` (crate `filia-sandbox`): opens files with the real programs (archive tools, PDF and media decoders) offline, in a **Kata Containers VM per run** on KVM, with Docker as the engine (Kata does not support Podman). Without Kata it refuses unless `sandbox.allow_shared_kernel = true`. Runs after the static scan as phase 5 (`[sandbox] enabled`) or later with **`filia sandbox run RESULT`**, on a selection (`sandbox.select = suspicious\|containers\|in-scope\|all`) within a time budget (`sandbox.max_time`); all its settings live in `[sandbox]`. Linux only. Each run is a fresh VM used once; Kata's VM cache keeps VMs booted ahead (no shared memory, unlike VM templating). The image is built by the user (`filia sandbox build`, the only step with network) and never bundled. Nothing extracted is written to the host. A quiet sandbox result **never lowers or clears a static finding**. Sandbox rule ids FM-100…119 are reserved in FILia-detect |
 | Later | Windows guests (QEMU/KVM with libvirt, snapshot plus overlay per run, outside diff with libguestfs) and **CAPEv2** for in-guest monitoring come later; the Windows image and licence come from the user. A Firecracker snapshot pool only if the Kata VM cache is too slow |
+| Single-file check | `filia serve` (and the live page) can take **one uploaded file** and run it through the whole investigation tree: name checks, static stages, bitstream, YARA and models if installed, and the sandbox with every viewer of its type, network and file-system reports and the baseline; the page shows it like a single file of a mass scan, with one row per engine (owner, 18 Dec 2026; design draft "FILia – single-file check"). The upload is the **only** endpoint that writes: `POST /api/check`, loopback, session cookie plus the token in an `X-Filia-Token` header and a matching `Origin` (no form can send it from another site), one file per request, streamed into FILia's work folder (never into a scanned tree; no size limit, a temp-space guard is a finding), deleted after the check unless the user keeps the result. Without a browser: `filia check FILE [--serve]` |
 | Rules | Detection rules live in **FILia-detect** (submodule `detect/`, embedded at build time). It owns rule ids, severities and the vocabulary of signals; FILia produces the signals |
 | Licence | **AGPL-3.0-or-later** in all three repositories, so the owner can dual-license later and offer a hosted media-analysis service; contributions only under the contributor agreement [CLA.md](../CLA.md) (section 15) |
 | Training | Models are trained and evaluated in **filia-detect-train** on features from `filia features` (the same Rust code FILia runs), against the rules-alone baseline |
@@ -537,7 +538,7 @@ login URL (also with `-q`). The scan's `Progress` goes to both (a tee in `filia-
 * `/api/live` answers it (`null` under `filia serve`): state (`scanning`, `sandbox`, `writing`,
   `done`, `failed`), each step with its counts, fraction, rate (bytes/s or files/s) and ETA,
   the overall share as in the terminal, files found and bytes read, duplicates, findings.
-  The page polls it every second (polling fits the GET-only API; no SSE needed). The result
+  The page polls it every second (polling fits the read-only API; no SSE needed). The result
   queries answer 503 until the result is written.
 * When the result file is written, `Live::finish` opens it as `filia serve` does (and reopens it
   when replaced); the page sees `done` and shows the normal result view without a reload.
@@ -546,7 +547,8 @@ login URL (also with `-q`). The scan's `Progress` goes to both (a tee in `filia-
   scan stops it as before. A failed scan ends the process with its error; the page then says
   that the connection to the scan was lost.
 * **Security:** the rules of `filia serve` (section 8): token URL to `HttpOnly; SameSite=Strict`
-  cookie, `Host` allowlist, CSP, GET only. `serve.bind` must be a loopback address (no
+  cookie, `Host` allowlist, CSP, GET only (the single-file upload, section 8, is the one
+  exception). `serve.bind` must be a loopback address (no
   `--bind 0.0.0.0` equivalent for a running scan). Nothing is fetched from the network.
 * `--serve` needs a `.filia` result (not JSON). A timer job with `serve.enabled = true` would not
   end, so the flag is the intended use.
@@ -671,7 +673,12 @@ colors are always paired with a text label.
   page's own inline scripts (computed at startup), `connect-src 'self'`, `form-action 'none'`,
   `frame-ancestors 'none'`. Plus `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
   `Cache-Control: no-store` and COOP/CORP `same-origin`.
-* **Read-only API:** GET only. It opens the report read-only and never writes to the scanned files.
+* **Read-only API:** GET only, except the single-file upload `POST /api/check` (section 0.2):
+  it needs the session cookie **and** the token in the `X-Filia-Token` header (a cross-site form
+  or `fetch` cannot set it without CORS, which the server never allows) and an `Origin` equal to
+  the page's; it takes one file per request and streams it into FILia's own work folder. The
+  report is opened read-only, and the scanned files are never written to. The CSP keeps
+  `form-action 'none'`: the page uploads with `fetch` (`connect-src 'self'`).
 * **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`)
   and the evidence of a finding (`/api/findings/<id>/evidence`):
   files are named by their id in the report (no paths from the request) and opened

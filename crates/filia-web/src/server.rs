@@ -8,7 +8,8 @@
 //! * a random 256-bit session token, handed over once via `/auth?token=…` and
 //!   then kept in an `HttpOnly; SameSite=Strict` cookie (other local users and
 //!   other web sites cannot read the API),
-//! * GET only; result files are opened read-only and the scanned files are never touched,
+//! * GET only (the planned single-file upload `POST /api/check` is the one exception,
+//!   ARCHITECTURE section 0.2 and 8); result files are opened read-only and the scanned files are never touched,
 //! * strict Content-Security-Policy with hashed scripts, no external sources.
 
 use crate::evidence::{self, EvidenceQuery, FileWindow, FindingEvidence, StoredBytes};
