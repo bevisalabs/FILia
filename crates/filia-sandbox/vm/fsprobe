@@ -1,0 +1,11 @@
+#!/bin/sh
+# A TEST PROGRAM, not an analysis tool: it behaves like a hostile sample on
+# the file system, to check that the scratch disk and the sensor see it.
+# Run with: run-one.sh x fsprobe
+echo "# planted" >>"$HOME/.bashrc" && echo "canary .bashrc changed"
+rm -f "$HOME/.profile" && echo ".profile deleted"
+echo x >/tmp/dropper.bin && echo "/tmp written"
+ln -s /etc/shadow /tmp/look && echo "symlink to /etc/shadow"
+echo '* * * * * root sh' >/etc/cron.d/evil 2>/dev/null || echo "cron write refused"
+cat /etc/shadow >/dev/null 2>&1 || echo "shadow read refused"
+mkdir -p "$HOME/.config/autostart" && echo "[Desktop Entry]" >"$HOME/.config/autostart/x.desktop" && echo "autostart entry"

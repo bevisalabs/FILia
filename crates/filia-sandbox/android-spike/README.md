@@ -1,0 +1,200 @@
+# FILia Android spike (Phase A): prepared kit
+
+Prepared 18 Dec 2026 on the first test host (`~/.cache/filia-android/`) for `docs/research/Android integration plan.md`, Phase A (A.0–A.3).
+In the repository the kit keeps only its scripts: `artifacts/MANIFEST` of the first host is
+`PREBUILT-MANIFEST` here (build id, URLs, SHA-256); `fetch.sh`, `build-debs.sh`,
+`make-samples.sh` and `spike.sh` make the rest again (ignored by git). The first host's CPU was
+too old for Android (see `evidence/`): run it on Haswell or newer.
+Stock AOSP only (owner decision, no Samsung). Nothing here changes the host; the
+host changes that some *optional* modes need are listed in section 3 for the owner.
+
+## 1. What is here
+
+| Path | What |
+|---|---|
+| `artifacts/` | Cuttlefish prebuilts from ci.android.com: build **17174557**, branch `aosp-android-latest-release`, target `aosp_cf_x86_64_only_phone-userdebug` (Android 17, SPL 2026-12-05). `MANIFEST` has URLs, sizes, SHA-256 and the licence note |
+| `cf/` | The two artifacts unpacked into one directory (the layout `launch_cvd` expects: images + `bin/`, `lib64/`, `usr/`, `etc/`), 3.8 GB. Mounted read-only into the runner |
+| `src/android-cuttlefish/` | github.com/google/android-cuttlefish (commit in `debs/SOURCE`) |
+| `build-debs.sh` | Builds `cuttlefish-base` and `cuttlefish-user` in a Debian 12 container (upstream `tools/buildutils/cw` way, `--jobs=4`, CPU-capped, bazel cache in docker volume `filia-android-bazel-cache`) → `debs/` |
+| `runner/` | **Current image is a stop-gap:** built with `DEBS=apt` from upstream's published stable channel (cuttlefish-base/user **1.60.2**, same source), because the source build did not finish in time. Once `debs/` has the source-built debs, run `runner/build-runner.sh` (default `DEBS=local`). |
+| `runner/` (files) | `Dockerfile` + `build-runner.sh`: Debian 12 runner image `filia-android-cf-runner:latest` with the two debs, a user `cvd` (host uid, groups kvm/cvdnetwork/render), debugfs, f2fs-tools, tcpdump |
+| `qemu-wrap/qemu-system-x86_64` | Wrapper used via `--qemu_binary_dir`: logs every QEMU command line, and adds `filter-dump` pcaps per user-mode netdev for A.2.9 |
+| `samples/` + `make-samples.sh` | 12 benign trigger files: PNG, WebP, HEIC, AVIF, JPEG+EXIF, MP4 H.264, MP4 HEVC, MKV VP9, MP3, FLAC, PDF, ZIP |
+| `tools/bpf-probe` (+ `.c`) | Static x86_64 binary: loads a minimal BPF tracepoint program with an array map on `raw_syscalls/sys_enter` (A.2.7; AOSP has no bpftool) |
+| `tools/lpinfo.py` | Read-only lister of the logical partitions in a raw `super.img` |
+| `inspect/` | Read-only inspection of the images (unpacked vendor ramdisk, fstabs, kernel config); `*.raw` are sparse 8 GiB files, delete freely |
+| `spike.sh` | The Phase A measurements A.2.1–A.2.9 (section 4) |
+| `results/<timestamp>/` | One folder per `spike.sh` run: `report.md`, `boots.csv`, `raw/`, `qemu/` |
+
+## 2. Findings from the dry pre-check (no host change)
+
+* **Host now:** `/dev/kvm` (0660 kvm, user in kvm), `/dev/vhost-vsock`, `/dev/vhost-net` (0666) and
+  `/dev/net/tun` (0666) exist as static nodes. The modules `tun`, `vhost_net`, `vhost_vsock` are
+  **not loaded** and **not blacklisted** (`/etc/modprobe.d/` is empty; `setup-analysis-host.sh`
+  is not applied on this host). Opening one of those nodes autoloads its module **without root**,
+  so "passing the device into a container" is itself a host change. `spike.sh` therefore passes
+  only `/dev/kvm` by default. Nested KVM is on (`Y`); bridge and nf_tables are loaded (Docker).
+* **Load state matters only for the kernel modes.** Cuttlefish (this release) has
+  `--vhost_user_vsock` (user-space `vhost_device_vsock`, shipped in the host package) and
+  `--device_external_network=slirp` (QEMU/crosvm user-mode network, no tap). With both, Android
+  needs neither vhost module nor tun, and nothing on the host network stack. That also means the
+  hardened host (`vhost` blacklisted, `nested=0` on the L1) does **not** block the spike in this
+  mode: `nested=0` concerns guests of the L1 running KVM themselves, which Android does not.
+  This changes the plan's statement that "the spike and variant A only run on a host that is not
+  hardened" (to be confirmed by the first boot).
+* **Guest images:** `super.img` holds erofs partitions only (system 1140 MiB, product 279,
+  vendor 270, system_ext 230, small dlkm/odm). `userdata.img` is **f2fs** (sparse, 8 GiB).
+  The vendor ramdisk has four fstabs (`fstab.cf.{f2fs,ext4}.{cts,hctr2}`); **every userdata line
+  has `fileencryption=aes-256-xts:…` plus `keydirectory=/metadata/vold/metadata_encryption`**,
+  i.e. FBE and metadata encryption on both formats. `--userdata_format=ext4` selects the ext4 line
+  (still encrypted). Plan B.3 (FBE off, ext4) is confirmed as necessary.
+* **Guest kernel** 6.18.32 (GKI): `CONFIG_DEBUG_INFO_BTF=y` (+modules), `BPF_SYSCALL`, `BPF_JIT`,
+  `KPROBES`, `KPROBE_EVENTS`, `BPF_EVENTS`, `HAVE_SYSCALL_TRACEPOINTS` (so `raw_syscalls` exists),
+  **`FTRACE_SYSCALLS` not set** (no per-syscall `syscalls:*` tracepoints: the aya sensor must
+  use `raw_syscalls` + kprobes), `SECURITY_SELINUX_DEVELOP=y` (setenforce 0 possible on userdebug).
+* **Host package:** bundles its own QEMU **10.2.90** (`bin/x86_64-linux-gnu/qemu/`) and crosvm.
+  `launch_cvd` itself only `exec`s `cvd` from the `cuttlefish-base` deb, hence the runner image.
+  First `--help` pass on the Arch host: no SIGILL in launch_cvd, crosvm, secure_env,
+  modem_simulator, webRTC, netsimd, wmediumd, kernel_log_monitor, socket_vsock_proxy,
+  vhost_device_vsock, adb, run_cvd, assemble_cvd (A.2.4 repeats this for all binaries in the
+  runner). crosvm contains AVX/ymm code (probably runtime-dispatched).
+* **Older build before SPL 2023-10-06:** `aosp-android13-gsi` build **17257712** (Android 13, SPL 2022-08-05),
+  same target; noted in `artifacts/MANIFEST`, not downloaded (≈ 14 GB unpacked).
+
+### First boot attempt (no host change) — **blocked by the CPU**
+
+One boot was tried (`./spike.sh resources`, NET=slirp, VSOCK=user, qemu_cli, 4 vCPU / 4 GiB,
+20 min limit): report in `results/20261218-041113/` (QEMU command line in `qemu/`, guest
+kernel log in `raw/kernel.log`). Everything on the host side works without root or host change
+(container, cvd/assemble_cvd/run_cvd, bundled QEMU on KVM, vhost-user vsock, slirp, U-Boot,
+kernel). But **first-stage `init` traps on an invalid opcode at ~19 s guest time and the
+guest boot-loops** (kernel panic → U-Boot → again; stopped by hand after 3 loops / 6 min).
+
+* The instruction is **`movbe`**. This Android 17 build's `init` has 205 movbe, 603 BMI2 and 617
+  AVX2/ymm instructions: the userland is built for **x86-64-v3** (Haswell or newer).
+* The Xeon E5-2630 (Sandy Bridge) has no MOVBE, BMI2 or AVX2. QEMU refuses
+  `-cpu host,+movbe,enforce` (and `max,…`) under KVM here, with both the bundled QEMU 10.2.90 and
+  Arch's 11.1.4, so KVM's MOVBE emulation is not reachable.
+* Older Cuttlefish builds are no way out: android13-gsi and android14-gsi `init` also use MOVBE
+  (Cuttlefish x86_64 builds with the `silvermont` arch variant).
+* **A.3, CPU row: no-go for every prebuilt Cuttlefish x86_64 image on this test host.**
+  Options, for the owner:
+  1. Run Phase A on a host with **Haswell or newer** (any current bare-metal x86 server, or a
+     cloud VM with nested virtualisation). The kit here is host-independent; copy
+     `~/.cache/filia-android` (without `inspect/`, `results/`), rebuild the runner, run.
+  2. Build FILia's own product (Phase B) with a lower `TARGET_ARCH_VARIANT` (generic `x86_64`
+     or `sandybridge`): plausible, AOSP supports these variants, but unverified for Android 17
+     (some prebuilt/mainline parts may assume the cf baseline). That pulls Phase B before Phase A.
+  3. QEMU TCG (no KVM, `-cpu max`): runs v3 code, but nested TCG is far too slow for per-file runs;
+     at most for a functional smoke test.
+* `spike.sh` now has a **CPU gate**: steps that boot are skipped when the host lacks
+  movbe/bmi2/avx2 (`FORCE_CPU=1` overrides).
+
+### Runner lessons (already handled in `runner/` and `spike.sh`)
+
+* `launch_cvd` reads `/proc/<ppid>/exe`: under `docker exec` it must run below a non-exec'ing shell.
+* The instance lock files `/var/tmp/cvd/lock/local-instance-N.lock` (normally made by the
+  `cuttlefish-host-resources` service) are created by `runner/entry.sh` in every mode.
+* `cvd` substitutes host-package tools by symlinks to the deb's versions
+  (`etc/debian_substitution_marker`) and `assemble_cvd` writes `vbmeta*.img` and a
+  `super.img.lock`: each run gets a writable symlink tree of `/cf` in `results/<ts>/home/hostout`,
+  real copies of the small images and a hardlink of `super.img` (a real copy in the `disk` step).
+* The bundled QEMU needs `libasound2` and `libpulse0` (in the runner).
+* `launch_cvd --help` fails in cvd 1.60.2 (XML parse error); flags are read from
+  `assemble_cvd/run_cvd --helpxml`.
+* Default devices: `--start_webrtc=false`; the stock launch still starts an OpenWRT crosvm VM
+  (Wi-Fi AP) and the modem simulator; the `daemons` step measures which can go.
+
+## 3. Host changes the owner must make (only for the optional modes)
+
+The default (`NET=slirp VSOCK=user`) needs **no host change**: Docker (already there, user in
+group docker) and `/dev/kvm` only. Only if the slirp/vhost-user mode fails, or to compare with
+Cuttlefish's stock networking, the owner runs (as root):
+
+```sh
+# tap mode (NET=tap): Cuttlefish's taps/bridge/dnsmasq inside the runner's own netns
+sudo modprobe tun
+# kernel vsock (VSOCK=kernel), only if vhost-user-vsock does not work
+sudo modprobe vhost_vsock
+# vhost-net is not needed (spike.sh passes --vhost_net=false)
+lsmod | grep -E '^(tun|vhost)'          # record the state
+```
+
+Revert after the spike, then re-check the host:
+
+```sh
+sudo modprobe -r vhost_vsock vhost_net vhost vhost_iotlb 2>/dev/null
+sudo modprobe -r tun                     # fails harmlessly if something else uses tun
+docker volume rm filia-android-bazel-cache; docker image rm filia-android-cf-runner:latest filia-android-cf-build:bookworm
+crates/filia-sandbox/vm/host-check.sh
+```
+
+No sudo is used by any script here. Nothing is added to `/etc`. If the owner later applies
+`setup-analysis-host.sh --role analysis --apply` (blacklists vhost), only the optional
+`VSOCK=kernel` mode stops working.
+
+## 4. How to run the spike
+
+```sh
+cd ~/.cache/filia-android
+./build-debs.sh                 # once, ~1.5-2.5 h at -j4; stopped at 15,600/29,227 actions on 18 Dec, re-run continues (bazel cache volume)
+runner/build-runner.sh          # once, a few minutes
+./spike.sh                      # precheck only (no boot)
+./spike.sh resources            # one boot: RSS, QEMU command line, devices, daemons
+./spike.sh all                  # everything, in plan order (long, see below)
+NET=tap ./spike.sh network      # after `sudo modprobe tun`, Cuttlefish's own networking
+```
+
+Steps: `precheck boot matrix resources parallel daemons avx2 triggers crash observe disk network`.
+
+| Step | Plan | What it does |
+|---|---|---|
+| boot | A.2.1 | `BOOT_N`=10 cold boots (fresh userdata, `--resume=false`) with qemu_cli and with crosvm at 4 vCPU/4 GiB: time to `sys.boot_completed`, rc, VMM RSS/PSS → `boots.csv`, table with first/median/worst/failures |
+| matrix | A.2.1 | the other points (2/4 vCPU × 3/4 GiB, both VMMs), `MATRIX_N`=3 each |
+| resources | A.2.2/3 | one boot: all runner processes with RSS, VMM RSS/PSS, disk use, full VMM command line, device list |
+| parallel | A.2.2 | two instances (`--num_instances=2`) |
+| daemons | A.2.3 | kills each host daemon after boot (secure_env, modem_simulator, kernel_log_monitor, logcat_receiver, socket_vsock_proxy, wmediumd/openwrt, metrics, …), checks guest and VMM after 60 s; then launch-time disable flags (modem off, in-guest keymint/gatekeeper, wifi off, minimal mode, all together) |
+| avx2 | A.2.4 | every host binary with `--help`, SIGILL lines in launch logs |
+| triggers | A.2.5 | per sample: `adb push` to Download, `content call … scan_file`, media id, VIEW handlers (`cmd package query-activities`), `am start -W VIEW`, which processes opened it (toybox `lsof` polling as root), perfetto trace (raw_syscalls, sched, android_fs), logcat, avc count |
+| crash | A.2.6 | `kill -SEGV` media.extractor → tombstone, crash buffer, dropbox; WebP PoC if `OLD_CF`/`WEBP_POC` are given |
+| observe | A.2.7 | adb root, SELinux, BTF, raw_syscalls/syscalls tracepoints, tools present, `bpf-probe` enforcing and permissive, avc count |
+| disk | A.2.8 | boots with f2fs and ext4 userdata (`--use_overlay=false`), crypto props, /data mount, fstab line, then reads the image from outside (debugfs -c / dump.f2fs / fsck.f2fs --dry-run) and checks whether a plaintext marker is visible |
+| network | A.2.9 | `NET_MINUTES`=10 min without answers (container `--network none`); slirp: pcaps from QEMU `filter-dump`; tap: tcpdump in the runner. Destinations and DNS names in the report |
+
+Not automated: the second half of A.2.9 (10 min **with the FILia sink** through a QEMU hub). It
+needs FILia's sink VM, which `spike.sh` must not touch while the Linux work runs. After the Linux
+sandbox is finished: start a sink with `run-one.sh`'s sink setup, and point the guest's
+ethernet netdev at it with a `-netdev stream` (variant B work, Phase B.4). The Rust ext4 reader
+comparison in A.2.8 waits for that reader.
+
+Safety: every run uses a fresh container `filia-android-cf-<timestamp>` with `--network none`,
+CPU cap `DOCKER_CPUS` (default 6), `/cf` read-only. On exit (also Ctrl-C) a trap runs `stop_cvd`,
+removes the container, chowns results back and deletes the GB-sized disk images from
+`results/<ts>/home/`. `KEEP=1` keeps the device for manual work (`docker exec -it -u cvd -e
+HOME=/work filia-android-cf-<ts> bash`, then `/cf/bin/adb shell`).
+
+### Expected duration and resources
+
+Not measured yet (no successful boot). Estimates for a Haswell+ host, nested: one cold boot
+3–8 min (bare metal: about 1–2 min). `all` ≈ 55 boots (boot 20, matrix 18, daemons ~8,
+disk 2, others 5) + 10 min network ⇒ **roughly 4–7 h nested** (1.5–2.5 h bare metal); run step
+by step. Resources while booted: 4 vCPU + ~1 CPU host daemons (container capped by
+`DOCKER_CPUS`, default 6), ~4.5–5 GiB RAM per instance (the guest RAM is a 4 GiB file-backed,
+preallocated `memory-backend-file`), disk ≈ 3–6 GB per run in the container layer and
+`results/<ts>/home` (big images deleted on exit; `disk` copies `super.img`, 2 GB). Downloads are
+done; the source build of the debs needs ≈ 1.5–2.5 h at `-j4` and ≈ 15–20 GB in the docker
+volume.
+
+## 5. Go / no-go (plan A.3)
+
+| Criterion | Go | Conditional | No-go | Measured by |
+|---|---|---|---|---|
+| Nested cold boot | ≤ 5 min, ≥ 9/10 succeed | 5–10 min: narrow selection plus a snapshot decision | > 10 min or < 8/10 succeed | `boot`, `matrix` |
+| RAM (4 GiB guest) | ≤ 5 GiB host RSS | ≤ 6 GiB | more | `resources`, `boots.csv` |
+| Triggers reach native parsers | extractor, codec, ImageDecoder, pdfium for each type | some types only | none without the UI | `triggers` |
+| Crash visible | tombstone plus crash buffer | – | not visible | `crash` |
+| Host daemons | only ones that can live in the guest | modem needed but stub-able | WebRTC/display mandatory | `daemons` |
+| CPU (no AVX2) | guest fine | host tools fail, not needed in B | guest needs AVX2 | `avx2`, all boots |
+
+Exit of Phase A: the spike report (numbers, daemon list, device list, FBE result, network
+baseline) and the go/no-go recorded in ARCHITECTURE section 0 as pending.

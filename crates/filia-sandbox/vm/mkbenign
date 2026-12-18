@@ -1,0 +1,25 @@
+#!/bin/sh
+# Makes harmless test files with the image's own programs (baseline.sh):
+# what each tool always does on an ordinary file becomes its baseline.
+# Runs as the sandbox user in a VM without input; the files leave on the
+# results disk. Not an analysis tool.
+set -u
+cd /sandbox/out || exit 1
+mkdir -p b && cd b
+ff() { ffmpeg -nostdin -v error -y "$@"; }
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -pix_fmt yuv420p video.mp4
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 video.mkv
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -c:v libvpx-vp9 video.webm
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -c:v mpeg4 video.avi
+ff -f lavfi -i sine=frequency=440:duration=1 audio.mp3
+ff -f lavfi -i sine=frequency=440:duration=1 audio.wav
+ff -f lavfi -i sine=frequency=440:duration=1 audio.flac
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a libopus audio.ogg
+for t in jpg png gif webp tiff bmp avif heic jxl; do magick -size 64x48 gradient:blue-yellow "image.$t"; done
+# no fonts in the image: a drawing, not text
+magick -size 200x100 xc:white -fill black -draw 'rectangle 10,10 120,60' document.pdf
+cd ..
+bsdtar -cf archive.tar -C b . ; bsdtar --format zip -cf archive.zip -C b . ; (cd b && 7z a -bd -bso0 ../archive.7z . >/dev/null)
+gzip -c archive.tar >archive.tar.gz
+mv b/* . && rmdir b
+ls -l
