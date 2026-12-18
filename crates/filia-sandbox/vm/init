@@ -107,7 +107,9 @@ else
     >/dev/hvc2 2>&1 </dev/null
   say "exit $?"
   sleep 0.1; kill -INT $SENSOR; wait $SENSOR 2>/dev/null
-  sleep 0.1; kill $TAIL 2>/dev/null
+  # the end line (with the counters) must reach the host before tail stops
+  i=0; until grep -q 'FILIA-SENSOR end' /run/sensor.log || [ $i -ge 100 ]; do sleep 0.02; i=$((i + 1)); done
+  sleep 0.3; kill $TAIL 2>/dev/null
 fi
 
 # The extraction folder as tar onto the results disk; links are stored, not followed.

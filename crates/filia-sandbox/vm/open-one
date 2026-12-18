@@ -1,0 +1,107 @@
+#!/bin/sh
+# Opens one file ($1, at nesting level $2) the way people's programs do, in
+# a sandbox VM (the container image keeps its own, smaller open-one in
+# ../src/image). By content type (file --mime-type), with every viewer,
+# decoder and thumbnailer of that type: the GUI ones headless (Qt offscreen,
+# browsers --headless), each under its own time limit (a viewer that does
+# not end by itself is stopped there: rc=137 is expected for those). One
+# "FILIA-TOOL name rc=N" line per program; what each one does is seen by the
+# sensor, the scratch disk and the sink, and compared with its baseline.
+# Absolute paths only: a PATH search would show up as failed starts.
+f=$1
+level=${2:-1}
+out=/sandbox/out
+type=$(/usr/bin/file -b --mime-type -- "$f")
+# A safe name for programs that take a URL or guess by extension: names
+# inside archives are chosen by the attacker. One link per file.
+ext=${f##*.}; case $ext in *[!A-Za-z0-9]*|"$f") ext=bin ;; esac
+n=$(/usr/bin/mktemp -u /tmp/filia-open.XXXXXX) && /usr/bin/ln -s "$f" "$n.$ext" && safe=$n.$ext
+url=file://$safe
+export QT_QPA_PLATFORM=offscreen LIBGL_ALWAYS_SOFTWARE=1 MOZ_HEADLESS=1 \
+       XDG_RUNTIME_DIR=/tmp/xdg-run XDG_CACHE_HOME=/tmp/xdg-cache
+/usr/bin/mkdir -p -m 0700 /tmp/xdg-run /tmp/xdg-cache /tmp/firefox-profile /tmp/chromium-profile
+
+# v NAME SECONDS COMMAND...: one program under its time limit
+v() {
+  name=$1; limit=$2; shift 2
+  /usr/bin/timeout -s KILL "$limit" "$@" >/dev/null 2>&1 </dev/null
+  echo "FILIA-TOOL $name rc=$?"
+}
+thumbnailers() { # every installed thumbnailer for this type, as file managers run them
+  # (GNOME Files, tumbler: /usr/share/thumbnailers/*.thumbnailer, Exec with %i %u %o %s)
+  for t in /usr/share/thumbnailers/*.thumbnailer; do
+    [ -f "$t" ] || continue
+    /usr/bin/grep -q "^MimeType=.*\(^\|[=;]\)$type;" "$t" || continue
+    exec_line=$(/usr/bin/sed -n 's/^Exec=//p' "$t" | /usr/bin/head -1)
+    [ -n "$exec_line" ] || continue
+    tn=$(/usr/bin/basename "$t" .thumbnailer)
+    # the Exec line comes from the image's own packages; the file is always the safe link
+    cmd=$(printf '%s' "$exec_line" | /usr/bin/sed -e "s|%i|$safe|g" -e "s|%u|$url|g" \
+          -e "s|%o|$out/.thumb-$tn.png|g" -e "s|%s|256|g")
+    # shellcheck disable=SC2086
+    v "thumbnailer:$tn" 30 $cmd
+  done
+}
+chromium() { # the page or file as Chromium renders it (Blink, Skia, PDFium, its own decoders)
+  v chromium 25 /usr/bin/chromium --headless=new --disable-gpu --no-first-run --no-default-browser-check \
+    --user-data-dir=/tmp/chromium-profile --window-size=800,600 --virtual-time-budget=5000 \
+    --screenshot="$out/.chromium.png" "$url"
+}
+firefox() { # the same in Firefox (Gecko, its own decoders, pdf.js)
+  v firefox 30 /usr/bin/firefox --headless --no-remote --profile /tmp/firefox-profile \
+    --window-size=800,600 --screenshot "$out/.firefox.png" "$url"
+}
+images() { # every viewer and thumbnailer of images
+  v identify 60 /usr/bin/identify -verbose -- "$f"
+  v exiftool 60 /usr/bin/vendor_perl/exiftool -- "$f"
+  v exiv2 60 /usr/bin/exiv2 -pa -- "$f"
+  v ffmpeg 60 /usr/bin/ffmpeg -nostdin -v error -i "file:$f" -f null -
+  thumbnailers
+  v gwenview 10 /usr/bin/gwenview "$safe"
+  chromium; firefox
+}
+media() { # every player, prober and thumbnailer of video and audio
+  v ffprobe 60 /usr/bin/ffprobe -v error -show_format -show_streams "file:$f"
+  v ffmpeg 120 /usr/bin/ffmpeg -nostdin -v error -i "file:$f" -f null -
+  v exiftool 60 /usr/bin/vendor_perl/exiftool -- "$f"
+  v vlc 30 /usr/bin/cvlc --intf dummy --vout dummy --aout dummy --no-video-title-show \
+    --play-and-exit --run-time 5 "$safe"
+  v gst-discoverer 30 /usr/bin/gst-discoverer-1.0 "$url"
+  v gst-playbin 30 /usr/bin/gst-launch-1.0 -q playbin uri="$url" video-sink=fakesink audio-sink=fakesink
+}
+
+case $type in
+  image/jpeg)
+    v djpeg 60 /usr/bin/djpeg -outfile "$out/.decoded.ppm" "$f"
+    images ;;
+  image/webp) v dwebp 60 /usr/bin/dwebp "$f" -o "$out/.dwebp.png"; images ;;
+  image/avif) v avifdec 60 /usr/bin/avifdec "$f" "$out/.avifdec.png"; images ;;
+  image/jxl) v djxl 60 /usr/bin/djxl "$f" "$out/.djxl.png"; images ;;
+  image/heic | image/heif) v heif-dec 60 /usr/bin/heif-dec "$f" "$out/.heif.png"; images ;;
+  image/x-canon-* | image/x-nikon-* | image/x-sony-* | image/x-adobe-dng | image/x-fuji-* | \
+  image/x-olympus-* | image/x-panasonic-* | image/x-pentax-* | image/x-dcraw)
+    v raw-identify 60 /usr/bin/raw-identify -v "$f"
+    v dcraw_emu 120 /usr/bin/dcraw_emu -T -Z "$out/.raw.tiff" "$f"
+    images ;;
+  image/*) images ;;
+  video/*)
+    media; thumbnailers
+    chromium; firefox ;;
+  audio/*) media; thumbnailers ;;
+  application/pdf)
+    v pdftotext 60 /usr/bin/pdftotext "$f" "$out/.text.txt"
+    v pdftoppm 60 /usr/bin/pdftoppm -r 40 -f 1 -l 1 -png "$f" "$out/.pdftoppm"
+    v mupdf 60 /usr/bin/mutool draw -q -r 40 -o "$out/.mupdf-%d.png" "$f" 1
+    thumbnailers
+    chromium; firefox ;;
+  application/zip | application/x-7z-compressed | application/vnd.rar | \
+  application/x-rar | application/x-tar | application/gzip | application/x-bzip2 | \
+  application/x-xz | application/zstd)
+    if [ "$level" -lt 3 ]; then
+      d=$(/usr/bin/mktemp -d "$out/nested.XXXXXX") || exit 0
+      (cd "$d" && v bsdtar 120 /usr/bin/bsdtar -xf "$f")
+      /usr/bin/find "$d" -type f -exec /opt/filia/open-one {} $((level + 1)) \;
+    fi ;;
+esac
+[ -n "${safe:-}" ] && /usr/bin/rm -f "$safe"
+exit 0

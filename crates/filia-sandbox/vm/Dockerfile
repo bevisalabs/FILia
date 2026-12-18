@@ -1,5 +1,8 @@
 # FILia sandbox VM image (prototype), Arch Linux: the programs people open
-# archives, PDFs and media with, in current versions, an Arch kernel with a
+# archives, PDFs and media with, in current versions (unpackers; ffmpeg,
+# VLC, GStreamer; ImageMagick, Gwenview with KImageFormats, exiv2, libraw,
+# gdk-pixbuf, the browser decoders dwebp/avifdec/djxl/heif-dec; poppler,
+# MuPDF; headless Chromium and Firefox; thumbnailers), an Arch kernel with a
 # small initramfs of FILia's own, and FILia's init. Pinned to one day of the
 # Arch Linux Archive (ARCHIVE_DATE), so the same recipe gives the same
 # packages; the MANIFEST of the bundle names the date and every version.
@@ -30,6 +33,11 @@ RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\
       7zip unrar libarchive unzip poppler strace file \
       ffmpeg imagemagick perl-image-exiftool libjpeg-turbo \
       linux mkinitcpio util-linux e2fsprogs iproute2 kmod perl \
+      vlc-cli vlc-plugins-all \
+      gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav \
+      gwenview kimageformats qt6-imageformats exiv2 libraw \
+      gdk-pixbuf2 webp-pixbuf-loader glycin libheif libwebp-utils libavif libjxl \
+      ffmpegthumbnailer gst-thumbnailers mupdf-tools chromium firefox ttf-dejavu \
  && rm -rf /var/cache/pacman/pkg/* /usr/share/doc /usr/share/man /usr/share/info
 # Kernel and initramfs: only what the boot needs (virtio, ext4, overlay).
 # Then only those modules stay: a sample that gains root finds nothing else.

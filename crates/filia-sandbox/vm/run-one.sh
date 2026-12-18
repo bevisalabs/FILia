@@ -5,7 +5,7 @@
 # Env:
 #   VERSION            installed image (default dev); IMG overrides the folder
 #   MACHINE            microvm (default) or q35
-#   MEM, TIMEOUT       guest MiB (1024), program time limit in s (300)
+#   MEM, TIMEOUT       guest MiB (1024; 2560 for "open"), time limit in s (300)
 #   UIDSLOT=n          run QEMU as a host uid of its own: subordinate uid
 #                      base+n-1 (needs /etc/subuid, newuidmap). Without it
 #                      QEMU runs as the calling user.
@@ -38,6 +38,8 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SAMPLE=$1; TOOL=$2; TYPE=${3:-bin}
+# "open" runs every viewer of a type, headless browsers included: 2.5 GiB
+[ "$TOOL" = open ] && MEM=${MEM:-2560}
 MEM=${MEM:-1024}; TIMEOUT=${TIMEOUT:-300}
 . "$HERE/vmlib.sh"
 [ -f "$SAMPLE" ] || { echo "not a regular file: $SAMPLE" >&2; exit 2; }

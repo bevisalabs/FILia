@@ -13,13 +13,29 @@ The image is built on an online bundle host and installed on the offline analysi
 This page is the single list of what an analysis host needs, so that the setup can be repeated
 on any machine.
 
-## 1. The machine
+## 1. Prerequisites at a glance
+
+Everything a run needs comes in **one bundle** (section 5): the guest images with every program
+and viewer, the sink, FILia's sensor, kernels and initramfs. The bundle host builds it online;
+the analysis host installs it offline and needs only the packages below.
+
+| | Bundle host (online, once per image version) | Analysis host (offline) |
+|---|---|---|
+| OS, CPU | Linux x86_64 (any distribution with Docker or Podman) | Linux x86_64; VT-x or AMD-V enabled; **bare metal** for real samples (SMT off, current microcode) |
+| RAM | 8 GB | 32 GB recommended: a sample VM takes 1 GiB (+0.5 GiB overhead), 2 GiB for `open` (every viewer, headless browsers), the shared sink 0.5 GiB; parallel runs = (RAM − 4 GB) / 2.5 GB, e.g. 10 at 32 GB |
+| Disk | ≈ 25 GB free on a real disk for the container build cache, the bundle and `TMPDIR` (export and file systems are built there: **not a tmpfs** `/tmp`, which many distributions mount in RAM; e.g. `TMPDIR=~/.cache/filia/tmp`) | the installed bundle (≈ BUNDLE_SIZE) plus its baseline (≈ 0.1 GB); per parallel run a work folder in `TMPDIR` with two sparse 20 GiB files that use what the run writes (a tmpfs `TMPDIR` holds them in RAM: fine for small files, but a large extraction then counts against memory); NVMe recommended |
+| Packages | Docker with buildx, or Podman; e2fsprogs ≥ 1.47.1; tar; coreutils | QEMU (x86_64 system emulator), bubblewrap, e2fsprogs, python3, util-linux (unshare, setpriv), newuidmap/newgidmap (shadow/uidmap), systemd (user scopes), tcpdump, coreutils, tar (section 3, `setup-analysis-host.sh`) |
+| Network | Docker Hub (`archlinux:base`), `archive.archlinux.org` (the pinned packages), `crates.io` / `static.crates.io` (FILia's sensor, built in the recipe) | **none**; outbound traffic blocked (section 3, `--firewall`) |
+| User and settings | a user in group `docker` (or rootless Podman) | a user of its own in group `kvm` only, a subordinate uid/gid range, `/dev/kvm` 0660, no nested KVM, no vhost, KSM off, no swap, hardening sysctls (section 3) |
+| Check | – | `host-check.sh` (section 4) |
+
+### 1.1 The machine
 
 | | Required | Recommended |
 |---|---|---|
 | OS | Linux, x86_64 | a minimal, current distribution used only for this; automatic security updates |
 | CPU | VT-x or AMD-V, enabled in the firmware | bare metal (not a VM); SMT off; current microcode |
-| RAM | 8 GB | 32 GB (6–8 VMs of 1–2 GB at once) |
+| RAM | 8 GB | 32 GB (see above) |
 | Disk | 30 GB free for images and work files (each run makes sparse 20 GiB scratch and results files) | NVMe for the work folder (`TMPDIR`); a separate disk for images |
 | Network | none at run time | no internet uplink; a separate management interface only |
 | Data | no access to the libraries that are scanned | samples arrive as copies |
@@ -408,7 +424,7 @@ read from the host; the network always on; the baseline.
 | TLS: only the first bytes are kept | extract the server name (SNI) in the report; interception stays out (it needs a CA in the guest) |
 | the sink answers TCP; UDP services (NTP, QUIC, SSDP) do not answer | small UDP responders where the corpus shows a benefit |
 | the viewers people use are not in the image yet: VLC (`cvlc`), the Gwenview stack (Qt + KImageFormats, exiv2, libraw), thumbnailers (gdk-pixbuf, ffmpegthumbnailer, evince, totem), browser decoders (dwebp, avifdec, djxl), headless chromium/firefox | add them to the Arch recipe as tools of `open-one`, with their baselines (owner's request, 17 Dec 2026) |
-| a Debian recipe next to the Arch one | same contract (`/boot/filia-vmlinuz`, `/boot/filia-initrd.img`), pinned with snapshot.debian.org |
+| a Debian recipe next to the Arch one | **only on request** (owner, 18 Dec 2026); same contract (`/boot/filia-vmlinuz`, `/boot/filia-initrd.img`), pinned with snapshot.debian.org |
 | the sample is copied and padded to whole sectors | stream it in (NBD over a socket, or a pipe) |
 | the guest clock comes from the emulated RTC | set it from the host on the kernel command line, then `rtc=off` |
 | Android guests (stock AOSP first) | after the Linux sandbox: plan in `reports/Android integration plan.md` (outside the repository) |

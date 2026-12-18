@@ -15,7 +15,7 @@ ff -f lavfi -i sine=frequency=440:duration=1 audio.mp3
 ff -f lavfi -i sine=frequency=440:duration=1 audio.wav
 ff -f lavfi -i sine=frequency=440:duration=1 audio.flac
 ff -f lavfi -i sine=frequency=440:duration=1 -c:a libopus audio.ogg
-for t in jpg png gif webp tiff bmp; do magick -size 64x48 gradient:blue-yellow "image.$t"; done
+for t in jpg png gif webp tiff bmp avif heic jxl; do magick -size 64x48 gradient:blue-yellow "image.$t"; done
 # no fonts in the image: a drawing, not text
 magick -size 200x100 xc:white -fill black -draw 'rectangle 10,10 120,60' document.pdf
 cd ..

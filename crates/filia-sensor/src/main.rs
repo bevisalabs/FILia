@@ -108,6 +108,9 @@ mod linux {
     const K_PEXIT: u32 = 5;
     const K_SIGNAL: u32 = 6;
     const STR: usize = 256;
+    /// Events taken from the ring buffer before the heartbeat and the stop
+    /// signal are looked at again.
+    const BATCH: usize = 4096;
     /// sizeof(struct event) in sensor.bpf.c
     const EVENT_SIZE: usize = 664;
 
@@ -390,7 +393,18 @@ mod linux {
         loop {
             let stopping = stop.load(Ordering::SeqCst);
             let mut any = false;
-            while let Some(item) = ring.next() {
+            // At most BATCH events per pass: under a constant stream (a browser
+            // makes thousands of calls a second) the ring buffer never runs
+            // empty, and the heartbeat and the stop signal must still come.
+            // On stop, drain what is left, but for at most two seconds.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut taken = 0usize;
+            while stopping || taken < BATCH {
+                if stopping && Instant::now() > deadline {
+                    break;
+                }
+                let Some(item) = ring.next() else { break };
+                taken += 1;
                 any = true;
                 let Some(e) = parse(&item) else { continue };
                 c.received += 1;

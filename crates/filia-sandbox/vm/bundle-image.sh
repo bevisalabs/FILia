@@ -36,6 +36,9 @@ mkdir "$T/ctx/filia-sensor"
 cp -r "$HERE/../../filia-sensor/Cargo.toml" "$HERE/../../filia-sensor/src" "$HERE/../../filia-sensor/bpf" "$T/ctx/filia-sensor/"
 cp "$HERE/../../../Cargo.lock" "$T/ctx/Cargo.lock"
 for f in run launch contents open-one; do cp "$HERE/../src/image/$f" "$T/ctx/"; done
+# the VMs open files with every viewer of a type (vm/open-one), the container
+# image with its smaller set (../src/image/open-one)
+cp "$HERE/open-one" "$T/ctx/open-one"
 
 # image NAME DOCKERFILE PREFIX: build, export, kernel and initramfs out, ext4 from the tar
 image() {

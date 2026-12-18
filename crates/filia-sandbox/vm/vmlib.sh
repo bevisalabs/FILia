@@ -104,6 +104,11 @@ scope() {
 # EXEC=exec makes it replace the calling (sub)shell. Paths: no spaces.
 launch() {
   dir=$1; slot=$2; rsrc=$3; ksrc=$4; isrc=$5; mem=$6; limit=$7; pre=""
+  # QEMU 11.1 microvm with exactly 2048 MiB breaks virtio-blk ("virtio-blk
+  # missing headers", the guest hangs on its disk); 2047 and 2049 work
+  if [ "$MACHINE" = microvm ] && [ "$mem" = 2048 ]; then
+    echo "note: 2048 MiB breaks virtio-blk on microvm (QEMU 11.1): using 2047" >&2; mem=2047
+  fi
   case "$dir$rsrc$ksrc$isrc" in *[[:space:]]*) echo "path with spaces: $dir $rsrc $ksrc $isrc" >&2; return 2;; esac
   if [ -n "$slot" ]; then
     pre="unshare --user --mount --propagation private --map-users=0:$U:1 --map-users=1:${SUB%:*}:${SUB#*:} \
