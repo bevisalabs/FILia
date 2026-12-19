@@ -287,10 +287,10 @@ for c in ({"execute":"qmp_capabilities"},{"execute":"quit"}): s.sendall(json.dum
     local p; p=$(cat "$RUN/qemu.pid"); for _ in $(seq 1 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
     pkill -KILL -P "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null; rm -f "$RUN/qemu.pid"
   fi
-  for f in dhcp oemlock conrelay sensors; do
-    [ -f "$RUN/$f.pid" ] || continue
-    pkill -P "$(cat "$RUN/$f.pid")" 2>/dev/null; kill "$(cat "$RUN/$f.pid")" 2>/dev/null; rm -f "$RUN/$f.pid"
-  done
+  # every process of this run (QEMU, the helpers and their bubblewraps) names the run dir in its
+  # arguments: end them all (killing an outer bwrap alone leaves the inner one running)
+  pkill -TERM -f -- "$W/" 2>/dev/null; sleep 0.5; pkill -KILL -f -- "$W/" 2>/dev/null
+  rm -f "$RUN"/*.pid
 }
 
 # snapshot: pause the running, idle phone, save its RAM (mapped-ram: only touched pages, in RAM)
