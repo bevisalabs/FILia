@@ -1,0 +1,74 @@
+#!/bin/bash
+# One Android run of one file with the own launcher (own-qemu.sh), its items, and the comparison
+# with the baseline of its file type: what this file made the phone do that benign files of the
+# same type never do ("new"), and what benign files always do that this one did not ("missing").
+#
+#   android-run.sh FILE [OUTDIR]          run, items, comparison (exit 0; 3 if anything deviates)
+#   LEARN=1 android-run.sh FILE [OUTDIR]  run and add its items to the baseline (benign files only)
+#
+# The baseline is per snapshot (its SHA256SUMS) and per file type (extension):
+#   $ANDROID_BASELINE/<snapshot id>/<type>/runs/*.items, always, sometimes
+# (default ~/.local/share/filia/android-baseline). Items: see tools/android-items.py.
+# Env as own-qemu.sh (VB, NET, MOBILE, SINK_SOCK, CF_HOST, ...), plus FILIA_SINK_DIR (the sink
+# pool, slot 0: reset per run, its logs cut to the run) and FILIA_IMG_CHECKED.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
+F=$1; OUT=${2:-$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX")}
+VB="${VB:-/dev/shm/filia-vb}"; export VB
+[ -f "$F" ] || { echo "no file $F" >&2; exit 2; }
+[ -f "$VB/snap/SHA256SUMS" ] || { echo "no snapshot in $VB/snap (own-qemu.sh snapshot)" >&2; exit 2; }
+mkdir -p "$OUT"; umask 077
+name=$(basename "$F"); type=$(echo "${name##*.}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9'); [ -n "$type" ] || type=none
+snapid=$(sha256sum "$VB/snap/SHA256SUMS" | cut -c1-16)
+BASE="${ANDROID_BASELINE:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/android-baseline}/$snapid/$type"
+run="r$(date +%s%N | tail -c 13)"
+
+# a clean sink slot for this run; its log lines then carry this run id
+[ -n "${FILIA_SINK_DIR:-}" ] && "$VMDIR/sink-pool.sh" send reset 0 "$run" >/dev/null 2>&1
+
+SNAP=1 SAMPLE="$F" "$HERE/own-qemu.sh" start > "$OUT/start.txt" 2>&1 || { cat -v "$OUT/start.txt" >&2; exit 1; }
+# the marker before the sample arrives: processes, time, files are compared against it
+"$HERE/own-qemu.sh" sh 'T=/data/local/tmp; date +%s > $T/filia-t0; ps -A -o NAME | sed -E "s/[0-9]+/N/g" | sort -u > $T/filia-ps0; touch $T/filia-mark' >/dev/null
+"$HERE/own-qemu.sh" analyze > "$OUT/analysis.txt" 2>&1
+"$HERE/own-qemu.sh" sh "N='$(printf %s "$name" | tr -cd 'A-Za-z0-9._-')'; $(cat "$HERE/tools/android-items-guest.sh")" > "$OUT/guest.txt" 2>&1
+"$HERE/own-qemu.sh" stop
+sleep 1   # the sink flushes its last log lines
+
+# the items, parsed in FILia's parser jail (every input was written by the guest or the sink)
+. "$VMDIR/jail.sh"
+: > "$OUT/items"
+S="${FILIA_SINK_DIR:-/nonexistent}/io"
+b=(); for f in dns.log tcp.log; do [ -f "$S/$f" ] && b+=(--ro-bind "$S/$f" "/in/$f") || b+=(--ro-bind /dev/null "/in/$f"); done
+parse_jail --ro-bind "$HERE/tools/android-items.py" /items.py --ro-bind "$OUT/analysis.txt" /in/a.txt \
+  --ro-bind "$OUT/guest.txt" /in/g.txt "${b[@]}" --bind "$OUT/items" /out \
+  -- /usr/bin/python3 -I /items.py /in/a.txt /in/g.txt /in/dns.log /in/tcp.log "$run" /out \
+  || echo "items-unreadable parse-rc-$?" >> "$OUT/items"
+
+if [ "${LEARN:-0}" = 1 ]; then
+  mkdir -p "$BASE/runs"; cp "$OUT/items" "$BASE/runs/$run.items"; chmod 0444 "$BASE/runs/$run.items"
+  n=$(ls "$BASE/runs" | wc -l)
+  # always: in every run; sometimes: in at least one, not in all
+  cat "$BASE/runs"/*.items | sort | uniq -c | awk -v n="$n" '$1 == n {sub(/^ *[0-9]+ /, ""); print}' > "$BASE/always"
+  cat "$BASE/runs"/*.items | sort | uniq -c | awk -v n="$n" '$1 <  n {sub(/^ *[0-9]+ /, ""); print}' > "$BASE/sometimes"
+  echo "baseline $type ($snapid): $n runs, $(wc -l < "$BASE/always") always, $(wc -l < "$BASE/sometimes") sometimes; this run $(wc -l < "$OUT/items") items"
+  exit 0
+fi
+
+echo "== $name ($type), run $run: $(wc -l < "$OUT/items") items; analysis: $OUT/analysis.txt"
+if [ ! -s "$BASE/always" ] && [ ! -s "$BASE/sometimes" ]; then
+  echo "  no baseline for $type ($snapid): all items are shown"; sed 's/^/  /' "$OUT/items" | cat -v; exit 3
+fi
+sort -u "$BASE/always" "$BASE/sometimes" > "$OUT/known"
+grep -vE '^(#|$)' "$HERE/tools/android-background.txt" | sort -u > "$OUT/bgknown"
+comm -23 "$OUT/items" "$OUT/known" | comm -23 - "$OUT/bgknown" > "$OUT/new"
+comm -23 "$OUT/items" "$OUT/known" | comm -12 - "$OUT/bgknown" > "$OUT/background"
+# missing: only what belongs to the file's own path (who read it, the outcome of each phase, its
+# traces under /data/media); the phone's timer-driven services (a daemon, a settings cache) are in
+# "always" by chance after few learning runs, and their absence says nothing about the file
+comm -23 "$BASE/always" "$OUT/items" | grep -E '^(reader|result|helper|mediaid) |^file /data/media/' > "$OUT/missing"
+echo "  baseline: $(ls "$BASE/runs" | wc -l) benign runs of $type"
+echo "  new this time ($(wc -l < "$OUT/new")): what benign $type files never made the phone do"; sed 's/^/    + /' "$OUT/new" | cat -v
+[ -s "$OUT/background" ] && echo "  background ($(wc -l < "$OUT/background")): the phone's own connectivity check (tools/android-background.txt)" && sed 's/^/    . /' "$OUT/background" | cat -v
+echo "  missing ($(wc -l < "$OUT/missing")): what opening benign $type files always does, this one did not"; sed 's/^/    - /' "$OUT/missing" | cat -v
+[ -s "$OUT/new" ] || [ -s "$OUT/missing" ] && exit 3
+exit 0
