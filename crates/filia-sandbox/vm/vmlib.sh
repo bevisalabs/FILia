@@ -79,15 +79,10 @@ check_limits() {
     echo "no systemd user scope: VMs would run without memory/task/CPU caps (LIMITS=0 to accept that)" >&2; exit 2; }
 }
 # parse_jail BINDS... -- CMD...: a parser of guest-written data, jailed like
-# QEMU (no network, no capabilities, FILia's seccomp filter, /usr read-only)
-parse_jail() {
-  pj=$(mktemp -d); python3 -I "$HERE/seccomp-deny.py" "$pj/deny.bpf" >/dev/null
-  # shellcheck disable=SC2068
-  bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv --setenv LC_ALL C \
-    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
-    --dev /dev --proc /proc --tmpfs /tmp --seccomp 9 "$@" 9<"$pj/deny.bpf"
-  rc=$?; rm -rf "$pj"; return $rc
-}
+# QEMU (no network, no capabilities, FILia's seccomp filter, /usr read-only);
+# in jail.sh, shared with the report scripts (VMDIR: this folder when the
+# caller's HERE is another one, as for android-spike/own-qemu.sh)
+. "${VMDIR:-$HERE}/jail.sh"
 
 # --- the machine -------------------------------------------------------------
 ISA=off; [ -n "${DEBUG:-}" ] && ISA=on
@@ -146,6 +141,11 @@ scope() {
 # read-only into DIR inside the mapping's own mount namespace before the
 # switch to the VM's uid, which has no access to the caller's home.
 # EXEC=exec makes it replace the calling (sub)shell. Paths: no spaces.
+# The chain ends with its caller: timeout gets TERM when the process that
+# started it dies (setpriv --pdeathsig; it passes the TERM on to bubblewrap,
+# whose --die-with-parent then ends QEMU), so a killed run-one.sh leaves no
+# VM behind until the time limit. DETACH=1 (the shared sink of sink-pool.sh,
+# which must outlive the script that starts it) leaves that out.
 launch() {
   dir=$1; slot=$2; rsrc=$3; ksrc=$4; isrc=$5; mem=$6; limit=$7; pre=""
   # QEMU 11.1 microvm with exactly 2048 MiB breaks virtio-blk ("virtio-blk
@@ -166,8 +166,9 @@ setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
   eval "set -- $pre"
   # a crashing QEMU must not hand guest memory to a core dump
   ulimit -c 0
+  pdeath="setpriv --pdeathsig TERM --"; [ "${DETACH:-0}" = 1 ] && pdeath=""
   # shellcheck disable=SC2046,SC2086
-  ${EXEC:-} timeout -s KILL "$limit" $(scope "$mem") "$@" \
+  ${EXEC:-} $pdeath timeout -s KILL "$limit" $(scope "$mem") "$@" \
     bwrap \
     --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
     --unsetenv LC_ALL \
@@ -187,5 +188,6 @@ setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
 # prepare_dir DIR: the seccomp filter and the mount points launch needs
 prepare_dir() {
   python3 -I "$(dirname "$0")/seccomp-deny.py" "$1/deny.bpf" >/dev/null
-  chmod 0444 "$1/deny.bpf"; : >"$1/root.mnt"; : >"$1/kernel.mnt"; : >"$1/initrd.mnt"
+  # opened by the caller's shell (fd 9), never by a VM uid: the caller's only
+  chmod 0400 "$1/deny.bpf"; : >"$1/root.mnt"; : >"$1/kernel.mnt"; : >"$1/initrd.mnt"
 }

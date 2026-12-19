@@ -5,15 +5,21 @@
 # changes: new and changed files, new links, and whiteouts (deletions).
 #   scratch-report.sh SCRATCH.ext4 ITEMS-OUT [TYPE]
 # The host kernel never mounts the disk: debugfs (e2fsprogs, user space,
-# read-only "catastrophic" mode) reads it inside bubblewrap with FILia's
-# seccomp filter. Prints the findings and writes one item per line to
+# read-only "catastrophic" mode) reads it in the parser jail (jail.sh), and so
+# does the classification below (its awk parses names the guest chose): the
+# whole report re-runs itself there. Prints the findings and writes one item per line to
 # ITEMS-OUT ("fs-write PATH", "fs-delete PATH", "fs-link PATH -> TARGET",
 # "fs-canary PATH", "fs-home PATH", "fs-tmp PATH") for the baseline.
 set -eu
 export LC_ALL=C
 IMG=$1; OUT=$2; TYPE=${3:-}; HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/jail.sh"
+if ! in_jail; then
+  jailed_report scratch-report.sh scratch-unreadable "$OUT" --ro-bind "$HERE/scratch-report.sh" /report.sh \
+    --ro-bind "$HERE/jail.sh" /jail.sh --ro-bind "$IMG" /s.ext4 -- /bin/sh /report.sh /s.ext4 /out "$TYPE"
+  exit 0
+fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-python3 -I "$HERE/seccomp-deny.py" "$T/deny.bpf" >/dev/null
 # the walk, inside the jail: breadth first, one "ls -p" per directory;
 # -p prints /inode/mode/uid/gid/name/size/ per entry
 cat >"$T/walk.sh" <<'WALK'
@@ -54,12 +60,9 @@ while IFS= read -r line; do
 done </tmp/raw0
 exit 0
 WALK
+# (the walk reads /s.ext4: the jail binds the disk there)
 RC=0
-timeout -s KILL 120 bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
-  --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
-  --symlink usr/bin /sbin --dev /dev --proc /proc --tmpfs /tmp \
-  --ro-bind "$IMG" /s.ext4 --ro-bind "$T/walk.sh" /walk.sh --seccomp 9 \
-  -- /bin/sh /walk.sh 9<"$T/deny.bpf" >"$T/raw" 2>/dev/null || RC=$?
+timeout -s KILL 120 /bin/sh "$T/walk.sh" >"$T/raw" 2>/dev/null || RC=$?
 
 # classify (paths relative to /, without the /upper prefix)
 : >"$OUT"

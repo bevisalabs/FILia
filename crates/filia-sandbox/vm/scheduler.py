@@ -34,9 +34,46 @@ time" counts per job).
 
 Standard library only.
 """
-import argparse, heapq, json, math, os, re, shutil, signal, subprocess, sys, time
+import argparse, atexit, heapq, json, math, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+def esc(s):
+    """A string an attacker may have chosen (a sample's file name) for the terminal
+    (AGENTS.md rule 10): everything but printable ASCII escaped."""
+    return "".join(c if " " <= c <= "~" else c.encode("unicode_escape", "backslashreplace").decode("ascii")
+                   for c in s)
+
+# --- the parser jail (as jail.sh's parse_jail) ------------------------------------
+# `file` (libmagic) parses the hostile sample itself: never with the caller's
+# rights on the host. It runs in bubblewrap with no network, no capabilities,
+# FILia's seccomp filter, /usr read-only and only the sample bound (read-only).
+_DENY = None
+
+def _deny_bpf():
+    global _DENY
+    if _DENY is None:
+        d = tempfile.mkdtemp(prefix="filia-sched-")
+        atexit.register(shutil.rmtree, d, True)
+        p = os.path.join(d, "deny.bpf")
+        subprocess.run([sys.executable, "-I", os.path.join(HERE, "seccomp-deny.py"), p],
+                       check=True, stdout=subprocess.DEVNULL)
+        _DENY = p
+    return _DENY
+
+def jailed(binds, cmd, timeout):
+    """cmd in the parser jail; binds: (host path, jail path) pairs, read-only."""
+    with open(_deny_bpf(), "rb") as bpf:
+        fd = bpf.fileno()
+        argv = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+                "--clearenv", "--setenv", "LC_ALL", "C", "--setenv", "PATH", "/usr/bin",
+                "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+                "--symlink", "usr/bin", "/bin", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+        for src, dst in binds:
+            argv += ["--ro-bind", src, dst]
+        argv += ["--seccomp", str(fd), "--"] + cmd
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              pass_fds=(fd,))
 
 # --- what runs on which type (as baseline.sh) ---------------------------------
 ARCHIVE_TOOLS = {"bsdtar", "7z", "unzip", "unrar"}
@@ -57,8 +94,8 @@ def file_type(path):
     if ext and re.fullmatch(r"[a-z0-9]{1,16}", ext):
         return ext
     try:
-        mime = subprocess.run(["file", "-b", "--mime-type", "--", path], capture_output=True,
-                              text=True, timeout=10).stdout.strip()
+        mime = jailed([(path, "/sample")], ["/usr/bin/file", "-b", "--mime-type", "--", "/sample"],
+                      timeout=10).stdout.strip()
     except Exception:
         mime = ""
     if mime in MIME_TYPES:
@@ -116,7 +153,7 @@ class Job:
         self.promoted = False; self.infra_tries = 0
     @property
     def name(self):
-        return f"{self.tool}:{os.path.basename(self.path)}"
+        return f"{self.tool}:{esc(os.path.basename(self.path))}"
 
 def make_jobs(paths, policy):
     jobs = []

@@ -10,10 +10,18 @@
 # never returned "(no return)"), and prints the findings plus the sensor's
 # integrity: start and end seen, lines without gaps, a heartbeat at least
 # every 3 s, and no event missing, lost or unreadable in the kernel.
-# The lines come from the guest: everything shown is escaped (cat -v).
+# The lines come from the guest: everything shown is escaped (cat -v), and
+# the whole report runs in the parser jail (jail.sh): the awk program below
+# parses attacker-controlled lines and must not do so with the caller's rights.
 set -eu
 export LC_ALL=C
-TR=$1; OUT=$2
+TR=$1; OUT=$2; HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/jail.sh"
+if ! in_jail; then
+  jailed_report trace-report.sh trace-incomplete "$OUT" --ro-bind "$HERE/trace-report.sh" /report.sh \
+    --ro-bind "$HERE/jail.sh" /jail.sh --ro-bind "$TR" /in.log -- /bin/sh /report.sh /in.log /out
+  exit 0
+fi
 tr -d '\r' <"$TR" | awk -v out="$OUT" '
   function norm(p) {          # known variable parts only (review A21)
     if (p ~ /^\/home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p

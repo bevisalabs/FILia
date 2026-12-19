@@ -28,7 +28,8 @@ if [ -z "$(ls -A "$BL/samples")" ]; then
   find "$T/out" -maxdepth 1 -type f -exec mv {} "$BL/samples/" \;
   rm -rf "$T"
 fi
-echo "samples: $(ls "$BL/samples" | tr '\n' ' ')"
+# the files were made in a VM: their names are guest-chosen (escaped)
+echo "samples: $(ls "$BL/samples" | tr '\n' ' ' | cat -v)"
 
 # the programs FILia runs per type (as the sandbox does)
 tools() {
@@ -62,7 +63,14 @@ for f in "$BL"/runs/*.items; do
   k=$(basename "$f" .items); k=${k%-*}
   cat "$f" >>"$BL/$k.items.tmp"
 done
-for f in "$BL"/*.items.tmp; do sort -u "$f" >"${f%.tmp}"; rm -f "$f"; done
+# the baseline is a template like the image: the caller's, read-only once
+# made (runs only read it; made writable again here only to be replaced)
+for f in "$BL"/*.items.tmp; do
+  [ ! -e "${f%.tmp}" ] || chmod u+w "${f%.tmp}"
+  sort -u "$f" >"${f%.tmp}"; rm -f "$f"; chmod 0444 "${f%.tmp}"
+done
+[ ! -e "$BL/INFO" ] || chmod u+w "$BL/INFO"
 { echo "baseline of $(head -1 "$IMG/MANIFEST")"; date -u +"made %Y-%m-%dT%H:%M:%SZ"; echo "repeat $REPEAT"; } >"$BL/INFO"
+chmod 0444 "$BL/INFO"
 echo "baseline: $BL"
 for f in "$BL"/*.items; do printf '  %-16s %3d items\n' "$(basename "$f" .items)" "$(wc -l <"$f")"; done

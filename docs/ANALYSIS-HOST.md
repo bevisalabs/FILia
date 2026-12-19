@@ -197,6 +197,38 @@ One run, outside in:
    disk and powers off. Every VM is used once. The image has no set-id program at all (Chromium's
    setuid helper removed: it uses its user-namespace sandbox).
 
+**On the host, around the VM** (made equal to the Android launcher's jail on 19 Dec 2026):
+
+* **Every host program that parses what a run left behind runs in the parser jail**
+  (`vm/jail.sh`: bubblewrap `--unshare-all` with the network, `--cap-drop ALL`, FILia's seccomp
+  filter, `/usr` read-only, an empty `/tmp`, inputs bound read-only and each output file bound
+  on its own, never a folder the host later trusts): `tar` on the results disk, the three
+  reports (`trace-report.sh`, `scratch-report.sh`, `net-report.sh` re-run themselves in it, so
+  their awk, sed, Python and tcpdump/debugfs never see guest data with the caller's rights),
+  the cut of the shared sink's logs and capture (`pcap-slice.py`, section 7.1) and
+  `scheduler.py`'s `file` call on the sample. A report that fails in the jail adds
+  `trace-incomplete`, `scratch-unreadable` or `net-unreadable` (never removed by a baseline).
+  Left on the host on purpose: `grep`/`sed`/`tr`/`head` with fixed patterns on the control
+  console (whether the run was complete) and on the sink's ready lines. They interpret nothing,
+  only numbers and `[a-z]` words go on, and everything shown is escaped.
+* **Everything a run or a sink wrote is escaped before it reaches the terminal** (`cat -v`, rule
+  10), error paths included (QEMU's messages, a sink that did not come up); so are sample file
+  names (`run-one.sh`'s error, `scheduler.py`'s status line) and the names of the baseline's
+  files (made in a VM).
+* **Files:** templates (the image, the baseline) are the caller's and read-only, without ACLs.
+  The run folder is `0700`; only the run's VM uids may pass through it (ACL `--x`), the sample
+  copy and the models disk are `0400` plus read for the run's VM uid, the VM's own files belong
+  to its uid during the run, the filter is the caller's alone (`umask 077` in the scripts).
+  The own sink's `net/` and `sock/` follow the same rule. The sockets a sink's QEMU creates are
+  `0700` (its uid) and granted by ACL: the control socket to the caller, a slot's socket to the
+  one run that uses it.
+* **Lifetime:** the VM chains run in the background and are waited for, so Ctrl-C, a closed
+  terminal or `TERM` (the scheduler) stop the sample VM and an own sink at once and remove the
+  run folder; if `run-one.sh` is killed outright, each VM's `timeout` gets `TERM` from the
+  kernel (`setpriv --pdeathsig`) and bubblewrap's `--die-with-parent` ends QEMU. Before, Ctrl-C
+  was ignored until the VM ended, and a killed script left its VMs running up to the time
+  limit. Only the shared sink is detached on purpose (`sink-pool.sh stop` ends it).
+
 | Disk / channel | Direction | Content |
 |---|---|---|
 | vda | read-only | root file system |
@@ -324,8 +356,12 @@ outside both guests. Nothing reaches the host's network stack.
   attempts, ARP requests, UDP, ICMP, IPv6 beyond the kernel's own link-local discovery, what the
   sink received (target and first bytes, escaped), and a verdict: network used, IPv6 used,
   scans (TCP to ≥ 5 hosts or ≥ 10 ports, ARP for ≥ 3 local addresses besides the gateway), and
-  whether the two ends of the wire differ. `tcpdump -r` reads the captures in bubblewrap with the
-  seccomp filter (the Rust version reads pcap itself).
+  whether the two ends of the wire differ. The whole report runs in the parser jail (section 6),
+  `tcpdump -r` included (the Rust version reads pcap itself). A capture it cannot read (no
+  `tcpdump` on the host, a damaged file) is said in the verdict (`UNREAD: … the network was NOT
+  inspected`) and gives the item `net-unreadable`, which no baseline removes; before 19 Dec 2026
+  the report then stopped silently after its header and the run looked as if it had no network
+  traffic.
 
 ### 7.1 Shared sink (default when running) or a sink per run
 
@@ -340,7 +376,7 @@ crates/filia-sandbox/vm/sink-pool.sh status | maintain | stop
 |---|---|---|
 | What | one jailed sink VM, `SLOTS` cards, long-running | a sink VM per run, used once |
 | Per run | lock a free slot; the host sends `reset SLOT RUN` on a console only it writes to; the sink deletes the slot's namespace and builds it anew (fresh network stack, fresh services) and confirms | boot it, wait until it answers |
-| Sink side of the run | its log lines with slot and run; its capture cut to the run's time window (`pcap-slice.py`) | its own logs and capture |
+| Sink side of the run | its log lines with slot and run; its capture cut to the run's time window (`pcap-slice.py`), both in the parser jail: the pool's files read-only, only the run's three output files writable | its own logs and capture |
 | Isolation | samples in separate namespaces of one VM; a sample that takes over the sink can affect the answers later runs get until the sink is recycled | nothing shared |
 
 **Why sharing is acceptable** (owner's decision, 17 Dec 2026, weighed here):
@@ -361,8 +397,11 @@ recycles only when it gets it exclusively. Under constant load it never would: t
 and the next `maintain` recycles it. A sink that died or reached its hard limit is started anew
 by the next run. Every process the pool starts closes the lock descriptors first (a sink that
 inherited the exclusive lock would block every run). A new
-sink takes about 3 s. The pool's folder is `${TMPDIR:-/tmp}/filia-sink-$USER` (mode 2770), not
-`/run/user`, which the sink's own uid cannot reach.
+sink takes about 3 s. The pool's folder is `${TMPDIR:-/tmp}/filia-sink-$USER`, not
+`/run/user`, which the sink's own uid cannot reach. It and its `io/` and `sock/` are `0711`
+(the sink's uid and every run's sample uid pass through them); every file in them is protected
+on its own: the pool's state files and the filter are the caller's `0600`/`0400`, the io files
+belong to the sink's uid (`0600`, read for the caller by ACL), the sockets are `0700` with ACLs.
 
 ### 7.2 Results on the test host
 
@@ -468,7 +507,11 @@ Findings on the way:
 Done: hardening (io_uring and other host-kernel interfaces denied, one host uid per VM, QEMU's
 view narrowed, caps, setup script); the shared sink with slots; Arch guests pinned to the
 archive with only the needed modules; the eBPF sensor with integrity checks; the scratch disk
-read from the host; the network always on; the baseline.
+read from the host; the network always on; the baseline. Parity with the Android launcher's
+jail (19 Dec 2026, section 6 "On the host, around the VM"): every parser of run or sink data in
+the parser jail, escaped output on every path, per-run files for the caller and the run's VM
+uids only, no VM outliving its run (Ctrl-C, `TERM`, a killed script), an unreadable capture
+reported instead of a silent "no traffic".
 
 From the independent review of 18 Dec 2026 (the full review:
 [docs/research/Fable review – VM sandbox and eBPF sensor.md](research/Fable%20review%20%E2%80%93%20VM%20sandbox%20and%20eBPF%20sensor.md)): done in the prototype: jail layout (no host-trusted folder in any jail, files and
@@ -497,6 +540,9 @@ For the Rust backend and sensor v2:
 | the sensor reads the program's uid and its descendants; a kernel exploit that gains root can stop it (a gap or a missing end shows that) | the verdict stays with the outside evidence (scratch disk, wire) |
 | exec is recorded with its path, not its arguments | read argv from the new process's memory at exec |
 | the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
+| the control console's lines are checked on the host with `grep`/`sed`/`tr` (fixed patterns, nothing interpreted, output escaped) | the Rust version reads them itself, in its confined report process |
+| a `run-one.sh` killed with `SIGKILL` stops its VMs (pdeathsig) but leaves its run folder (files of VM uids: remove with vmlib's `mapped rm -rf`) | the Rust backend owns the folder and cleans up at the next start |
+| the Android launcher (`android-spike/own-qemu.sh`) has no hard time limit, does not check its templates' hashes at start (`run-one.sh` checks `SHA256SUMS`), and its console reader (`sh_`) parses guest output in Python on the host unjailed (escaped) | give it `timeout`, `SHA256SUMS` for the templates and the parser jail when it leaves the spike |
 | the scratch disk is read with `debugfs` (C, jailed) | a user-space ext4 reader in Rust (`ext4-view`, read-only, no unsafe) in a confined process |
 | the baseline's files come from `mkbenign` only | add real harmless files (the evaluation corpus) to `samples/`; RAR files (no free RAR writer) |
 | the sink's capture runs for its lifetime and is cut per run | the Rust version keeps per-slot captures and rotates them at each reset |
