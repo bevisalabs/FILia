@@ -37,6 +37,11 @@ STATE=${FILIA_SINK_DIR:-${TMPDIR:-/tmp}/filia-sink-$(id -un)}
 SLOT=${SINK_UIDSLOT-65000}
 MAX_RUNS=${SINK_MAX_RUNS:-500}; MAX_AGE=${SINK_MAX_AGE:-3600}
 . "$HERE/vmlib.sh"
+# the pool's own files (pid, slots, runs, locks, the filter) are the caller's
+# alone; STATE, io/ and sock/ stay 0711 because the sink's uid and each run's
+# sample uid must pass through them, and every file in them that a VM uses is
+# granted on its own (io files: the sink's uid; sockets: by ACL)
+umask 077
 
 # a number from a file only the caller can write (never shell arithmetic on
 # anything a VM can write)
@@ -93,7 +98,7 @@ start() {
     i=$((i + 1))
   done
   # detached: it outlives this script; the hard limit is its maximum age
-  (exec 19>&- 7>&- 8>&-; EXEC=exec launch "$STATE" "$SLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" "$mem" $((MAX_AGE + 300))) \
+  (exec 19>&- 7>&- 8>&-; DETACH=1 EXEC=exec launch "$STATE" "$SLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" "$mem" $((MAX_AGE + 300))) \
     >"$STATE/qemu.log" 2>&1 </dev/null &
   echo $! >"$STATE/pid"
   i=0; until grep -q '^FILIA:sink ready' "$STATE/io/control.log"; do

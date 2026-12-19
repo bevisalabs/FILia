@@ -4,20 +4,31 @@
 #   net-report.sh NET-DIR [ITEMS-OUT]
 # ITEMS-OUT gets one item per line for the baseline: net-dns NAME,
 # net-tcp IP:PORT, net-udp IP:PORT, net-arp IP, net-icmp, net-ip6.
-# The captures come from a hostile guest: tcpdump reads them in a jail (no
-# network, no capabilities, FILia's seccomp filter, read-only view). The
-# Rust version reads pcap itself. Every line shown is escaped (cat -v).
+# The captures come from a hostile guest, the sink's logs from a sink a
+# sample may have taken over: the whole report (tcpdump, and the sed, awk and
+# Python below that parse its output and the logs) re-runs itself in the
+# parser jail (jail.sh: no network, no capabilities, FILia's seccomp filter,
+# read-only view). The Rust version reads pcap itself. Every line shown is
+# escaped (cat -v).
+# A capture that cannot be read (no tcpdump on the host, a damaged file) is
+# never a quiet "no network traffic": the report says so and writes the item
+# "net-unreadable", which no baseline removes.
 set -eu
 D=$1; ITEMS=${2:-/dev/null}; HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/jail.sh"
+if ! in_jail; then
+  jailed_report net-report.sh net-unreadable "$ITEMS" --ro-bind "$HERE/net-report.sh" /report.sh \
+    --ro-bind "$HERE/jail.sh" /jail.sh --ro-bind "$D" /in -- /bin/sh /report.sh /in /out
+  exit 0
+fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-python3 -I "$HERE/seccomp-deny.py" "$T/deny.bpf" >/dev/null
+: >"$T/unread"
+TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
 td() { # pcap filter...
   f=$1; shift
   [ -s "$D/$f" ] || return 0
-  bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
-    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
-    --dev /dev --proc /proc --ro-bind "$D/$f" /in.pcap --seccomp 9 \
-    -- /usr/bin/tcpdump -nn -tt -r /in.pcap "$@" 9<"$T/deny.bpf" 2>/dev/null
+  if [ -z "$TCPDUMP" ]; then echo "$f no-tcpdump" >>"$T/unread"; return 0; fi
+  "$TCPDUMP" -nn -tt -r "$D/$f" "$@" 2>/dev/null || echo "$f tcpdump-rc-$?" >>"$T/unread"
 }
 S=10.0.2.15
 td sample.pcap >"$T/all"
@@ -52,21 +63,27 @@ grep -a '^FILIA-TCP' "$D/sink-tcp.log" 2>/dev/null | while read -r _ _ _ _ _ to 
   printf '  %s %s %s\n' "$to" "$len" "$(python3 -I -c 'import sys; b = bytes.fromhex(sys.argv[1][:120]); print("".join(chr(c) if 32 <= c < 127 else "." for c in b))' "${first#first=}" 2>/dev/null)"
 done | cat -v
 # the items, for the baseline (what this program always does)
+# (set -e holds in this group: grep finding nothing must not end it before
+# the items after it, as it did for net-icmp, net-ip6 when there was no ARP)
 {
+  sed 's/^/net-unreadable /' "$T/unread"
   sed -n 's/.* \(A\|AAAA\|TXT\|MX\|SRV\|PTR\|ANY\|HTTPS\)? \([^ ]*\) .*/net-dns \2/p' "$T/dns"
   awk '{print $5}' "$T/syn" | sed 's/:$//; s/^\(.*\)\.\([0-9]*\)$/net-tcp \1:\2/'
   awk '{print $5}' "$T/udp" | sed 's/:$//; s/^\(.*\)\.\([0-9]*\)$/net-udp \1:\2/'
-  sed -n 's/.*who-has \([0-9.]*\).*/net-arp \1/p' "$T/arp" | grep -vx 'net-arp 10.0.2.1'
+  sed -n 's/.*who-has \([0-9.]*\).*/net-arp \1/p' "$T/arp" | { grep -vx 'net-arp 10.0.2.1' || true; }
   [ -s "$T/icmp" ] && echo net-icmp
   [ -s "$T/ip6" ] && echo net-ip6
+  true
 } 2>/dev/null | sort -u >"$ITEMS"
 # scan heuristics: many targets or ports, ARP for many local addresses
 hosts=$(awk '{print $5}' "$T/syn" | sed 's/\.[0-9]*:$//' | sort -u | wc -l)
 ports=$(awk '{print $5}' "$T/syn" | sed 's/.*\.\([0-9]*\):$/\1/' | sort -u | wc -l)
 arps=$(sed -n 's/.*who-has \([0-9.]*\).*/\1/p' "$T/arp" | grep -vx 10.0.2.1 | sort -u | wc -l)
 echo "verdict:"
+[ -s "$T/unread" ] && echo "  UNREAD: $(sort -u "$T/unread" | tr '\n' ' ')- the network was NOT inspected"
 used=$(( $(wc -l <"$T/all") - $(wc -l <"$T/nd") ))
-[ "$used" -gt 0 ] && echo "  NETWORK: the program used the network ($used frames)" || echo "  no network traffic (only the guest kernel's link-local discovery)"
+if [ "$used" -gt 0 ]; then echo "  NETWORK: the program used the network ($used frames)"
+elif [ ! -s "$T/unread" ]; then echo "  no network traffic (only the guest kernel's link-local discovery)"; fi
 [ -s "$T/ip6" ] && echo "  IPV6: $(wc -l <"$T/ip6") frames beyond link-local discovery"
 [ "$hosts" -ge 5 ] && echo "  SCAN: tcp to $hosts different hosts"
 [ "$ports" -ge 10 ] && echo "  SCAN: tcp to $ports different ports"

@@ -60,7 +60,12 @@ case $WMTYPES in *[!a-z0-9,-]*) echo "WMTYPES: [a-z0-9,-] only" >&2; exit 2 ;; e
 MEM=${MEM:-1024}; TIMEOUT=${TIMEOUT:-300}
 case $MEM$TIMEOUT in *[!0-9]*) echo "MEM, TIMEOUT: numbers" >&2; exit 2 ;; esac
 . "$HERE/vmlib.sh"
-[ -f "$SAMPLE" ] || { echo "not a regular file: $SAMPLE" >&2; exit 2; }
+# the sample's name may be chosen by an attacker (rule 10): escaped
+[ -f "$SAMPLE" ] || { printf 'not a regular file: %s\n' "$SAMPLE" | cat -v >&2; exit 2; }
+# every file this script makes is the caller's alone unless granted below
+# (per-run files: the caller and this run's VM uids only, as the Android
+# launcher's run folder)
+umask 077
 check_image; check_limits
 if [ -n "${UIDSLOT:-}" ]; then
   check_slot "$UIDSLOT"
@@ -72,26 +77,41 @@ esac
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/filia-vm.XXXXXX")
 RUN=$(basename "$W" | tr -cd 'A-Za-z0-9')
-SINK_PID=""; ACL_SOCK=""
-stop_sink() { [ -z "$SINK_PID" ] || { kill "$SINK_PID" 2>/dev/null || true; wait "$SINK_PID" 2>/dev/null || true; SINK_PID=""; }; }
+SINK_PID=""; VM_PID=""; ACL_SOCK=""
+# stop a VM chain started in the background: TERM to its timeout, which
+# passes it on to bubblewrap; bubblewrap's pid 1 dies with it (and QEMU with
+# the pid namespace)
+stop_vm() { [ -z "$1" ] || { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }; }
+stop_sink() { stop_vm "$SINK_PID"; SINK_PID=""; }
 cleanup() {
+  stop_vm "$VM_PID"; VM_PID=""
   stop_sink
   # the shared sink's slot socket is the next run's: take this run's uid off it
   [ -n "$ACL_SOCK" ] && mapped setfacl -x "u:$UIDSLOT" "$ACL_SOCK" 2>/dev/null
   [ "${KEEP:-0}" = 1 ] || { mapped rm -rf "$W" 2>/dev/null || rm -rf "$W"; }
 }
 trap cleanup EXIT
+# Ctrl-C, a closed terminal or a TERM (scheduler.py) end the run cleanly: no
+# VM, sink or helper outlives it (the EXIT trap above stops them). If this
+# script is killed outright, each VM's timeout gets TERM from the kernel
+# (launch: setpriv --pdeathsig) and ends its chain.
+trap 'exit 130' INT; trap 'exit 129' HUP; trap 'exit 143' TERM
 
-# --- the run's files: the caller's folder (0711, the VM uid may only pass
-# through), each file bound into the jail on its own, owned by the VM's uid
-# during the run and given back afterwards (review A1, A2) -------------------
-chmod 0711 "$W"
+# --- the run's files: the caller's folder (0700: only the caller, and by ACL
+# the run's VM uids may pass through, as the Android launcher's run folder),
+# each file bound into the jail on its own, owned by the VM's uid during the
+# run and given back afterwards (review A1, A2) ------------------------------
+# grant_x DIR SLOT...: the VM uids of these slots may pass through DIR
+grant_x() { d=$1; shift; for s in "$@"; do [ -z "$s" ] || setfacl -m "u:$(host_uid "$s"):x" "$d"; done; }
+grant_x "$W" "${UIDSLOT:-}"
 LEN=$(stat -L -c %s "$SAMPLE")
 # The sample as a read-only raw disk; QEMU wants whole sectors, so a padded
 # copy for the prototype (the Rust version streams it through a pipe/NBD).
 cp "$SAMPLE" "$W/sample.raw"; truncate -s %512 "$W/sample.raw"
 [ "$LEN" -gt 0 ] || truncate -s 512 "$W/sample.raw"
-chmod 0444 "$W/sample.raw"
+# read-only, for the caller and (ACL) this run's VM uid only; never 0444
+chmod 0400 "$W/sample.raw"
+[ -z "${UIDSLOT:-}" ] || setfacl -m "u:$(host_uid "$UIDSLOT"):r" "$W/sample.raw"
 truncate -s 20G "$W/scratch.ext4"; mkfs.ext4 -q -F -O ^has_journal "$W/scratch.ext4"
 truncate -s 20G "$W/results.raw"
 for f in control trace output debug; do : >"$W/$f.log"; done
@@ -105,7 +125,8 @@ if [ "$TOOL" = watermark ]; then
   [ -f "$MODELS/installed.toml" ] || { echo "no installed models in $MODELS (filia models bundle --types watermark-decoder --install)" >&2; exit 2; }
   msize=$(( $(du -sbL "$MODELS" | cut -f1) / 1048576 * 11 / 10 + 32 ))M
   mkfs.ext4 -q -F -O ^has_journal -L filia-models -d "$MODELS" "$W/models.ext4" "$msize"
-  chmod 0444 "$W/models.ext4"
+  chmod 0400 "$W/models.ext4"
+  [ -z "${UIDSLOT:-}" ] || setfacl -m "u:$(host_uid "$UIDSLOT"):r" "$W/models.ext4"
 fi
 
 # --- the network: always on (NET=0 only for diagnosing) -------------------------
@@ -160,11 +181,14 @@ if [ "$NET" = 1 ]; then
       SS=0; RUN=boot
       SSLOT=""; [ -n "${UIDSLOT:-}" ] && SSLOT=$((UIDSLOT + 32768))
       [ -z "$SSLOT" ] || [ "$SSLOT" -lt "${SUB#*:}" ] || SSLOT=$((UIDSLOT + 1))
-      mkdir -m 0711 "$W/sock"
+      # the sink's uid makes its socket in sock/ and writes its files in
+      # net/; the sample's uid only passes through sock/ to the socket (ACL,
+      # below): both folders stay closed to every other uid
+      mkdir -m 0700 "$W/sock"
+      grant_x "$W" "$SSLOT"; grant_x "$W/net" "$SSLOT"; grant_x "$W/sock" "${UIDSLOT:-}"
       SINKFILES=""
       for f in sink-control sink-dns sink-tcp; do : >"$W/net/$f.log"; SINKFILES="$SINKFILES $W/net/$f.log"; done
       : >"$W/net/sink.pcap"; SINKFILES="$SINKFILES $W/net/sink.pcap"
-      chmod 0711 "$W/net"
       if [ -n "$SSLOT" ]; then
         # shellcheck disable=SC2086
         slot_files "$SSLOT" $SINKFILES
@@ -232,9 +256,16 @@ if [ "$NET" = 1 ]; then
 -device $NETDEV,netdev=n0,mac=52:54:00:12:34:56"
 fi
 T0=$(date +%s.%N)
+: >"$W/items.slice"
 set +e
-launch "$W" "${UIDSLOT:-}" "$IMG/rootfs.ext4" "$IMG/vmlinuz" "$IMG/initrd" "$MEM" $((TIMEOUT + 60)) 2>"$W/qemu.err"
+# in the background and waited for, so that a signal to this script (Ctrl-C)
+# reaches its trap at once and the trap can stop the VM (a foreground VM
+# would keep the script waiting until its time limit)
+(EXEC=exec launch "$W" "${UIDSLOT:-}" "$IMG/rootfs.ext4" "$IMG/vmlinuz" "$IMG/initrd" "$MEM" $((TIMEOUT + 60))) 2>"$W/qemu.err" &
+VM_PID=$!
+wait "$VM_PID"
 RC=$?
+VM_PID=""
 set -e
 T1=$(date +%s.%N)
 # the VM is gone: its files are the caller's again
@@ -245,9 +276,22 @@ T1=$(date +%s.%N)
 if [ "$NET" = 1 ]; then
   if [ "$SINK" = shared ]; then
     sleep 0.2   # the sink logs a connection when it closes
-    grep -a "^s$SS $RUN " "$POOL/io/dns.log" >"$W/net/sink-dns.log" || true
-    grep -a "^FILIA-TCP s$SS $RUN " "$POOL/io/tcp.log" >"$W/net/sink-tcp.log" || true
-    python3 -I "$HERE/pcap-slice.py" "$POOL/io/slot$SS.pcap" "$W/net/sink.pcap" "$T0" "$(awk "BEGIN{printf \"%.3f\", $T1 + 0.5}")" >/dev/null
+    # The shared sink's logs and capture were written by a sink that any
+    # earlier sample may have taken over (section 7): the run's lines and
+    # its time window of the capture are cut out in the parser jail, with
+    # the pool's files read-only and only this run's three output files
+    # writable (each made here, bound on its own: no folder, no links).
+    for f in sink-dns.log sink-tcp.log sink.pcap; do : >"$W/net/$f"; done
+    # shellcheck disable=SC2016
+    parse_jail --ro-bind "$HERE/pcap-slice.py" /pcap-slice.py --ro-bind "$POOL/io/dns.log" /in/dns.log \
+      --ro-bind "$POOL/io/tcp.log" /in/tcp.log --ro-bind "$POOL/io/slot$SS.pcap" /in/slot.pcap \
+      --bind "$W/net/sink-dns.log" /out/sink-dns.log --bind "$W/net/sink-tcp.log" /out/sink-tcp.log \
+      --bind "$W/net/sink.pcap" /out/sink.pcap -- /bin/sh -c '
+        grep -a "^s$1 $2 " /in/dns.log >/out/sink-dns.log
+        grep -a "^FILIA-TCP s$1 $2 " /in/tcp.log >/out/sink-tcp.log
+        python3 -I /pcap-slice.py /in/slot.pcap /out/sink.pcap "$3" "$4" >/dev/null || exit 3
+        exit 0' filia-slice "$SS" "$RUN" "$T0" "$(awk "BEGIN{printf \"%.3f\", $T1 + 0.5}")" \
+      || echo "net-unreadable sink-slice-rc-$?" >>"$W/items.slice"
     ( flock 9; n=$(tr -cd 0-9 <"$POOL/runs"); echo $(( ${n:-0} + 1 )) >"$POOL/runs" ) 9>"$POOL/runs.lock"
   else
     stop_sink
@@ -315,11 +359,11 @@ if [ "$NET" = 1 ]; then
     echo "run $RUN: the two captures differ" >"$POOL/recycle"
   fi
 fi
-cat "$W/items.run" "$W/items.trace" "$W/items.fs" "$W/items.net" | sort -u >"$W/items"
+cat "$W/items.run" "$W/items.trace" "$W/items.fs" "$W/items.net" "$W/items.slice" | sort -u >"$W/items"
 [ -n "${ITEMS_TO:-}" ] && cp "$W/items" "$ITEMS_TO"
 # Never subtracted by a baseline (review A22): what no viewer may do on any
 # file, however often it was seen on harmless ones.
-NEVER='^(run-incomplete|program-not-run|guest-kernel-fault|trace-incomplete|scratch-unreadable|privilege|fs-canary|fs-setid|fs-root-owned|fs-odd-name|open-sensitive|crash |setid |call (bpf|init_module|finit_module|delete_module|kexec_load|kexec_file_load)|exec /(tmp|sandbox|home|dev/shm)/)'
+NEVER='^(run-incomplete|program-not-run|guest-kernel-fault|trace-incomplete|scratch-unreadable|net-unreadable|privilege|fs-canary|fs-setid|fs-root-owned|fs-odd-name|open-sensitive|crash |setid |call (bpf|init_module|finit_module|delete_module|kexec_load|kexec_file_load)|exec /(tmp|sandbox|home|dev/shm)/)'
 BL=${BASELINE:-$IMG.baseline}/$TOOL-$TYPE.items
 grep -E "$NEVER" "$W/items" >"$W/items.never" || true
 if [ -f "$BL" ]; then
