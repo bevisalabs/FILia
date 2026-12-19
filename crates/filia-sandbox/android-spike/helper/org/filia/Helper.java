@@ -64,18 +64,22 @@ public class Helper {
     }
 
     static void meta(File f) throws Exception {
+        // an fd, as apps do: a path would be opened by mediaserver with its own permissions
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
         MediaMetadataRetriever m = new MediaMetadataRetriever();
-        m.setDataSource(f.getPath());
+        m.setDataSource(in.getFD());
         String dur = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
         String mime = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
         Bitmap fr = m.getFrameAtTime(1000000);
         out("meta", "ok mime=" + mime + " duration_ms=" + dur + " frame=" + (fr == null ? "none" : fr.getWidth() + "x" + fr.getHeight()));
         m.release();
+        in.close();
     }
 
     static void extract(File f) throws Exception {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
         MediaExtractor x = new MediaExtractor();
-        x.setDataSource(f.getPath());
+        x.setDataSource(in.getFD());
         StringBuilder t = new StringBuilder();
         for (int i = 0; i < x.getTrackCount(); i++) {
             MediaFormat fmt = x.getTrackFormat(i);
@@ -86,7 +90,23 @@ public class Helper {
         int samples = 0;
         while (samples < 2000 && x.readSampleData(buf, 0) >= 0) { samples++; x.advance(); }
         x.release();
+        in.close();
         out("extract", "ok tracks=" + t + " samples=" + samples);
+    }
+
+    // a phone has no Ethernet: Android's Ethernet service claims the Wi-Fi card (eth2) at boot,
+    // before virt_wifi takes it over, and keeps a stale "Ethernet CONNECTED" network otherwise.
+    // EthernetManager.setEthernetEnabled(false) (API 33), by reflection, with the system context.
+    static void ethernetOff() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object ctx = at.getMethod("getSystemContext").invoke(at.getMethod("currentActivityThread").invoke(null));
+            Object em = ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "ethernet");
+            em.getClass().getMethod("setEthernetEnabled", boolean.class).invoke(em, false);
+            out("ethernet-off", "ok");
+        } catch (Throwable e) {
+            out("ethernet-off", "error " + (e.getCause() != null ? e.getCause() : e));
+        }
     }
 
     static void run(String mode, File f) {
@@ -105,7 +125,19 @@ public class Helper {
     }
 
     public static void main(String[] a) {
-        if (a.length != 2) { System.err.println("usage: Helper pdf|image|exif|meta|extract|all FILE"); System.exit(2); }
+        if (a.length == 1 && a[0].equals("ethernet-off")) a = new String[] {"ethernet-off", "-"};
+        if (a.length != 2) { System.err.println("usage: Helper pdf|image|exif|meta|extract|all FILE | ethernet-off"); System.exit(2); }
+        // a system context, so APIs that ask for a Context (ExifInterface, MediaMetadataRetriever)
+        // work in a plain app_process
+        try {
+            Class<?> lp = Class.forName("android.os.Looper");
+            lp.getMethod("prepareMainLooper").invoke(null);
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            at.getMethod("systemMain").invoke(null);
+        } catch (Throwable e) {
+            System.err.println("FILIA-HELPER note=no-system-context " + e);
+        }
+        if (a[0].equals("ethernet-off")) { ethernetOff(); return; }
         File f = new File(a[1]);
         String n = f.getName().toLowerCase();
         if (!a[0].equals("all")) { run(a[0], f); return; }

@@ -2,7 +2,7 @@
 # FILia Android spike, Phase A (reports/Android integration plan.md, A.2.1-A.2.9).
 #
 #   ./spike.sh [STEP...]       STEP: precheck netproof boot matrix resources parallel daemons
-#                              avx2 triggers crash observe disk network netsink phone all
+#                              avx2 triggers crash observe disk network netsink season phone up all
 #                              (default: precheck; "all" = everything in plan order)
 #
 # Everything runs in throwaway containers of the runner image
@@ -34,6 +34,7 @@ NET="${NET:-slirp}"; VSOCK="${VSOCK:-user}"
 VMM="${VMM:-qemu_cli}"; CPUS="${CPUS:-4}"; MEM="${MEM:-4096}"
 BOOT_N="${BOOT_N:-10}"; MATRIX_N="${MATRIX_N:-3}"; BOOT_TIMEOUT="${BOOT_TIMEOUT:-1200}"
 RAM="${RAM:-1}"; RAM_SIZE="${RAM_SIZE:-24g}"
+SEASON="${SEASON:-$HERE/seasoned/default}"   # saved, preconfigured state (season step)
 DOCKER_CPUS="${DOCKER_CPUS:-10}"; NET_MINUTES="${NET_MINUTES:-10}"; KEEP="${KEEP:-0}"
 OLD_CF="${OLD_CF:-}"; WEBP_POC="${WEBP_POC:-}"
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
@@ -80,6 +81,15 @@ start_container() {
   # size in RAM); RAM=0: a hardlink in the home on disk.
   if [ "$RAM" = 1 ]; then docker exec -u cvd "$C" cp --sparse=always --remove-destination /cf/super.img /work/hostout/super.img
   else ln -f "$CF/super.img" "$OUT/home/hostout/super.img"; fi
+  # SEASON_RESTORE=1: start from the saved state of the season step (SEASON dir): Android's
+  # data as left after preconfiguration; launches then use --resume=true
+  if [ "${SEASON_RESTORE:-0}" = 1 ]; then
+    [ -f "$SEASON/state.tar" ] || { log "no saved state in $SEASON (run the season step)"; exit 1; }
+    local t0; t0=$(date +%s.%N)
+    docker exec -i -u root "$C" sh -c 'cd / && tar -xSpf -' < "$SEASON/state.tar" || { log "restore failed"; exit 1; }
+    RESUME=true
+    log "restored $SEASON/state.tar in $(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}') s"
+  fi
 }
 # via a non-exec'ing bash: launch_cvd reads /proc/<ppid>/exe, which must be inside the container
 x()  { docker exec -u cvd -e HOME=/work -e ANDROID_HOST_OUT=/work/hostout -e ANDROID_PRODUCT_OUT=/cf -w /work "$C" bash -c '"$@"; rc=$?; exit $rc' _ "$@"; }
@@ -125,7 +135,7 @@ trap 'exit 130' INT TERM
 HELP=""   # filled once in main (has_flag runs in subshells too)
 has_flag() { grep -q "<name>$1</name>" <<<"$HELP"; }
 base_flags() {
-  local f=(--daemon --resume=false)
+  local f=(--daemon --resume="${RESUME:-false}")
   has_flag report_anonymous_usage_stats && f+=(--report_anonymous_usage_stats=n)
   has_flag start_webrtc && f+=(--start_webrtc=false)
   has_flag vhost_user_vsock && f+=(--vhost_user_vsock=$([ "$VSOCK" = user ] && echo true || echo false))
@@ -339,8 +349,12 @@ step_triggers() {    # A.2.5
        mkdir -p instances/fsp && cd instances/fsp && echo 1 > options/record-tgid && echo 8192 > buffer_size_kb
        for f in events/fsp/*/filter; do echo "name ~ \"sample*\"" > $f; done; cat ../../kprobe_events' > "$OUT/raw/kprobes.txt" 2>&1
   rep "kprobes: $(tr -d '\r' < "$OUT/raw/kprobes.txt" | tr '\n' ';')"
-  rep "| file | media id | scan: readers | thumbnail: URI result, readers | VIEW handler(s) | VIEW: am start, readers | avc |"
-  rep "|---|---|---|---|---|---|---|"
+  # the helper (helper/, built by helper/build-helper.sh into tools/filia-helper.dex): every
+  # parser API that fits the type, run with app_process as root, no UI (PdfRenderer for PDFs)
+  local helper=0; [ -f "$HERE/tools/filia-helper.dex" ] && adb push /tools/filia-helper.dex /data/local/tmp/ >/dev/null 2>&1 && helper=1
+  rep "helper: $([ $helper = 1 ] && echo "tools/filia-helper.dex ($(sha256sum "$HERE/tools/filia-helper.dex" | cut -c1-12))" || echo "not built (helper/build-helper.sh)")"
+  rep "| file | media id | scan: readers | thumbnail: URI result, readers | VIEW handler(s) | VIEW: am start, readers | helper: result, readers | avc |"
+  rep "|---|---|---|---|---|---|---|---|"
   local e n mime p id h am th tu avc
   for e in $SAMPLES; do
     n="${e%%:*}"; mime="${e#*:}"; p="/storage/emulated/0/Download/$n"
@@ -369,9 +383,16 @@ step_triggers() {    # A.2.5
     am=$(sh_ "am start -W -a android.intent.action.VIEW -t '$mime' --grant-read-uri-permission -d content://media/external/file/${id:-0}" 2>&1 | tr -d '\r' | grep -E 'Status|Error' | tr '\n' ' ' | head -c 80)
     settle 20 3; trace_off "$n" view   # playback can start a moment after the activity
     sh_ 'input keyevent KEYCODE_HOME' >/dev/null 2>&1
+    # phase 4: the helper (what an app does with the file)
+    local hl="-"
+    if [ $helper = 1 ]; then
+      trace_on
+      hl=$(sh_ "CLASSPATH=/data/local/tmp/filia-helper.dex app_process /system/bin org.filia.Helper all '$p'" 2>&1 | tr -d '\r' | grep -E 'FILIA-HELPER|Exception' | sed 's/FILIA-HELPER //' | tr '\n' ';' | head -c 300)
+      settle 10; trace_off "$n" helper
+    fi
     sh_ 'logcat -d -b all' > "$OUT/raw/logcat-$n.txt" 2>&1
     avc=$(grep -c 'avc:  *denied' "$OUT/raw/logcat-$n.txt")
-    rep "| $n | ${id:-none} | $(readers "$n" scan) | ${tu:+$th, }$( [ -n "$tu" ] && readers "$n" thumb) | ${h:-none} | ${am:-?} $(readers "$n" view) | $avc |"
+    rep "| $n | ${id:-none} | $(readers "$n" scan) | ${tu:+$th, }$( [ -n "$tu" ] && readers "$n" thumb) | ${h:-none} | ${am:-?} $(readers "$n" view) | ${hl:--}$( [ $helper = 1 ] && echo ", $(readers "$n" helper)") | $avc |"
   done
   sh_ 'cd /sys/kernel/tracing; rmdir instances/fsp; echo > kprobe_events' >/dev/null 2>&1
   rep ""; rep "Readers = processes (tgid -> name) that read or mmapped the file in that phase, with event counts; raw traces in raw/trace-<file>-<phase>.txt, logcat in raw/logcat-<file>.txt."
@@ -395,6 +416,8 @@ trace_off() { # file phase
 }
 readers() { # file phase -> "proc(n) proc(n)"
   [ -f "$OUT/raw/trace-$1-$2.txt" ] || { echo "not run"; return; }
+  # also record which threads (comm) read the file per process, for odd attributions
+  awk 'match($0,/^ *(.+)-[0-9]+ +\( *([0-9]+)\)/,m){print m[2], m[1]}' "$OUT/raw/trace-$1-$2.txt" 2>/dev/null | sort | uniq -c > "$OUT/raw/threads-$1-$2.txt"
   python3 -I - "$OUT/raw/trace-$1-$2.txt" "$OUT/raw/ps-$1-$2.txt" <<'PY'
 import re, sys, collections
 names = {}
@@ -450,6 +473,11 @@ step_crash() {       # A.2.6
     fi
     stop_dev
   else rep "WebP PoC: skipped (no OLD_CF/WEBP_POC; no pre-2023-10 build found, see artifacts/MANIFEST)."; fi
+}
+
+step_up() {          # boot, root, leave it running (with KEEP=1: interactive work)
+  ensure_up up || { rep "boot failed"; return; }; become_root
+  rep "device up as $SERIAL in container $C (KEEP=$KEEP)"
 }
 
 step_observe() {     # A.2.7
@@ -621,6 +649,22 @@ PHONE_FLAGS=()
 preconfigure() {   # light, realistic settings; Android's network defaults stay
   sh_ 'setprop persist.sys.timezone Europe/Berlin; settings put system screen_off_timeout 1800000; svc power stayon true
        settings put global auto_time 1; settings get global private_dns_mode; settings get global captive_portal_mode' 2>&1 | tr -d '\r' > "$OUT/raw/preconfigure.txt"
+  # BT_OFF=1 (the own launcher has no host Bluetooth: the HAL would crash-loop): Bluetooth off
+  [ "${BT_OFF:-0}" = 1 ] && sh_ 'cmd bluetooth_manager disable; settings put global bluetooth_on 0' >/dev/null 2>&1
+  # the helper stays on the phone (the saved state carries it)
+  [ -f "$HERE/tools/filia-helper.dex" ] && adb push /tools/filia-helper.dex /data/local/tmp/ >/dev/null 2>&1
+}
+# Wi-Fi: Cuttlefish's virt_wifi (wlan0 on top of the card ro.vendor.virtwifi.port, eth2 =
+# hostnet2). The image's setup_wifi runs too early at boot (Cuttlefish's own TODO
+# b/202731768) and leaves no wlan0, so the runner repeats it, as a phone switches its radio
+# on; then Wi-Fi on and connected to the simulated access point "VirtWifi" (open). Polls.
+wifi_on() {
+  sh_ 'p=$(getprop ro.vendor.virtwifi.port); [ -e /sys/class/net/wlan0 ] || /apex/com.google.cf.wifi/bin/setup_wifi --interface=$p >/dev/null 2>&1
+       cmd wifi set-wifi-enabled enabled
+       for i in $(seq 1 30); do cmd wifi status | grep -q "Wifi is enabled" && break; sleep 1; done
+       cmd wifi status | grep -q "connected to" || cmd wifi connect-network VirtWifi open >/dev/null 2>&1
+       for i in $(seq 1 45); do cmd wifi status | grep -q "connected to" && ip -4 addr show wlan0 | grep -q inet && break; sleep 1; done
+       cmd wifi status | grep -E "connected|enabled" | head -2; ip -br addr show wlan0' 2>&1 | tr -d '\r'
 }
 leak_check() {     # names the guest asked the sink for, looked up in the host capture
   local n hits=0; for n in $(awk '{print $3}' "$OUT/raw/sink-names.txt" | sort -u); do
@@ -628,6 +672,36 @@ leak_check() {     # names the guest asked the sink for, looked up in the host c
   rep "Host capture (all interfaces, DNS/DoT/NTP/mDNS, $(pcap_read hostcap.pcap | wc -l) packets): names the guest asked that appear on the host wire: $hits (must be 0)"
   [ -s "$OUT/raw/host-leaks.txt" ] && code < "$OUT/raw/host-leaks.txt"
 }
+# Saving the preconfigured phone (owner, 18 Dec 2026): fresh boot (start with
+# --data_policy=always_create), preconfigure, Wi-Fi on and the access point saved (hostnet2
+# keeps QEMU's DHCP here, restrict=on), let it settle, stop cleanly, and keep the whole
+# (the *_fifo_vm FIFOs to the host daemons must stay in it: --resume does not recreate them,
+# and without the sensors FIFOs system_server waits for sensorservice forever)
+# per-run state (/work without the read-only host tree and the guest-RAM file, /var/tmp/cvd)
+# as a sparse tar in SEASON. SEASON_RESTORE=1 starts later runs from it (--resume=true).
+step_season() {
+  rep "## Season: preconfigure once and save the state ($SEASON)"; note_load
+  ensure_stopped
+  boot season "$VMM" "$CPUS" "$MEM"; rep "boot rc=$BOOT_RC ${BOOT_S}s"
+  [ $BOOT_RC = 0 ] || return
+  become_root; preconfigure
+  rep "Wi-Fi:"; wifi_on | code
+  local t; for t in $(seq 1 120); do   # first-boot work (dexopt, package scan) quiet?
+    [ "$(sh_ 'cut -d" " -f1 /proc/loadavg' | tr -d '\r' | cut -d. -f1)" -lt 2 ] && break; sleep 2; done
+  rep "settled after $((t*2)) s more (load < 2)"
+  sh_ 'sync' >/dev/null
+  x timeout 180 /work/hostout/bin/stop_cvd >/dev/null 2>&1; ensure_stopped
+  mkdir -p "$SEASON"
+  local t0; t0=$(date +%s)
+  xr sh -c 'cd / && tar -cSf - --exclude=work/hostout --exclude="*/internal/qemu.mem" --exclude="*.sock" var/tmp/cvd work' > "$SEASON/state.tar"
+  { echo "FILia seasoned Android state ($(date -u +%FT%TZ))"; echo "image: $CF"; [ -f "$CF/FILIA-PREPARED" ] && sed -n 2,4p "$CF/FILIA-PREPARED"
+    echo "launch flags: $(base_flags | tr '\n' ' ') (VMM=$VMM CPUS=$CPUS MEM=$MEM)"
+    echo "preconfigured: time zone Europe/Berlin, screen stays on, auto time, Wi-Fi on + VirtWifi saved, helper in /data/local/tmp"
+    sha256sum "$SEASON/state.tar"; } > "$SEASON/SEASON.txt"
+  rep "saved in $(( $(date +%s) - t0 )) s: $(du -h --apparent-size "$SEASON/state.tar" | cut -f1) apparent, $(du -h "$SEASON/state.tar" | cut -f1) on disk"
+  code < "$SEASON/SEASON.txt"
+}
+
 step_phone() {
   local total="${PHONE_MINUTES:-20}" idle="${PHONE_IDLE:-5}"
   rep "## Phone scenario: LTE (modem simulator) to FILia's sink, ${total} min, triggers after ${idle} min"; note_load
@@ -635,14 +709,21 @@ step_phone() {
   xr test -S /sink/slot.sock || { rep "no sink socket at /sink/slot.sock: skipped"; return; }
   [ -n "${SINK_DIR:-}" ] && [ -f "$SINK_DIR/io/dns.log" ] || { rep "SINK_DIR not set: skipped"; return; }
   stop_dev
-  printf 'hostnet0=sink\nhostnet1=dead\nhostnet2=dead\n' > "$OUT/qemu/net.map"; touch "$OUT/qemu/pcap.on"
+  # mobile (hostnet0) and Wi-Fi (hostnet2, virt_wifi) on one hub with the sink and DHCP;
+  # PHONE_NET=mobile: the mobile link alone, Wi-Fi card dead
+  if [ "${PHONE_NET:-both}" = mobile ]; then printf 'hostnet0=sink\nhostnet1=dead\nhostnet2=dead\n' > "$OUT/qemu/net.map"
+  else printf 'hostnet0=hub\nhostnet1=dead\nhostnet2=hub\n' > "$OUT/qemu/net.map"
+    docker exec -d -u cvd "$C" python3 -I /tools/dhcp1.py /out/qemu/dhcp.sock /out/qemu/q-dhcp.sock /out/raw/dhcp.log; fi
+  touch "$OUT/qemu/pcap.on"
   local s0 t0 start; s0=$(wc -c < "$SINK_DIR/io/dns.log"); t0=$(wc -c < "$SINK_DIR/io/tcp.log")
   capture_start hostcap "port 53 or port 853 or port 123 or port 5353"
   boot phone "$VMM" "$CPUS" "$MEM" ${PHONE_FLAGS[@]+"${PHONE_FLAGS[@]}"}; rep "boot rc=$BOOT_RC ${BOOT_S}s"
   if [ $BOOT_RC = 0 ]; then
     start=$(date +%s)
-    become_root; preconfigure
-    rep "Preconfiguration (private_dns_mode, captive_portal_mode as found):"; code < "$OUT/raw/preconfigure.txt"
+    become_root
+    if [ "${SEASON_RESTORE:-0}" = 1 ]; then rep "Started from the saved state $SEASON (no preconfiguration needed)"
+    else preconfigure; rep "Preconfiguration (private_dns_mode, captive_portal_mode as found):"; code < "$OUT/raw/preconfigure.txt"; fi
+    [ "${PHONE_NET:-both}" = mobile ] || { rep "Wi-Fi:"; wifi_on | code; }
     sh_ 'ip -br addr | grep -vE "DOWN|^lo|dummy"; ip route show table all | grep -E "default|10.0.2" | head -6; getprop gsm.operator.alpha; getprop gsm.network.type; getprop ro.boot.ril_ipaddr; getprop ro.boot.ril_dns' 2>&1 | tr -d '\r' > "$OUT/raw/phone-guest.txt"
     rep "Guest network after boot:"; code < "$OUT/raw/phone-guest.txt"
     sleep $(( idle*60 - ($(date +%s) - start) > 0 ? idle*60 - ($(date +%s) - start) : 0 ))
@@ -655,6 +736,7 @@ step_phone() {
       # dropbox survives the trigger step's logcat -c
       echo "system_server crashes (dropbox): $(sh_ 'dumpsys dropbox' | grep -c 'system_server_crash')"
       sh_ 'dumpsys dropbox --print system_server_crash' | grep -E 'Lost network stack|Exception' | head -3
+      sh_ 'cmd wifi status | grep -E "connected|enabled" | head -2' 
       echo "uptime: $(sh_ 'cut -d" " -f1 /proc/uptime' | tr -d '\r') s"; } 2>&1 | tr -d '\r' | code
     sh_ 'logcat -d -b all' > "$OUT/raw/logcat-phone-end.txt" 2>&1
   fi
@@ -677,7 +759,12 @@ for k,v in c.most_common(15): print(v, k)' | code
     rep "Sample end of the wire, LTE card ($(basename "$f")), destinations (src > dst, count):"
     pcap_read "../qemu/$(basename "$f")" | awk '{print $3" > "$5}' | sed 's/\.[0-9]*\( >\)/\1/; s/:$//' | sort | uniq -c | sort -rn | head -25 | code
   done
-  for f in "$OUT"/qemu/hostnet2-*.pcap; do [ -s "$f" ] && rep "Ethernet (dead) frames sent by the guest: $(pcap_read "../qemu/$(basename "$f")" | wc -l)"; done
+  for f in "$OUT"/qemu/hostnet2-*.pcap; do [ -s "$f" ] || continue
+    rep "Sample end of the wire, Wi-Fi card ($(basename "$f")), destinations (src > dst, count):"
+    pcap_read "../qemu/$(basename "$f")" | awk '{print $3" > "$5}' | sed 's/\.[0-9]*\( >\)/\1/; s/:$//' | sort | uniq -c | sort -rn | head -20 | code
+  done
+  [ -f "$OUT/raw/dhcp.log" ] && { rep "DHCP (Wi-Fi):"; head -5 "$OUT/raw/dhcp.log" | code; }
+  xr pkill -f dhcp1.py 2>/dev/null
   leak_check
 }
 

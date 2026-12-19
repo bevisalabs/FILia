@@ -419,3 +419,200 @@ prepared image from section 13, ext4, QEMU, files in RAM):
 This is the baseline of a quiet phone ("always" list): those four names, the two portal URLs,
 TLS 443, DoT 853, NTP. Wi-Fi is the next variant: Cuttlefish's `virt_wifi` (`androidboot.wifi_impl`)
 or the OpenWRT access point VM; not tried yet.
+
+## 15. Follow-up: Wi-Fi, saved state, PDF helper, own launcher (18 Dec 2026, night)
+
+Owner's list: a Wi-Fi connection besides the mobile one (in case a sample tries Wi-Fi only), save
+the preconfigured phone, a helper for PDFs, the launcher, no fixed waits.
+
+**No fixed waits.** Trigger phases end when the kprobe trace is quiet (`settle`); media ids, `adb
+root`, tombstones and restarts are polled. 12 trigger files: 4.3 min instead of 8.5–10; crash step
+10 s instead of ≈ 2.5 min (tombstone within 1 s, `media.extractor` back within 1 s).
+
+**Wi-Fi.** Cuttlefish's Wi-Fi under QEMU is `virt_wifi`: `wlan0` on top of `eth2` (`hostnet2`),
+access point "VirtWifi" (open). The image's `setup_wifi` (in the `com.google.cf.wifi` APEX) runs
+too early at boot and leaves no `wlan0` (Cuttlefish's own TODO b/202731768); the runner repeats
+it, switches Wi-Fi on and connects (`wifi_on`, `own-qemu.sh wifi`; 7 s). In the phone scenario the
+mobile card (`hostnet0`) and the Wi-Fi card share one QEMU hub with the sink slot and
+`tools/dhcp1.py` (wrapper `net.map` mode `hub`): Wi-Fi gets 10.0.2.15, mobile keeps
+192.168.144.2; whatever a sample uses ends at the sink.
+
+**Saving the preconfigured phone** (`spike.sh season`): a fresh boot, preconfiguration (time
+zone, screen, auto time, Wi-Fi on and the access point saved, the helper on the phone), wait until
+first-boot work is done (≈ 3.6 min of dexopt and package scan after boot), clean stop, and the
+per-run state kept as a sparse tar: 419 MB, saved in 3 s, restored in 1.5 s
+(`SEASON_RESTORE=1`, then `--resume=true`). Two variants: `seasoned/default` (Cuttlefish
+launcher, modem and host Bluetooth on) and `seasoned/vb` (own launcher: `--enable_host_bluetooth=false
+--enable_modem_simulator=false --secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock`).
+The `*_fifo_vm` FIFOs must stay in the tar: `--resume` does not recreate them, and without the
+sensors FIFOs system_server waits for `sensorservice` forever (first attempt: boot timeout).
+
+**PDF helper** (`helper/`): a plain dex run with `app_process`, no APK and no UI, built from
+Ubuntu 22.04's open-source `android-sdk-platform-23` (android.jar) and `dalvik-exchange` (dx), no
+Google SDK. Results on the prepared image:
+
+| API | result |
+|---|---|
+| `PdfRenderer` | **pages=1 rendered=1: pdfium reached** (it was not reached by anything in Phase A) |
+| `ImageDecoder` (by reflection) / `BitmapFactory` | 320×240 for PNG, WebP, HEIC, AVIF, JPEG |
+| `ExifInterface` | make=FILia (needs a context: `ActivityThread.systemMain()`) |
+| `MediaMetadataRetriever` | mime, duration and a 320×240 video frame (codec); needs an fd of a file in shared storage (a path makes mediaserver open it with its own rights) |
+| `MediaExtractor` | tracks and samples for AVC, HEVC, VP9/Opus, MP3, FLAC |
+
+The trigger step runs it as a fourth traced phase.
+
+**Own launcher (variant B), working** (`own-qemu.sh`, `vb-prepare.sh`). Android boots under
+plain QEMU on the host: no `launch_cvd`/`run_cvd` and their ≈ 20 host processes, no container, no
+vsock, no adb. Cuttlefish is only the offline assembler of the disks (bundle step).
+
+* Disks: `tools/cdisk2raw.py` turns crosvm composite disks into raw ones (`super.img` is an
+  Android sparse image, expanded); the saved overlay is folded in (`qemu-img rebase -u` +
+  `convert`): `os-seasoned.raw` (2.2 GB used of 12.3 GiB), read-only; each run gets qcow2
+  overlays in RAM.
+* Guest RAM as `memory-backend-memfd`; 31 virtio consoles in Cuttlefish's order, most of them null.
+* Control: the userdebug console shell (`androidboot.console=hvc1`, written into the bootconfig
+  **in place**: the AVB footer behind it records its length, an appended line is ignored), held
+  open by `tools/conrelay.py`; commands run as root via `su`, with the class path exports loaded
+  (the console starts before `derive_classpath`). A round trip: 1.5 s. Boot completion is
+  `sys.boot_completed` read over the console.
+* What still needs a host counterpart, and what answers it: U-Boot's verified boot asks the
+  oemlock channel (`hvc10`) whether the device is locked: `tools/oemlock.py` (8-byte header
+  protocol) answers "unlocked"; the sensors HAL waits on `hvc18/19` for Cuttlefish's
+  `sensors_simulator`, started standalone from the host package (`tools/sensors-sim.py`, config
+  paths moved into the run dir). Without it system_server blocks on `sensorservice`.
+  Weaver (`weaver.cf`) talks to `secure_env` on `hvc13`: with it, user unlock blocks and the
+  watchdog kills system_server after 188 s; the `vb` variant assembles with Weaver `none`.
+  Bluetooth's HAL needs netsim: without it the Bluetooth app crash-loops (no effect on boot);
+  `BT_OFF=1` at seasoning switches it off.
+* Network: `NET=sink`: the Wi-Fi card on a hub with the sink slot and `dhcp1.py`, the other two
+  cards dead.
+* Sample input: `SAMPLE=` becomes a read-only ext4 disk (`vdd`, like the Linux VM sandbox),
+  mounted and copied into Download over the console (`own-qemu.sh deliver`).
+* Results: after power-off the host reads the userdata straight from the run's disk
+  (overlay flattened in 3.2 s; `debugfs -c 'disk?offset=<userdata>'`): `/data/local/tmp`, the
+  marker file's contents, `/tombstones`. No guest cooperation, no `--use_overlay=false`.
+
+| own launcher, prepared image, `seasoned/vb`, nested | |
+|---|---|
+| boot to `sys.boot_completed` | **43.3–43.4 s** (Cuttlefish launcher with the same image: 79 s) |
+| watchdog kills | 0 (with host Weaver: 2) |
+| `ro.crypto.state` | `unsupported` |
+| Wi-Fi to the sink | connected in 7 s; DNS ×44 (www.google.com, connectivitycheck.gstatic.com, play.googleapis.com, time.android.com), 20 × HTTP, 10 × TLS, 2 × DoT at the sink |
+| PDF via read-only sample disk → Download → scan → helper | `pdf ok pages=1 rendered=1` |
+| host processes besides QEMU | conrelay.py, oemlock.py, sensors_simulator, dhcp1.py (with NET=sink) |
+
+The host's own QEMU (11.1.4) lacks `virtio-gpu-pci` until `qemu-hw-display-virtio-gpu-pci` is
+installed (Arch splits it from `qemu-hw-display-virtio-gpu`); until then the host package's QEMU
+10.2.90 runs on the host as is (`QEMU=…`, `QEMU_SHARE=…`).
+
+**Saved state and the Cuttlefish launcher: not usable.** Restoring the tar into a new runner and
+launching with `--resume=true` boots, but `/data` has no filesystem ("invalid magic" on the
+userdata device): Cuttlefish's resume path recreates the overlay that holds all of Android's writes,
+system_server then crash-loops (zygote restarted ≈ 300 times in 6 min), with host or guest security
+HALs alike. **Decision for the prototype:** Cuttlefish only assembles and seasons (offline, bundle
+step); every run from the saved state uses the own launcher, which boots the saved disks directly.
+The phone scenario with a mobile link (modem simulator) therefore still needs a fresh Cuttlefish
+boot; under the own launcher the phone has Wi-Fi only until the modem simulator is started
+standalone like the sensors simulator.
+
+Not done yet: the own launcher inside FILia's jail (bubblewrap, seccomp, uid slot), the mobile
+link without the modem simulator (none under the own launcher: Wi-Fi only), the trigger step on
+the own launcher (kprobes over the console), a seasoned `vb` variant with `BT_OFF=1`.
+
+## 16. Follow-up: the own launcher jailed, snapshot start, analysis per file (19 Dec 2026)
+
+Owner: work on the open points so that they make sense for security and performance.
+
+**Jail (security).** `own-qemu.sh` runs QEMU in the jail of the Linux VM sandbox (`vm/vmlib.sh`),
+measured on the running VM:
+
+| layer | Android VM |
+|---|---|
+| uid | subordinate uid per slot (100039 for slot 40; two VMs: 100040, 100041) |
+| capabilities / privileges | CapEff 0, CapBnd 0, NoNewPrivs 1 |
+| namespaces | own network, user, mount, pid (and ipc, uts, cgroup) |
+| syscalls | FILia's seccomp filter (Seccomp 2) plus QEMU's `-sandbox` (required; the Cuttlefish host package's QEMU is built without it and is refused unless `ALLOW_NO_QEMU_SANDBOX=1`, tests only) |
+| files | QEMU, its libraries, the virtio-gpu modules, `/dev/kvm`, the run's own dir (ACL: caller and VM uid only), the templates read-only |
+| resources | systemd scope: CPU = vCPUs × 100 %, memory = guest + 768 MiB (2.6 GB used of 4.75 GB), swap 0, 256 tasks; no core dumps |
+| guest | VT-x hidden (`vmx` absent in the guest), no network except the sink's socket |
+| cost | boot 44.0–46.5 s jailed vs 43.3 s unjailed: none measurable |
+
+The host helpers that read guest data run in bubblewrap too (no network, no capabilities,
+seccomp, only the run dir writable): the console relay, the oemlock responder, the DHCP responder
+and Cuttlefish's `sensors_simulator` (C++, the riskiest of them). Found on the way: bubblewrap's
+`--die-with-parent` ended the VM when the start script returned (the jail is now started from a
+subshell that stays its parent); sockets QEMU creates as the VM uid are granted to the caller as
+namespace root (`mapped setfacl`; the directory's default ACL does not reach them; without it the
+Wi-Fi got no DHCP lease); a RAM file written to tmpfs is charged to the writer's memory cgroup, so
+the snapshot start gets `MEM_SLACK` = guest RAM + 768 MiB, runs keep the tight cap. Console output
+is escaped before it reaches a terminal (AGENTS.md rule 10).
+
+**Snapshot start (performance).** `own-qemu.sh snapshot` pauses the booted, idle phone (Wi-Fi
+connected) and saves its RAM with QEMU's file migration (`mapped-ram`: only touched pages; 2.4 GB in
+RAM, 21.6 s, once) and the disks of that moment as read-only, caller-owned templates without ACLs.
+`SNAP=1 own-qemu.sh start` restores it: **3.8–4.0 s instead of a 44 s boot**, jailed. After each
+restore the guest gets fresh entropy and the current time (identical runs would be a fingerprint;
+virtio-rng keeps feeding host entropy as well). Two restores in parallel: both up in 4.6 s, own VM
+uids, own sink slots, each sees only its own sample.
+
+**Sample and analysis per file.** The sample disk is hot-plugged after boot or restore (the device
+set stays the snapshot's, any sample size); `own-qemu.sh analyze` delivers it and runs
+`tools/android-analyze.sh` inside the guest: scan, thumbnail, VIEW, helper, each phase ending when
+its kprobe trace is quiet, readers attributed in the guest (one console call per file). The script
+reaches the guest on the read-only sample disk. Fresh restore, analysis and shutdown per file:
+
+| file | total | readers (scan / thumbnail / VIEW / helper) |
+|---|---|---|
+| sample.pdf | 20.7 s | – / – / no handler / helper: `PdfRenderer pages=1 rendered=1` |
+| sample.heic | 29.4 s | MediaProvider / MediaProvider, mediaserver / Gallery3D / helper: ImageDecoder, extractor |
+| sample_h264.mp4 | 29.1 s | mediaserver, MediaProvider, media.extractor / mediaserver / MovieActivity / helper: frame 320×240, 206 samples |
+| sample.zip | 20.8 s | nobody / – / no handler / – |
+
+The media id is 34 in every run: each file meets the same clean, preconfigured phone. With the
+Cuttlefish launcher a run needed a 79 s boot before the first trigger.
+
+**Bluetooth off** in the saved state (`BT_OFF=1`): no more Bluetooth crash loop, no tombstones from it.
+
+Still open: the host's QEMU needs `qemu-hw-display-virtio-gpu-pci` (not yet installed here); until
+then the tests above used the host package's QEMU without `-sandbox` (FILia's seccomp filter and
+every other layer active). The mobile link under the own launcher (Cuttlefish's modem simulator
+started standalone, jailed) is the next realism step; the Rust backend replaces these scripts.
+
+## 17. Follow-up: mobile link under the own launcher, and the gaps PR #30 named (19 Dec 2026)
+
+**Mobile link.** `MOBILE=1`: the guest's RIL reaches Cuttlefish's `modem_simulator` over vsock
+(host port 9600) through the user-space backend `vhost_device_vsock`; both run jailed like the
+other helpers; the SIM profile and the modem's state come from the saved state ("phone" variant:
+modem on, host Bluetooth off, guest-side security HALs, `BT_OFF=1`). SIM `LOADED`, operator
+"Android Virtual Operator", LTE; with `NET=sink` the mobile card joins the Wi-Fi card's hub, the
+sink knows the carrier address (`SINK_SAMPLE_IPS=192.168.144.2`), and DNS, HTTP, TLS and DoT from
+both 192.168.144.2 and 10.0.2.15 land at the sink. vhost-user vsock blocks migration, so
+`snapshot` unplugs the device first and a restore plugs it in again in a fixed PCI slot (`1e.0`;
+without a fixed slot the other devices moved and the restore failed with "Unknown ramblock"):
+**LTE is back 1 s after the restore**.
+
+**A phone has no Ethernet.** Android's Ethernet service claims the Wi-Fi card (`eth2`) at boot,
+before virt_wifi renames it; the stale network stayed "CONNECTED". `own-qemu.sh wifi` now switches
+Ethernet off (`EthernetManager.setEthernetEnabled(false)` through the helper) and creates and
+deletes a dummy `eth2`, which gives the service its removal event; the third card's link is set
+down at start. After a restore: only MOBILE and WIFI.
+
+**The three points PR #30 named for Android, fixed:** a hard time limit for the VM
+(`timeout -s KILL $RUN_LIMIT`, default 1 h); the templates and the snapshot carry `SHA256SUMS` and
+`start` checks them once per batch (`FILIA_IMG_CHECKED=1` skips it; hashing about 5 GB costs about
+60 s, so not per run); the console parser runs in the helper jail.
+
+**Fixed on the way:** the tool disk (analysis script and the current helper) is plugged in every
+run and unplugged before a snapshot; a snapshot taken from a restored phone rebases its overlays
+onto the seasoned templates first (it pointed at itself before); the snapshot fails instead of
+continuing when the RAM file cannot be taken over (a `/dev/shm` quota did it once, and the RAM file
+was then missing from `SHA256SUMS`); the console reader prints a newline before its end marker
+(output without one hid the marker, and the reader waited for its 10-minute timeout).
+
+| per file, phone variant, jailed, nested | |
+|---|---|
+| restore (4 vCPU, 4 GiB) | 4.0–4.5 s |
+| mobile link back after the restore | ≤ 1 s |
+| analysis (scan, thumbnail, VIEW, helper) | 15–25 s |
+| total per file incl. stop | 23–31 s |
+| first run of a batch: template hash check | + ≈ 60 s |

@@ -136,6 +136,42 @@ CF=$PWD/cf-filia LAUNCH_EXTRA="--userdata_format=ext4 --data_policy=always_creat
 ../vm/sink-pool.sh stop
 ```
 
+### Saved state, PDF helper and the own launcher (variant B)
+
+```sh
+helper/build-helper.sh                     # tools/filia-helper.dex (Ubuntu's open-source android.jar + dx)
+# save a preconfigured phone (Cuttlefish only assembles and seasons it); vb = for the own launcher
+CF=$PWD/cf-filia SEASON=$PWD/seasoned/vb BT_OFF=1 LAUNCH_EXTRA="--userdata_format=ext4 \
+  --data_policy=always_create --blank_data_image_mb=4096 --enable_host_bluetooth=false \
+  --enable_modem_simulator=false --secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock" \
+  ./spike.sh season
+./vb-prepare.sh seasoned/vb                # raw disks + console in bootconfig, in /dev/shm/filia-vb
+export CF_HOST=$PWD/cf-filia               # sensors_simulator; QEMU with virtio-gpu (or the host package's:)
+export QEMU=$CF_HOST/bin/x86_64-linux-gnu/qemu/qemu-system-x86_64 QEMU_SHARE=$CF_HOST/usr/share/qemu/x86_64-linux-gnu
+NET=sink SINK_SOCK=<sink slot socket> SAMPLE=samples/sample.pdf ./own-qemu.sh start   # ~43 s
+./own-qemu.sh wifi; ./own-qemu.sh deliver
+./own-qemu.sh sh 'CLASSPATH=/data/local/tmp/filia-helper.dex app_process /system/bin org.filia.Helper all /storage/emulated/0/Download/sample.pdf'
+./own-qemu.sh stop
+```
+
+Jailed by default (`JAIL=1`: subordinate uid `SLOT`, systemd scope, bubblewrap, seccomp, QEMU
+`-sandbox`; the host's QEMU with `qemu-hw-display-virtio-gpu-pci`). Snapshot start:
+
+```sh
+MEM_SLACK=4864 NET=sink SINK_SOCK=... ./own-qemu.sh start && ./own-qemu.sh wifi   # boot once
+./own-qemu.sh snapshot                                                           # RAM + disks, in RAM
+SNAP=1 NET=sink SINK_SOCK=... SAMPLE=samples/sample.pdf ./own-qemu.sh start      # restore: ~4 s
+./own-qemu.sh analyze; ./own-qemu.sh stop                                        # ~15-25 s per file
+```
+
+The phone variant (mobile + Wi-Fi): season with the modem on (`SEASON=seasoned/phone`, without
+`--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /dev/shm/filia-vb-phone`, then
+`MOBILE=1 NET=sink` with a sink started with `SINK_SAMPLE_IPS=192.168.144.2`. A batch checks the
+templates once (`own-qemu.sh start` does it; then `FILIA_IMG_CHECKED=1` for the rest).
+
+The saved state for the Cuttlefish launcher: `spike.sh season` (default `seasoned/default`), then
+`SEASON_RESTORE=1 ./spike.sh phone`.
+
 ### Runner lessons (already handled in `runner/` and `spike.sh`)
 
 * `launch_cvd` reads `/proc/<ppid>/exe`: under `docker exec` it must run below a non-exec'ing shell.
