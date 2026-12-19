@@ -164,6 +164,11 @@ SNAP=1 NET=sink SINK_SOCK=... SAMPLE=samples/sample.pdf ./own-qemu.sh start     
 ./own-qemu.sh analyze; ./own-qemu.sh stop                                        # ~15-25 s per file
 ```
 
+The phone variant (mobile + Wi-Fi): season with the modem on (`SEASON=seasoned/phone`, without
+`--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /dev/shm/filia-vb-phone`, then
+`MOBILE=1 NET=sink` with a sink started with `SINK_SAMPLE_IPS=192.168.144.2`. A batch checks the
+templates once (`own-qemu.sh start` does it; then `FILIA_IMG_CHECKED=1` for the rest).
+
 The saved state for the Cuttlefish launcher: `spike.sh season` (default `seasoned/default`), then
 `SEASON_RESTORE=1 ./spike.sh phone`.
 

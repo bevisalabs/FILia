@@ -27,7 +27,8 @@
 #      (4096), NET (dead | sink: Wi-Fi card on a hub with SINK_SOCK and tools/dhcp1.py), SLOT (40),
 #      QEMU (default the host's; needs virtio-gpu-pci, Arch: qemu-hw-display-virtio-gpu-pci),
 #      QEMU_SHARE (firmware dir of another QEMU), CF_HOST (Cuttlefish host package: the sensors
-#      simulator), SAMPLE, BOOT_TIMEOUT (600), JAIL (1), MEM_SLACK (scope memory above the guest
+#      and modem simulators, vsock backend), MOBILE (1: the mobile link, seasoned "phone" variant),
+#      SAMPLE, HELPER_DEX (tools/filia-helper.dex), BOOT_TIMEOUT (600), JAIL (1), MEM_SLACK (scope memory above the guest
 #      RAM, 768 MiB; for a start that will take a snapshot: MEM + 768, because the RAM file written
 #      to tmpfs is charged to the VM's scope).
 set -uo pipefail
@@ -98,7 +99,8 @@ run_qemu() {  # QEMU args...
   # shellcheck disable=SC2086
   # no exec: this subshell stays bwrap's parent for the VM's lifetime (--die-with-parent would
   # otherwise end the VM when "own-qemu.sh start" returns)
-  "${scope[@]}" unshare --user --map-users="0:$U:1" --map-users="1:${SUB%:*}:${SUB#*:}" \
+  # a hard limit for the whole VM (RUN_LIMIT seconds; as run-one.sh): KILL, no grace
+  "${scope[@]}" timeout -s KILL "${RUN_LIMIT:-3600}" unshare --user --map-users="0:$U:1" --map-users="1:${SUB%:*}:${SUB#*:}" \
     --map-groups="0:$G:1" --map-groups="1:${SUBG%:*}:${SUBG#*:}" $GROUPMAP --setgroups allow -- \
     setpriv --reuid="$SLOT" --regid="$SLOT" $SETGROUPS -- \
     bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
@@ -111,6 +113,14 @@ wait_for() { local i; for i in $(seq 1 100); do [ -e "$1" ] && return 0; sleep 0
 
 # --- start ------------------------------------------------------------------------------------
 start() {
+  # the templates are checked against their SHA256SUMS (vb-prepare.sh, snapshot) once per batch:
+  # FILIA_IMG_CHECKED=1 skips it (hashing ~5 GB costs seconds; as run-one.sh)
+  if [ "${FILIA_IMG_CHECKED:-0}" != 1 ]; then
+    local sums; for sums in "$VB/SHA256SUMS" $([ "${SNAP:-0}" = 1 ] && echo "$VB/snap/SHA256SUMS"); do
+      [ -f "$sums" ] || { echo "no $sums: templates unchecked (vb-prepare.sh / snapshot write it)" >&2; exit 2; }
+      (cd "$(dirname "$sums")" && sha256sum --quiet -c "$(basename "$sums")") || { echo "template hash mismatch: $sums" >&2; exit 2; }
+    done
+  fi
   rm -rf "$RUN"; mkdir -p "$W"; chmod 0711 "$RUN"; chmod 0700 "$W"
   python3 -I "$VMDIR/seccomp-deny.py" "$RUN/deny.bpf" >/dev/null; chmod 0444 "$RUN/deny.bpf"
   if [ "$JAIL" = 1 ]; then   # the VM uid: this dir only; default ACL so the caller keeps access
@@ -141,13 +151,34 @@ start() {
   wait_for "$W/console-guest.sock" && grant "$W/console-guest.sock"
   cons+=(-chardev "socket,id=hvc1,path=$W/console-guest.sock,server=off" -device virtconsole,bus=virtio-serial.0,chardev=hvc1)
   # hvc18/19 = sensors control/data: Cuttlefish's sensors_simulator answers (tools/sensors-sim.py)
-  local sim="${CF_HOST:-}/bin/sensors_simulator"
-  if [ -x "$sim" ]; then
-    # it reads Cuttlefish's instance config and logs into the instance dir named there: a copy
-    # with those paths moved into the run dir
-    local cfg="${CF_CONFIG:-$VB/state/work/cuttlefish/assembly/cuttlefish_config.json}"
-    sed -E "s#/var/tmp/cvd/[0-9]+/[0-9]+/home#$W/cfhome#g; s#\"/work/#\"$W/cfhome/#g" "$cfg" > "$W/cuttlefish_config.json"
+  # Cuttlefish's host tools (sensors, modem, vsock) read its instance config and log into the
+  # instance dir named there: a copy with those paths moved into the run dir and the host package
+  local cfg="${CF_CONFIG:-$VB/state/work/cuttlefish/assembly/cuttlefish_config.json}"
+  if [ -n "${CF_HOST:-}" ] && [ -f "$cfg" ]; then
+    sed -E "s#/var/tmp/cvd/[0-9]+/[0-9]+/artifacts/host_tools#$CF_HOST#g; s#/var/tmp/cvd/[0-9]+/[0-9]+/home#$W/cfhome#g; s#\"/work/#\"$W/cfhome/#g" "$cfg" > "$W/cuttlefish_config.json"
     mkdir -p "$W/cfhome/cuttlefish/instances/cvd-1/logs" "$W/cfhome/cuttlefish/instances/cvd-1/internal"
+  fi
+  # MOBILE=1: the mobile link. RIL -> vsock host port 9600 -> vhost_device_vsock (user space,
+  # Cuttlefish's) -> Unix socket vm.vsock_9600 -> modem_simulator; both jailed like the others
+  local vsock=()
+  if [ "${MOBILE:-0}" = 1 ]; then
+    [ -x "${CF_HOST:-}/bin/vhost_device_vsock" ] && [ -x "$CF_HOST/bin/modem_simulator" ] || { echo "MOBILE=1 needs CF_HOST (vhost_device_vsock, modem_simulator)" >&2; exit 2; }
+    # the SIM profile and the modem's state, as assembled into the instance dir
+    local f; for f in iccprofile_for_sim0.xml modem_nvram.json; do
+      [ -f "$VB/state/work/cuttlefish/instances/cvd-1/$f" ] && cp "$VB/state/work/cuttlefish/instances/cvd-1/$f" "$W/cfhome/cuttlefish/instances/cvd-1/"; done
+    helper python3 -I "$HERE/tools/modem-sim.py" "$CF_HOST/bin/modem_simulator" "$W/vm.vsock" 9600 </dev/null >>"$W/modem.log" 2>&1 & echo $! > "$RUN/modem.pid"
+    wait_for "$W/vm.vsock_9600" || exit 1
+    helper "$CF_HOST/bin/vhost_device_vsock" --vm "guest-cid=3,socket=$W/vhost-vsock.sock,uds-path=$W/vm.vsock" </dev/null >>"$W/vsock.log" 2>&1 & echo $! > "$RUN/vsock.pid"
+    wait_for "$W/vhost-vsock.sock" && grant "$W/vhost-vsock.sock"
+    # vhost-user vsock blocks migration: a snapshot is taken without the device (snapshot unplugs
+    # it) and a restore plugs it in again after "cont" (the guest's RIL reconnects); a fixed slot
+    # (1e.0), so the other devices keep their PCI addresses (the snapshot's RAM blocks are named
+    # after them)
+    vsock=(-chardev "socket,id=char_vsock,path=$W/vhost-vsock.sock")
+    [ "${SNAP:-0}" = 1 ] || vsock+=(-device vhost-user-vsock-pci-non-transitional,chardev=char_vsock,id=vsock0,addr=1e.0)
+  fi
+  local sim="${CF_HOST:-}/bin/sensors_simulator"
+  if [ -x "$sim" ] && [ -f "$W/cuttlefish_config.json" ]; then
     if [ "$JAIL" = 1 ]; then helper python3 -I "$HERE/tools/sensors-sim.py" "$sim" "$W/sensors" > "$W/sensors.log" 2>&1 & echo $! > "$RUN/sensors.pid"
     else CUTTLEFISH_CONFIG_FILE="$W/cuttlefish_config.json" CUTTLEFISH_INSTANCE=1 \
            python3 -I "$HERE/tools/sensors-sim.py" "$sim" "$W/sensors" > "$W/sensors.log" 2>&1 & echo $! > "$RUN/sensors.pid"; fi
@@ -163,7 +194,11 @@ start() {
     elif [ "$i" = 19 ] && [ -p "$W/sensors_data.in" ]; then cons+=(-chardev "pipe,id=hvc19,path=$W/sensors_data" -device virtconsole,bus=virtio-serial.0,chardev=hvc19)
     else cons+=(-chardev "null,id=hvc$i" -device "virtconsole,bus=virtio-serial.0,chardev=hvc$i"); fi
   done
-  local net=(-netdev hubport,id=hostnet0,hubid=20 -netdev hubport,id=hostnet1,hubid=21)
+  local net=(-netdev hubport,id=hostnet1,hubid=21) mob=20
+  # with NET=sink and MOBILE=1 the mobile card joins the Wi-Fi card's hub (sink + DHCP); the sink
+  # needs SINK_SAMPLE_IPS=192.168.144.2 (Android keeps the carrier's address)
+  [ "$NET" = sink ] && [ "${MOBILE:-0}" = 1 ] && mob=7
+  net+=(-netdev hubport,id=hostnet0,hubid=$mob)
   if [ "$NET" = sink ]; then
     [ -S "${SINK_SOCK:-}" ] || { echo "NET=sink needs SINK_SOCK (a sink slot socket)" >&2; exit 2; }
     helper python3 -I "$HERE/tools/dhcp1.py" "$W/dhcp.sock" "$W/q-dhcp.sock" "$W/dhcp.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/dhcp.pid"
@@ -193,22 +228,24 @@ start() {
     -object rng-random,id=objrng0,filename=/dev/urandom -device virtio-rng-pci-non-transitional,rng=objrng0,id=rng0,max-bytes=1024,period=2000
     -device virtio-mouse-pci,disable-legacy=on -device virtio-keyboard-pci,disable-legacy=on
     -device virtio-balloon-pci-non-transitional,id=balloon0
-    "${net[@]}"
+    "${net[@]}" "${vsock[@]}"
     -device virtio-net-pci-non-transitional,netdev=hostnet0,id=net0,mac=00:1a:11:e0:cf:00
     -device virtio-net-pci-non-transitional,netdev=hostnet1,id=net1,mac=00:1a:11:e1:cf:00
     -device virtio-net-pci-non-transitional,netdev=hostnet2,id=net2,mac=00:1a:11:e2:cf:00
     -device AC97,audiodev=audio_none -audiodev driver=none,id=audio_none -device qemu-xhci,id=xhci
     -drive "if=pflash,format=raw,readonly=on,file=$VB/bootloader.qemu" -drive "if=pflash,format=raw,file=$W/pflash.img")
   [ -n "${QEMU_SHARE:-}" ] && args+=(-L "$QEMU_SHARE")
-  # SAMPLE: the file to open, as a read-only ext4 disk, hot-plugged once the phone is up (the
-  # device set stays the snapshot's; any sample size), never pushed through a guest service
-  if [ -n "${SAMPLE:-}" ]; then
-    mkdir -p "$RUN/sample.d/.filia"; cp "$SAMPLE" "$RUN/sample.d/"
-    cp "$HERE/tools/android-analyze.sh" "$RUN/sample.d/.filia/analyze.sh"   # the in-guest analysis
-    local sz; sz=$(( $(stat -c %s "$SAMPLE") * 2 / 1048576 + 16 ))
-    mkfs.ext4 -q -F -L filia-sample -O ^has_journal -d "$RUN/sample.d" "$W/sample.ext4" "${sz}M"
-    chmod 0444 "$W/sample.ext4"; [ "$JAIL" = 1 ] && setfacl -m "u:$VUID:r" "$W/sample.ext4"
-  fi
+  # the tool disk: FILia's tools (in-guest analysis, helper) and, with SAMPLE, the file to open; a
+  # read-only ext4 disk hot-plugged once the phone is up (the device set stays the snapshot's; any
+  # sample size); nothing reaches the guest through a guest service
+  mkdir -p "$RUN/sample.d/.filia"
+  cp "$HERE/tools/android-analyze.sh" "$RUN/sample.d/.filia/analyze.sh"
+  local dex="${HELPER_DEX:-$HERE/tools/filia-helper.dex}"
+  [ -f "$dex" ] && cp "$dex" "$RUN/sample.d/.filia/helper.dex"
+  [ -n "${SAMPLE:-}" ] && cp "$SAMPLE" "$RUN/sample.d/"
+  local sz; sz=$(( $(du -sb "$RUN/sample.d" | cut -f1) * 2 / 1048576 + 16 ))
+  mkfs.ext4 -q -F -L filia-sample -O ^has_journal -d "$RUN/sample.d" "$W/sample.ext4" "${sz}M"
+  chmod 0444 "$W/sample.ext4"; [ "$JAIL" = 1 ] && setfacl -m "u:$VUID:r" "$W/sample.ext4"
   [ "${SNAP:-0}" = 1 ] && args+=(-incoming defer)
   printf '%q ' "$QEMU" "${args[@]}" > "$RUN/cmdline.txt"
   local t0; t0=$(date +%s.%N)
@@ -219,6 +256,9 @@ start() {
     local sk; for sk in qmp.sock $([ "$NET" = sink ] && echo q-dhcp.sock); do
       wait_for "$W/$sk" && mapped setfacl -m "u:0:rw" "$W/$sk"; done
   fi
+  # a phone has no Ethernet: the third card (eth1, a dead hub port) gets its link down, or
+  # Android shows an Ethernet network as connected
+  wait_for "$W/qmp.sock" && python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"set_link","arguments":{"name":"net1","up":false}}' >/dev/null 2>&1
   if [ "${SNAP:-0}" = 1 ]; then   # restore the snapshot's RAM (mapped-ram file in RAM), then run
     wait_for "$W/qmp.sock" || exit 1
     local m; m=$(python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" \
@@ -237,11 +277,16 @@ start() {
     sleep 2
   done
   echo "$([ "${SNAP:-0}" = 1 ] && echo "restored and running" || echo "boot completed") in $(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}') s ($([ "$JAIL" = 1 ] && echo "jailed, VM uid $VUID" || echo "not jailed"))"
-  if [ -f "$W/sample.ext4" ]; then
+  if [ "${SNAP:-0}" = 1 ] && [ "${MOBILE:-0}" = 1 ]; then
+    python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" \
+      '{"execute":"device_add","arguments":{"driver":"vhost-user-vsock-pci-non-transitional","chardev":"char_vsock","id":"vsock0","addr":"1e.0"}}' >/dev/null \
+      && echo "vsock plugged (mobile link)" || echo "vsock hot-plug failed" >&2
+  fi
+  if [ -f "$W/sample.ext4" ]; then   # the tool disk (with the sample, if any)
     python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" \
       "{\"execute\":\"blockdev-add\",\"arguments\":{\"driver\":\"raw\",\"node-name\":\"sample\",\"read-only\":true,\"file\":{\"driver\":\"file\",\"filename\":\"$W/sample.ext4\",\"read-only\":true}}}" \
       '{"execute":"device_add","arguments":{"driver":"virtio-blk-pci-non-transitional","drive":"sample","id":"virtio-disk3"}}' >/dev/null \
-      && echo "sample disk plugged" || echo "sample hot-plug failed" >&2
+      && echo "tool disk plugged$([ -n "${SAMPLE:-}" ] && echo " (sample: ${SAMPLE##*/})")" || echo "tool disk hot-plug failed" >&2
   fi
 }
 
@@ -249,7 +294,9 @@ start() {
 # run a command as root on the console shell; the output is the guest's (attacker-controlled):
 # every byte outside printable ASCII, newline and tab is printed escaped (AGENTS.md rule 10)
 sh_() {
-  python3 -I - "$W/console.sock" "$*" <<'PY'
+  # the console parser reads guest output: jailed like the other helpers when a jail is set up
+  local j=(); [ "$JAIL" = 1 ] && [ -f "$RUN/deny.bpf" ] && j=(helper)
+  "${j[@]}" python3 -I - "$W/console.sock" "$*" <<'PY'
 import re, socket, sys, time, uuid
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(1)
 tag = uuid.uuid4().hex[:8]
@@ -258,7 +305,9 @@ cmd = sys.argv[2].replace("'", "'\\''")
 # every Java tool (app_process, content, cmd ...) aborts in ART
 env = "while read -r e k v; do [ \"$e\" = export ] && export \"$k=$v\"; done < /data/system/environ/classpath 2>/dev/null; "
 # markers are printed by the command, not echoed: match them only at the start of a line
-s.sendall(f"\necho B{tag}E; su 0 sh -c '{env}{cmd}' 2>&1; echo E{tag}-$?\n".encode())
+# a newline before the end marker (output without a final newline would hide the marker, and the
+# reader waited for its timeout); exactly that newline is removed again below
+s.sendall(f"\necho B{tag}E; su 0 sh -c '{env}{cmd}' 2>&1; r=$?; echo; echo E{tag}-$r\n".encode())
 buf = b""; t = time.time(); end = None
 while time.time() - t < 600:
     try:
@@ -274,6 +323,7 @@ beg = re.search(rf"(?m)^B{tag}E$", txt)
 if not (beg and end):
     sys.exit(124)
 out = txt[beg.end() + 1:end.start()]
+out = out[:-1] if out.endswith("\n") else out
 sys.stdout.write("".join(c if c in "\n\t" or 32 <= ord(c) < 127 else f"\\x{ord(c):02x}" for c in out))
 sys.exit(int(end.group(1)))
 PY
@@ -297,6 +347,19 @@ for c in ({"execute":"qmp_capabilities"},{"execute":"quit"}): s.sendall(json.dum
 # and keep the disks of that moment as read-only templates in $VB/snap (SNAP=1 start restores)
 snapshot() {
   local t0; t0=$(date +%s.%N)
+  # the tool disk is plugged per run, never part of a snapshot
+  if python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"query-block"}' | grep -q '"sample"'; then
+    python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"device_del","arguments":{"id":"virtio-disk3"}}' >/dev/null
+    local k; for k in $(seq 1 50); do python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"query-pci"}' | grep -q '"virtio-disk3"' || break; sleep 0.2; done
+    python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"blockdev-del","arguments":{"node-name":"sample"}}' >/dev/null 2>&1
+    echo "tool disk unplugged for the snapshot"
+  fi
+  # the vhost-user vsock device (mobile link) cannot be migrated: unplug it first
+  if python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"query-pci"}' | grep -q vsock; then
+    python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"device_del","arguments":{"id":"vsock0"}}' >/dev/null
+    local i; for i in $(seq 1 50); do python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"query-pci"}' | grep -q vsock || break; sleep 0.2; done
+    echo "vsock unplugged for the snapshot"
+  fi
   python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"stop"}' \
     '{"execute":"migrate-set-capabilities","arguments":{"capabilities":[{"capability":"mapped-ram","state":true}]}}' \
     "{\"execute\":\"migrate\",\"arguments\":{\"uri\":\"file:$W/vm.mig\"}}" wait-migration | tail -1 || exit 1
@@ -304,10 +367,19 @@ snapshot() {
   rm -rf "$VB/snap.new"; mkdir -p "$VB/snap.new"
   mv "$W/vm.mig" "$W/os.qcow2" "$W/persistent.qcow2" "$W/sdcard.qcow2" "$W/pflash.img" \
      "$W/pstore" "$W/access-kregistry" "$W/hwcomposer-pmem" "$VB/snap.new/"
+  # a phone restored from an earlier snapshot has overlays on that snapshot's disks: rebase them
+  # (safe mode: everything taken from the old snapshot is copied in) onto the seasoned templates
+  # before the old snapshot goes, so no snapshot ever depends on its predecessor
+  local d b; for d in os:os-seasoned.raw persistent:persistent-seasoned.raw sdcard:sdcard.raw; do
+    b=${d#*:}; d=${d%%:*}
+    qemu-img rebase -q -f qcow2 -b "$VB/$b" -F raw "$VB/snap.new/$d.qcow2" || { echo "snapshot: rebase of $d failed: not saved" >&2; exit 1; }
+  done
   { echo "snapshot $(date -u +%FT%TZ) NET=$NET CPUS=$CPUS MEM=$MEM QEMU=$QEMU"; } > "$VB/snap.new/SNAP.txt"
   # templates belong to the caller and are read-only: no VM uid may change them (runs also get
   # them read-only in the jail); the RAM file was written by the VM uid
-  [ "$JAIL" = 1 ] && mapped chown 0:0 "$VB/snap.new/vm.mig"
+  if [ "$JAIL" = 1 ]; then mapped chown 0:0 "$VB/snap.new/vm.mig" || { echo "snapshot: cannot take over vm.mig (quota?): not saved" >&2; exit 1; }; fi
+  (cd "$VB/snap.new" && sha256sum vm.mig os.qcow2 persistent.qcow2 sdcard.qcow2 pflash.img pstore access-kregistry hwcomposer-pmem > SHA256SUMS) \
+    || { echo "snapshot: hashing failed: not saved" >&2; exit 1; }
   setfacl -b "$VB/snap.new"/*; chmod 0444 "$VB/snap.new"/*; chmod 0755 "$VB/snap.new"
   rm -rf "$VB/snap"; mv "$VB/snap.new" "$VB/snap"
   echo "snapshot saved in $(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}') s: $(du -sh "$VB/snap" | cut -f1) ($(du -sh --apparent-size "$VB/snap/vm.mig" | cut -f1) RAM file apparent)"
@@ -318,14 +390,15 @@ deliver() {
        [ -n "$d" ] || { echo "no sample disk"; exit 1; }
        mkdir -p /mnt/filia-sample && mount -t ext4 -o ro,nosuid,nodev,noexec "$d" /mnt/filia-sample &&
        cp /mnt/filia-sample/.filia/analyze.sh /data/local/tmp/filia-analyze.sh 2>/dev/null;
-       for f in /mnt/filia-sample/*; do [ -f "$f" ] && cp "$f" /storage/emulated/0/Download/ && echo "/storage/emulated/0/Download/${f##*/}"; done;
+       [ -f /mnt/filia-sample/.filia/helper.dex ] && cp /mnt/filia-sample/.filia/helper.dex /data/local/tmp/filia-helper.dex;
+       for f in /mnt/filia-sample/*; do [ -f "$f" ] && cp "$f" /storage/emulated/0/Download/ && echo "/storage/emulated/0/Download/${f##*/}"; done; echo tools;
        umount /mnt/filia-sample'
 }
 # analyze: deliver the sample, then the in-guest analysis (tools/android-analyze.sh: scan,
 # thumbnail, VIEW, helper; readers per phase), one console call per file
 analyze() {
   local p; for p in $(deliver); do
-    case $p in /storage/emulated/0/Download/*) sh_ "sh /data/local/tmp/filia-analyze.sh '$p'" ;; *) echo "$p" ;; esac
+    case $p in /storage/emulated/0/Download/*) sh_ "sh /data/local/tmp/filia-analyze.sh '$p'" ;; tools) ;; *) echo "$p" ;; esac
   done
 }
 wifi() {
@@ -334,7 +407,12 @@ wifi() {
        for i in $(seq 1 30); do cmd wifi status | grep -q "Wifi is enabled" && break; sleep 1; done
        cmd wifi status | grep -q "connected to" || cmd wifi connect-network VirtWifi open >/dev/null 2>&1
        for i in $(seq 1 45); do cmd wifi status | grep -q "connected to" && ip -4 addr show wlan0 | grep -q inet && break; sleep 1; done
-       cmd wifi status | grep -E "connected" | head -1; ip -br addr show wlan0'
+       cmd wifi status | grep -E "connected" | head -1; ip -br addr show wlan0
+       # a phone has no Ethernet (the stale eth2 network from before virt_wifi took the card)
+       CLASSPATH=/data/local/tmp/filia-helper.dex app_process /system/bin org.filia.Helper ethernet-off
+       # its entry for eth2 survives the rename (no removal event for that name): a dummy eth2
+       # created and deleted gives the Ethernet service its removal, and the stale network ends
+       ip link add eth2 type dummy 2>/dev/null && ip link del eth2'
 }
 
 case "${1:-}" in

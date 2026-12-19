@@ -577,3 +577,42 @@ Still open: the host's QEMU needs `qemu-hw-display-virtio-gpu-pci` (not yet inst
 then the tests above used the host package's QEMU without `-sandbox` (FILia's seccomp filter and
 every other layer active). The mobile link under the own launcher (Cuttlefish's modem simulator
 started standalone, jailed) is the next realism step; the Rust backend replaces these scripts.
+
+## 17. Follow-up: mobile link under the own launcher, and the gaps PR #30 named (19 Dec 2026)
+
+**Mobile link.** `MOBILE=1`: the guest's RIL reaches Cuttlefish's `modem_simulator` over vsock
+(host port 9600) through the user-space backend `vhost_device_vsock`; both run jailed like the
+other helpers; the SIM profile and the modem's state come from the saved state ("phone" variant:
+modem on, host Bluetooth off, guest-side security HALs, `BT_OFF=1`). SIM `LOADED`, operator
+"Android Virtual Operator", LTE; with `NET=sink` the mobile card joins the Wi-Fi card's hub, the
+sink knows the carrier address (`SINK_SAMPLE_IPS=192.168.144.2`), and DNS, HTTP, TLS and DoT from
+both 192.168.144.2 and 10.0.2.15 land at the sink. vhost-user vsock blocks migration, so
+`snapshot` unplugs the device first and a restore plugs it in again in a fixed PCI slot (`1e.0`;
+without a fixed slot the other devices moved and the restore failed with "Unknown ramblock"):
+**LTE is back 1 s after the restore**.
+
+**A phone has no Ethernet.** Android's Ethernet service claims the Wi-Fi card (`eth2`) at boot,
+before virt_wifi renames it; the stale network stayed "CONNECTED". `own-qemu.sh wifi` now switches
+Ethernet off (`EthernetManager.setEthernetEnabled(false)` through the helper) and creates and
+deletes a dummy `eth2`, which gives the service its removal event; the third card's link is set
+down at start. After a restore: only MOBILE and WIFI.
+
+**The three points PR #30 named for Android, fixed:** a hard time limit for the VM
+(`timeout -s KILL $RUN_LIMIT`, default 1 h); the templates and the snapshot carry `SHA256SUMS` and
+`start` checks them once per batch (`FILIA_IMG_CHECKED=1` skips it; hashing about 5 GB costs about
+60 s, so not per run); the console parser runs in the helper jail.
+
+**Fixed on the way:** the tool disk (analysis script and the current helper) is plugged in every
+run and unplugged before a snapshot; a snapshot taken from a restored phone rebases its overlays
+onto the seasoned templates first (it pointed at itself before); the snapshot fails instead of
+continuing when the RAM file cannot be taken over (a `/dev/shm` quota did it once, and the RAM file
+was then missing from `SHA256SUMS`); the console reader prints a newline before its end marker
+(output without one hid the marker, and the reader waited for its 10-minute timeout).
+
+| per file, phone variant, jailed, nested | |
+|---|---|
+| restore (4 vCPU, 4 GiB) | 4.0–4.5 s |
+| mobile link back after the restore | ≤ 1 s |
+| analysis (scan, thumbnail, VIEW, helper) | 15–25 s |
+| total per file incl. stop | 23–31 s |
+| first run of a batch: template hash check | + ≈ 60 s |

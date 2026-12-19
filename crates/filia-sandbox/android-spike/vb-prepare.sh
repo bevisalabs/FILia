@@ -39,4 +39,6 @@ open(p, "wb").write(b); print("bootconfig: androidboot.console=hvc1")
 EOF
 cp --sparse=always "$I/sdcard.img" "$VB/sdcard.raw"; cp "$I/pflash.img" "$VB/pflash.img"
 cp "$CF/etc/bootloader_x86_64/bootloader.qemu" "$VB/"
+(cd "$VB" && sha256sum os-seasoned.raw persistent-seasoned.raw sdcard.raw pflash.img bootloader.qemu > SHA256SUMS)
+chmod 0444 "$VB"/*.raw "$VB/pflash.img" "$VB/bootloader.qemu" "$VB/SHA256SUMS"
 du -sh "$VB"/*.raw; echo "ready: $VB"
