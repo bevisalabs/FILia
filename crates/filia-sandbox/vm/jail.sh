@@ -22,8 +22,9 @@ parse_jail() {
   bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
     --setenv LC_ALL C --setenv PATH /usr/bin --setenv FILIA_IN_JAIL 1 \
     --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
-    --symlink usr/bin /sbin --dev /dev --proc /proc --tmpfs /tmp --chdir / --seccomp 9 "$@" 9<"$pj/deny.bpf"
-  rc=$?; rm -rf "$pj"; return $rc
+    --symlink usr/bin /sbin --dev /dev --proc /proc --tmpfs /tmp --chdir / --seccomp 9 "$@" 9<"$pj/deny.bpf" && rc=0 || rc=$?
+  # (&& || above: under set -e a failing bwrap must not skip the clean-up)
+  rm -rf "$pj"; return $rc
 }
 
 # in_jail: true inside parse_jail (the report scripts then run their tools
@@ -43,7 +44,7 @@ in_jail() {
 jailed_report() {
   jr_name=$1; jr_fail=$2; jr_out=$3; shift 3
   jr_t=$(mktemp -d); : >"$jr_t/items"
-  { parse_jail --bind "$jr_t/items" /out "$@"; echo $? >"$jr_t/rc"; } | cat -v
+  { parse_jail --bind "$jr_t/items" /out "$@" && echo 0 >"$jr_t/rc" || echo $? >"$jr_t/rc"; } | cat -v
   jr_rc=$(tr -cd 0-9 <"$jr_t/rc")
   cat "$jr_t/items" >"$jr_out"
   if [ "${jr_rc:-1}" != 0 ]; then
