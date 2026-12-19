@@ -6,6 +6,7 @@
 #   own-qemu.sh start    boot from the seasoned disks (read-only) with per-run overlays in RAM
 #   own-qemu.sh sh CMD   run CMD as root on the console shell; output escaped (guest-controlled)
 #   own-qemu.sh deliver  copy the sample (SAMPLE= at start: a read-only ext4 disk) into Download
+#   own-qemu.sh analyze  deliver, then scan, thumbnail, VIEW and helper with readers per phase
 #   own-qemu.sh wifi     switch Wi-Fi on and connect to the simulated access point (NET=sink)
 #   own-qemu.sh snapshot pause the booted, idle phone and keep RAM + disks as templates ($VB/snap)
 #   own-qemu.sh stop     power off and stop the helpers
@@ -202,7 +203,8 @@ start() {
   # SAMPLE: the file to open, as a read-only ext4 disk, hot-plugged once the phone is up (the
   # device set stays the snapshot's; any sample size), never pushed through a guest service
   if [ -n "${SAMPLE:-}" ]; then
-    mkdir -p "$RUN/sample.d"; cp "$SAMPLE" "$RUN/sample.d/"
+    mkdir -p "$RUN/sample.d/.filia"; cp "$SAMPLE" "$RUN/sample.d/"
+    cp "$HERE/tools/android-analyze.sh" "$RUN/sample.d/.filia/analyze.sh"   # the in-guest analysis
     local sz; sz=$(( $(stat -c %s "$SAMPLE") * 2 / 1048576 + 16 ))
     mkfs.ext4 -q -F -L filia-sample -O ^has_journal -d "$RUN/sample.d" "$W/sample.ext4" "${sz}M"
     chmod 0444 "$W/sample.ext4"; [ "$JAIL" = 1 ] && setfacl -m "u:$VUID:r" "$W/sample.ext4"
@@ -315,8 +317,16 @@ deliver() {
   sh_ 'd=""; for i in $(seq 1 20); do for b in /dev/block/vd?; do blkid "$b" 2>/dev/null | grep -q "LABEL=\"filia-sample\"" && d=$b; done; [ -n "$d" ] && break; sleep 0.5; done
        [ -n "$d" ] || { echo "no sample disk"; exit 1; }
        mkdir -p /mnt/filia-sample && mount -t ext4 -o ro,nosuid,nodev,noexec "$d" /mnt/filia-sample &&
+       cp /mnt/filia-sample/.filia/analyze.sh /data/local/tmp/filia-analyze.sh 2>/dev/null;
        for f in /mnt/filia-sample/*; do [ -f "$f" ] && cp "$f" /storage/emulated/0/Download/ && echo "/storage/emulated/0/Download/${f##*/}"; done;
        umount /mnt/filia-sample'
+}
+# analyze: deliver the sample, then the in-guest analysis (tools/android-analyze.sh: scan,
+# thumbnail, VIEW, helper; readers per phase), one console call per file
+analyze() {
+  local p; for p in $(deliver); do
+    case $p in /storage/emulated/0/Download/*) sh_ "sh /data/local/tmp/filia-analyze.sh '$p'" ;; *) echo "$p" ;; esac
+  done
 }
 wifi() {
   sh_ 'p=$(getprop ro.vendor.virtwifi.port); [ -e /sys/class/net/wlan0 ] || /apex/com.google.cf.wifi/bin/setup_wifi --interface=$p >/dev/null 2>&1
@@ -330,6 +340,7 @@ wifi() {
 case "${1:-}" in
   start) start ;;
   deliver) deliver ;;
+  analyze) analyze ;;
   wifi) wifi ;;
   sh) shift; sh_ "$@" ;;
   snapshot) snapshot ;;

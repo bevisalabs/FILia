@@ -137,6 +137,10 @@ Exit: the spike report (numbers, daemon list, device list, FBE result, network b
 > | 8. Sensor | static binary pushed as root; BPF and BTF kprobes work under enforcing | proven in the spike |
 > | 9. Kept as on a phone | everything else stays stock; dm-verity is off (the cost of the in-place patch) | – |
 >
+> **Variant B jailed, with snapshot start** (report section 16): QEMU and every helper in FILia's
+> jail (subordinate uid, scope, bubblewrap, seccomp, `-sandbox`), restore from a snapshot of the
+> booted phone in 3.9 s, analysis per file (fresh restore + four phases + stop) in 20–29 s.
+>
 > **Variant B (own QEMU) works** (report section 15): `vb-prepare.sh` turns a saved state into raw
 > disks, `own-qemu.sh` boots them with plain QEMU (43 s, no Cuttlefish launcher, no container),
 > sample via a read-only disk, Wi-Fi to the sink, results read by the host from the disk. Host

@@ -518,3 +518,62 @@ standalone like the sensors simulator.
 Not done yet: the own launcher inside FILia's jail (bubblewrap, seccomp, uid slot), the mobile
 link without the modem simulator (none under the own launcher: Wi-Fi only), the trigger step on
 the own launcher (kprobes over the console), a seasoned `vb` variant with `BT_OFF=1`.
+
+## 16. Follow-up: the own launcher jailed, snapshot start, analysis per file (19 Dec 2026)
+
+Owner: work on the open points so that they make sense for security and performance.
+
+**Jail (security).** `own-qemu.sh` runs QEMU in the jail of the Linux VM sandbox (`vm/vmlib.sh`),
+measured on the running VM:
+
+| layer | Android VM |
+|---|---|
+| uid | subordinate uid per slot (100039 for slot 40; two VMs: 100040, 100041) |
+| capabilities / privileges | CapEff 0, CapBnd 0, NoNewPrivs 1 |
+| namespaces | own network, user, mount, pid (and ipc, uts, cgroup) |
+| syscalls | FILia's seccomp filter (Seccomp 2) plus QEMU's `-sandbox` (required; the Cuttlefish host package's QEMU is built without it and is refused unless `ALLOW_NO_QEMU_SANDBOX=1`, tests only) |
+| files | QEMU, its libraries, the virtio-gpu modules, `/dev/kvm`, the run's own dir (ACL: caller and VM uid only), the templates read-only |
+| resources | systemd scope: CPU = vCPUs × 100 %, memory = guest + 768 MiB (2.6 GB used of 4.75 GB), swap 0, 256 tasks; no core dumps |
+| guest | VT-x hidden (`vmx` absent in the guest), no network except the sink's socket |
+| cost | boot 44.0–46.5 s jailed vs 43.3 s unjailed: none measurable |
+
+The host helpers that read guest data run in bubblewrap too (no network, no capabilities,
+seccomp, only the run dir writable): the console relay, the oemlock responder, the DHCP responder
+and Cuttlefish's `sensors_simulator` (C++, the riskiest of them). Found on the way: bubblewrap's
+`--die-with-parent` ended the VM when the start script returned (the jail is now started from a
+subshell that stays its parent); sockets QEMU creates as the VM uid are granted to the caller as
+namespace root (`mapped setfacl`; the directory's default ACL does not reach them; without it the
+Wi-Fi got no DHCP lease); a RAM file written to tmpfs is charged to the writer's memory cgroup, so
+the snapshot start gets `MEM_SLACK` = guest RAM + 768 MiB, runs keep the tight cap. Console output
+is escaped before it reaches a terminal (AGENTS.md rule 10).
+
+**Snapshot start (performance).** `own-qemu.sh snapshot` pauses the booted, idle phone (Wi-Fi
+connected) and saves its RAM with QEMU's file migration (`mapped-ram`: only touched pages; 2.4 GB in
+RAM, 21.6 s, once) and the disks of that moment as read-only, caller-owned templates without ACLs.
+`SNAP=1 own-qemu.sh start` restores it: **3.8–4.0 s instead of a 44 s boot**, jailed. After each
+restore the guest gets fresh entropy and the current time (identical runs would be a fingerprint;
+virtio-rng keeps feeding host entropy as well). Two restores in parallel: both up in 4.6 s, own VM
+uids, own sink slots, each sees only its own sample.
+
+**Sample and analysis per file.** The sample disk is hot-plugged after boot or restore (the device
+set stays the snapshot's, any sample size); `own-qemu.sh analyze` delivers it and runs
+`tools/android-analyze.sh` inside the guest: scan, thumbnail, VIEW, helper, each phase ending when
+its kprobe trace is quiet, readers attributed in the guest (one console call per file). The script
+reaches the guest on the read-only sample disk. Fresh restore, analysis and shutdown per file:
+
+| file | total | readers (scan / thumbnail / VIEW / helper) |
+|---|---|---|
+| sample.pdf | 20.7 s | – / – / no handler / helper: `PdfRenderer pages=1 rendered=1` |
+| sample.heic | 29.4 s | MediaProvider / MediaProvider, mediaserver / Gallery3D / helper: ImageDecoder, extractor |
+| sample_h264.mp4 | 29.1 s | mediaserver, MediaProvider, media.extractor / mediaserver / MovieActivity / helper: frame 320×240, 206 samples |
+| sample.zip | 20.8 s | nobody / – / no handler / – |
+
+The media id is 34 in every run: each file meets the same clean, preconfigured phone. With the
+Cuttlefish launcher a run needed a 79 s boot before the first trigger.
+
+**Bluetooth off** in the saved state (`BT_OFF=1`): no more Bluetooth crash loop, no tombstones from it.
+
+Still open: the host's QEMU needs `qemu-hw-display-virtio-gpu-pci` (not yet installed here); until
+then the tests above used the host package's QEMU without `-sandbox` (FILia's seccomp filter and
+every other layer active). The mobile link under the own launcher (Cuttlefish's modem simulator
+started standalone, jailed) is the next realism step; the Rust backend replaces these scripts.

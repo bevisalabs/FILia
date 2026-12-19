@@ -154,6 +154,16 @@ NET=sink SINK_SOCK=<sink slot socket> SAMPLE=samples/sample.pdf ./own-qemu.sh st
 ./own-qemu.sh stop
 ```
 
+Jailed by default (`JAIL=1`: subordinate uid `SLOT`, systemd scope, bubblewrap, seccomp, QEMU
+`-sandbox`; the host's QEMU with `qemu-hw-display-virtio-gpu-pci`). Snapshot start:
+
+```sh
+MEM_SLACK=4864 NET=sink SINK_SOCK=... ./own-qemu.sh start && ./own-qemu.sh wifi   # boot once
+./own-qemu.sh snapshot                                                           # RAM + disks, in RAM
+SNAP=1 NET=sink SINK_SOCK=... SAMPLE=samples/sample.pdf ./own-qemu.sh start      # restore: ~4 s
+./own-qemu.sh analyze; ./own-qemu.sh stop                                        # ~15-25 s per file
+```
+
 The saved state for the Cuttlefish launcher: `spike.sh season` (default `seasoned/default`), then
 `SEASON_RESTORE=1 ./spike.sh phone`.
 
