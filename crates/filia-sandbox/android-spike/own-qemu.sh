@@ -18,29 +18,47 @@
 #             + 768 MiB, tasks), bubblewrap (all namespaces incl. network, no capabilities, only
 #             QEMU, its libraries and the virtio-gpu modules, /dev/kvm and this run's files),
 #             FILia's seccomp filter, QEMU's -sandbox, VT-x hidden from the guest, no core dumps;
-#   helpers   (console relay, oemlock responder, DHCP responder, Cuttlefish's sensors_simulator)
-#             bubblewrap without network, no capabilities, FILia's seccomp filter, /usr read-only,
-#             only this run's dir writable.
-# Per-run files are in $RUN/vm (ACL: the caller and the VM's uid only); the templates are read-only.
+#   helpers   (console relay and console client, oemlock responder, DHCP responder, Cuttlefish's
+#             sensors_simulator, modem_simulator and vhost_device_vsock) a subordinate uid of their
+#             own (HSLOT, default SLOT + 1000: neither the caller's nor QEMU's), no groups, a
+#             systemd scope each (HELPER_MEM MiB, default 256: measured peak 9 MiB; 64 tasks; one CPU), the run's time
+#             limit, bubblewrap without network, no capabilities, FILia's seccomp filter, /usr
+#             read-only, and only the helpers' dir ($RUN/vm/h) writable: not QEMU's disks, not its
+#             control socket (QMP).
+# Per-run files are in $RUN/vm (ACL: the caller and the VM's uid only); what QEMU and the helpers
+# share (sockets, FIFOs, the helpers' logs and Cuttlefish instance dir) is in $RUN/vm/h; the
+# templates are read-only.
+#
+# Review of 19 Dec 2026 (docs/research/Fable review 2026-12-19 ...): the helpers parse guest data
+# (the modem simulator is a C++ AT-command parser fed by the guest's RIL) and ran as the CALLER'S
+# uid with the caller's groups, outside any memory, CPU or time limit, with QEMU's whole run dir
+# writable, QMP socket included (S1). The machine also carried devices the phone never uses (S4):
+# see "the machine" in start().
 #
 # Env: VB (templates in RAM, default /dev/shm/filia-vb), RUN (default $VB/run), CPUS (4), MEM
 #      (4096), NET (dead | sink: Wi-Fi card on a hub with SINK_SOCK and tools/dhcp1.py), SLOT (40),
 #      QEMU (default the host's; needs virtio-gpu-pci, Arch: qemu-hw-display-virtio-gpu-pci),
 #      QEMU_SHARE (firmware dir of another QEMU), CF_HOST (Cuttlefish host package: the sensors
 #      and modem simulators, vsock backend), MOBILE (1: the mobile link, seasoned "phone" variant),
-#      SAMPLE, HELPER_DEX (tools/filia-helper.dex), BOOT_TIMEOUT (600), JAIL (1), MEM_SLACK (scope memory above the guest
+#      SAMPLE, HELPER_DEX (tools/filia-helper.dex), BOOT_TIMEOUT (600), JAIL (1), HSLOT, HELPER_MEM,
+#      RUN_LIMIT (the VM's and the helpers' hard time limit, 3600 s), MEM_SLACK (scope memory above the guest
 #      RAM, 768 MiB; for a start that will take a snapshot: MEM + 768, because the RAM file written
 #      to tmpfs is charged to the VM's scope).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
-VB="${VB:-/dev/shm/filia-vb}"; RUN="${RUN:-$VB/run}"; W="$RUN/vm"
+VB="${VB:-/dev/shm/filia-vb}"; RUN="${RUN:-$VB/run}"; W="$RUN/vm"; H="$W/h"
+# The device set of the machine below. A snapshot restores only into the machine it was taken
+# from: "snapshot" records this number and the QEMU version, "SNAP=1 start" compares them.
+DEVSET=2
 CPUS="${CPUS:-4}"; MEM="${MEM:-4096}"; NET="${NET:-dead}"; BOOT_TIMEOUT="${BOOT_TIMEOUT:-600}"
-JAIL="${JAIL:-1}"; SLOT="${SLOT:-40}"
+JAIL="${JAIL:-1}"; SLOT="${SLOT:-40}"; HSLOT="${HSLOT:-$((SLOT + 1000))}"
 _q="${QEMU:-/usr/bin/qemu-system-x86_64}"
-if [ "$JAIL" = 1 ] && { [ "${1:-}" = start ] || [ "${1:-}" = snapshot ]; }; then
+if [ "$JAIL" = 1 ]; then
   # shellcheck source=../vm/vmlib.sh
-  . "$VMDIR/vmlib.sh"            # U G SUB SUBG GROUPMAP SETGROUPS check_slot host_uid
+  . "$VMDIR/vmlib.sh"            # U G SUB SUBG GROUPMAP SETGROUPS check_slot host_uid mapped sock_acl
   check_slot "$SLOT"; VUID=$(host_uid "$SLOT")
+  check_slot "$HSLOT"; HUID=$(host_uid "$HSLOT")
+  [ "$HSLOT" != "$SLOT" ] || { echo "HSLOT must differ from SLOT" >&2; exit 2; }
 fi
 QEMU="$_q"
 
@@ -67,15 +85,32 @@ qemu_view() {
   echo "$v"
 }
 grant() { [ "$JAIL" = 1 ] && setfacl -m "u:$VUID:rw,m::rw" "$@"; true; }   # the VM uid may use these files
-# helper CMD...: a host helper that reads guest data, jailed (or plain with JAIL=0)
+# helper CMD...: a host helper that reads guest data, jailed (or plain with JAIL=0). As QEMU's
+# jail (vmlib.sh launch): a systemd scope, a hard time limit, a user namespace mapping the
+# subordinate range, the tools (and Cuttlefish's host package) bind-mounted read-only to places
+# the helpers' uid can reach (it has no access to the caller's home), the switch to that uid with
+# no groups, then bubblewrap. Only $H is writable.
+HSCOPE=""
 helper() {
   if [ "$JAIL" != 1 ]; then "$@"; return; fi
-  local extra=()
-  [ -n "${CF_HOST:-}" ] && extra+=(--ro-bind "$CF_HOST" "$CF_HOST")
-  bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv --setenv LC_ALL C \
-    --setenv CUTTLEFISH_CONFIG_FILE "$W/cuttlefish_config.json" --setenv CUTTLEFISH_INSTANCE 1 \
+  local extra=() mnt=("$HERE/tools" "$RUN/hm/tools") scope=()
+  [ -n "${CF_HOST:-}" ] && { mnt+=("$CF_HOST" "$RUN/hm/cf"); extra+=(--ro-bind "$RUN/hm/cf" "$CF_HOST"); }
+  [ -n "$HSCOPE" ] || { systemd-run --user --scope --quiet true 2>/dev/null && HSCOPE=1 || HSCOPE=0; }
+  # --expand-environment=no: systemd-run would otherwise expand ${VAR} inside the arguments (a
+  # console command such as "${f##*/}" came out empty)
+  [ "$HSCOPE" = 1 ] && scope=(systemd-run --user --scope --quiet --collect --expand-environment=no -p "MemoryMax=${HELPER_MEM:-256}M"
+    -p MemorySwapMax=0 -p TasksMax=64 -p CPUQuota=100%)
+  # shellcheck disable=SC2016
+  "${scope[@]}" timeout -s KILL "${RUN_LIMIT:-3600}" \
+    unshare --user --mount --propagation private --map-users="0:$U:1" --map-users="1:${SUB%:*}:${SUB#*:}" \
+    --map-groups="0:$G:1" --map-groups="1:${SUBG%:*}:${SUBG#*:}" --setgroups allow -- \
+    sh -c 'umask 007; while [ "$1" != -- ]; do mount --bind -o ro "$1" "$2" && mount -o remount,bind,ro "$2" || exit 1; shift 2; done; shift; exec "$@"' \
+    filia-binds "${mnt[@]}" -- \
+    setpriv --reuid="$HSLOT" --regid="$HSLOT" --clear-groups -- \
+    bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv --setenv LC_ALL C \
+    --setenv CUTTLEFISH_CONFIG_FILE "$H/cuttlefish_config.json" --setenv CUTTLEFISH_INSTANCE 1 \
     --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
-    --dev /dev --proc /proc --tmpfs /tmp --bind "$W" "$W" --ro-bind "$HERE/tools" "$HERE/tools" \
+    --dev /dev --proc /proc --tmpfs /tmp --bind "$H" "$H" --ro-bind "$RUN/hm/tools" "$HERE/tools" \
     "${extra[@]}" --seccomp 9 -- "$@" 9<"$RUN/deny.bpf"
 }
 run_qemu() {  # QEMU args...
@@ -93,7 +128,7 @@ run_qemu() {  # QEMU args...
   for f in os-seasoned.raw persistent-seasoned.raw sdcard.raw bootloader.qemu; do binds+=(--ro-bind "$VB/$f" "$VB/$f"); done
   [ "${SNAP:-0}" = 1 ] && binds+=(--ro-bind "$VB/snap" "$VB/snap")
   [ -n "${SINK_SOCK:-}" ] && binds+=(--bind "$SINK_SOCK" "$SINK_SOCK")
-  systemd-run --user --scope --quiet true 2>/dev/null && scope=(systemd-run --user --scope --quiet --collect
+  systemd-run --user --scope --quiet true 2>/dev/null && scope=(systemd-run --user --scope --quiet --collect --expand-environment=no
     -p "MemoryMax=$((MEM + ${MEM_SLACK:-768}))M" -p MemorySwapMax=0 -p TasksMax=256 -p "CPUQuota=$((CPUS * 100))%")
   ulimit -c 0
   # shellcheck disable=SC2086
@@ -113,24 +148,48 @@ wait_for() { local i; for i in $(seq 1 100); do [ -e "$1" ] && return 0; sleep 0
 
 # --- start ------------------------------------------------------------------------------------
 start() {
-  # the templates are checked against their SHA256SUMS (vb-prepare.sh, snapshot) once per batch:
-  # FILIA_IMG_CHECKED=1 skips it (hashing ~5 GB costs seconds; as run-one.sh)
-  if [ "${FILIA_IMG_CHECKED:-0}" != 1 ]; then
+  # the templates and the snapshot are the caller's alone and match their SHA256SUMS
+  # (vb-prepare.sh, snapshot): vmlib.sh check_templates. Ownership and modes on every start; the
+  # hashes (20 GB, in parallel) once, then only when a stamp of the files' size, times and
+  # inode no longer matches (FILIA_IMG_CHECKED=1 skips the hashing, as run-one.sh)
+  if [ "$JAIL" = 1 ]; then
+    check_templates "$VB"; [ "${SNAP:-0}" = 1 ] && check_templates "$VB/snap"
+  elif [ "${FILIA_IMG_CHECKED:-0}" != 1 ]; then
     local sums; for sums in "$VB/SHA256SUMS" $([ "${SNAP:-0}" = 1 ] && echo "$VB/snap/SHA256SUMS"); do
       [ -f "$sums" ] || { echo "no $sums: templates unchecked (vb-prepare.sh / snapshot write it)" >&2; exit 2; }
       (cd "$(dirname "$sums")" && sha256sum --quiet -c "$(basename "$sums")") || { echo "template hash mismatch: $sums" >&2; exit 2; }
     done
   fi
-  rm -rf "$RUN"; mkdir -p "$W"; chmod 0711 "$RUN"; chmod 0700 "$W"
+  # a snapshot restores only into the machine and the QEMU it was taken from: say so here
+  # instead of failing in the middle of the restore
+  if [ "${SNAP:-0}" = 1 ]; then
+    [ -f "$VB/snap/vm.mig" ] || { echo "no snapshot in $VB/snap (own-qemu.sh snapshot)" >&2; exit 2; }
+    local want; want="devset=$DEVSET qemu=$("$QEMU" --version | head -1)"
+    grep -qxF "$want" "$VB/snap/SNAP.txt" 2>/dev/null || {
+      echo "the snapshot in $VB/snap is of another machine or QEMU: take a new one (own-qemu.sh snapshot)" >&2
+      echo "  wanted: $want" >&2; echo "  found:  $(grep '^devset=' "$VB/snap/SNAP.txt" 2>/dev/null | cat -v)" >&2; exit 2; }
+  fi
+  [ -e "$RUN/qemu.pid" ] && stop
+  rm -rf "$RUN" 2>/dev/null || { [ "$JAIL" = 1 ] && mapped rm -rf "$RUN"; }
+  mkdir -p "$W" "$RUN/hm/tools" "$RUN/hm/cf"; chmod 0711 "$RUN" "$RUN/hm"; chmod 0700 "$W"
   python3 -I "$VMDIR/seccomp-deny.py" "$RUN/deny.bpf" >/dev/null; chmod 0444 "$RUN/deny.bpf"
   if [ "$JAIL" = 1 ]; then   # the VM uid: this dir only; default ACL so the caller keeps access
     setfacl -m "u:$VUID:rwx,d:u:$VUID:rwx,d:u:$U:rwx,m::rwx,d:m::rwx" "$W"
-    [ -n "${SINK_SOCK:-}" ] && setfacl -m "u:$VUID:rw" "$SINK_SOCK"
-  fi
+    # the helpers' uid: through $W into $H only, where QEMU's uid and the caller may use what
+    # the helpers make (sockets, FIFOs, logs) by the default ACL
+    mkdir "$H"; chmod 0700 "$H"
+    setfacl -m "u:$HUID:x" "$W"
+    setfacl -m "u:$HUID:rwx,u:$VUID:rwx,d:u:$HUID:rwx,d:u:$VUID:rwx,d:u:$U:rwx,m::rwx,d:m::rwx" "$H"
+    # the sink's slot socket: made by the sink's QEMU (its own uid when the pool has one), so
+    # the grant goes through the mapping and on the socket itself, never through a link
+    if [ -n "${SINK_SOCK:-}" ]; then
+      [ -S "$SINK_SOCK" ] || { echo "NET=sink needs SINK_SOCK (a sink slot socket)" >&2; exit 2; }
+      sock_acl "u:$SLOT:rw" "$SINK_SOCK" || exit 2
+    fi
+  else mkdir "$H"; fi
   # per-run overlays on the read-only templates (never written): the seasoned disks, or with
   # SNAP=1 the disks of the snapshot (taken by "own-qemu.sh snapshot" on a booted, idle phone)
   if [ "${SNAP:-0}" = 1 ]; then
-    [ -f "$VB/snap/vm.mig" ] || { echo "no snapshot in $VB/snap (own-qemu.sh snapshot)" >&2; exit 2; }
     local d; for d in os persistent sdcard; do qemu-img create -q -f qcow2 -b "$VB/snap/$d.qcow2" -F qcow2 "$W/$d.qcow2"; done
     cp "$VB/snap/pflash.img" "$VB/snap/pstore" "$VB/snap/access-kregistry" "$VB/snap/hwcomposer-pmem" "$W/"
   else
@@ -140,23 +199,23 @@ start() {
     cp "$VB/pflash.img" "$W/pflash.img"
     for f in pstore access-kregistry hwcomposer-pmem; do truncate -s 2M "$W/$f"; done
   fi
-  for f in kernel.log logcat.log serial.log console.log wifi.pcap qemu.out; do : > "$W/$f"; done
+  for f in kernel.log logcat.log serial.log wifi.pcap qemu.out; do : > "$W/$f"; done
   grant "$W"/*.qcow2 "$W/pflash.img" "$W/pstore" "$W/access-kregistry" "$W/hwcomposer-pmem" \
     "$W/kernel.log" "$W/logcat.log" "$W/serial.log" "$W/wifi.pcap"
   local cons=() i
   cons+=(-chardev "file,id=hvc0,path=$W/kernel.log" -device virtconsole,bus=virtio-serial.0,chardev=hvc0)
   # hvc1 = the console shell: tools/conrelay.py keeps it connected from the start (an unconnected
-  # socket gives the shell end-of-file and it exits); commands go to $W/console.sock
-  helper python3 -I "$HERE/tools/conrelay.py" "$W/console-guest.sock" "$W/console.sock" "$W/console.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/conrelay.pid"
-  wait_for "$W/console-guest.sock" && grant "$W/console-guest.sock"
-  cons+=(-chardev "socket,id=hvc1,path=$W/console-guest.sock,server=off" -device virtconsole,bus=virtio-serial.0,chardev=hvc1)
+  # socket gives the shell end-of-file and it exits); commands go to $H/console.sock
+  helper python3 -I "$HERE/tools/conrelay.py" "$H/console-guest.sock" "$H/console.sock" "$H/console.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/conrelay.pid"
+  wait_for "$H/console-guest.sock" || exit 1
+  cons+=(-chardev "socket,id=hvc1,path=$H/console-guest.sock,server=off" -device virtconsole,bus=virtio-serial.0,chardev=hvc1)
   # hvc18/19 = sensors control/data: Cuttlefish's sensors_simulator answers (tools/sensors-sim.py)
   # Cuttlefish's host tools (sensors, modem, vsock) read its instance config and log into the
   # instance dir named there: a copy with those paths moved into the run dir and the host package
   local cfg="${CF_CONFIG:-$VB/state/work/cuttlefish/assembly/cuttlefish_config.json}"
   if [ -n "${CF_HOST:-}" ] && [ -f "$cfg" ]; then
-    sed -E "s#/var/tmp/cvd/[0-9]+/[0-9]+/artifacts/host_tools#$CF_HOST#g; s#/var/tmp/cvd/[0-9]+/[0-9]+/home#$W/cfhome#g; s#\"/work/#\"$W/cfhome/#g" "$cfg" > "$W/cuttlefish_config.json"
-    mkdir -p "$W/cfhome/cuttlefish/instances/cvd-1/logs" "$W/cfhome/cuttlefish/instances/cvd-1/internal"
+    sed -E "s#/var/tmp/cvd/[0-9]+/[0-9]+/artifacts/host_tools#$CF_HOST#g; s#/var/tmp/cvd/[0-9]+/[0-9]+/home#$H/cfhome#g; s#\"/work/#\"$H/cfhome/#g" "$cfg" > "$H/cuttlefish_config.json"
+    mkdir -p "$H/cfhome/cuttlefish/instances/cvd-1/logs" "$H/cfhome/cuttlefish/instances/cvd-1/internal"
   fi
   # MOBILE=1: the mobile link. RIL -> vsock host port 9600 -> vhost_device_vsock (user space,
   # Cuttlefish's) -> Unix socket vm.vsock_9600 -> modem_simulator; both jailed like the others
@@ -165,33 +224,35 @@ start() {
     [ -x "${CF_HOST:-}/bin/vhost_device_vsock" ] && [ -x "$CF_HOST/bin/modem_simulator" ] || { echo "MOBILE=1 needs CF_HOST (vhost_device_vsock, modem_simulator)" >&2; exit 2; }
     # the SIM profile and the modem's state, as assembled into the instance dir
     local f; for f in iccprofile_for_sim0.xml modem_nvram.json; do
-      [ -f "$VB/state/work/cuttlefish/instances/cvd-1/$f" ] && cp "$VB/state/work/cuttlefish/instances/cvd-1/$f" "$W/cfhome/cuttlefish/instances/cvd-1/"; done
-    helper python3 -I "$HERE/tools/modem-sim.py" "$CF_HOST/bin/modem_simulator" "$W/vm.vsock" 9600 </dev/null >>"$W/modem.log" 2>&1 & echo $! > "$RUN/modem.pid"
-    wait_for "$W/vm.vsock_9600" || exit 1
-    helper "$CF_HOST/bin/vhost_device_vsock" --vm "guest-cid=3,socket=$W/vhost-vsock.sock,uds-path=$W/vm.vsock" </dev/null >>"$W/vsock.log" 2>&1 & echo $! > "$RUN/vsock.pid"
-    wait_for "$W/vhost-vsock.sock" && grant "$W/vhost-vsock.sock"
+      [ -f "$VB/state/work/cuttlefish/instances/cvd-1/$f" ] && cp "$VB/state/work/cuttlefish/instances/cvd-1/$f" "$H/cfhome/cuttlefish/instances/cvd-1/"; done
+    # copies carry their source's mode into the ACL mask: the helpers' uid writes the modem state
+    [ "$JAIL" = 1 ] && setfacl -R -m "u:$HUID:rwX,m::rwX" "$H/cfhome" "$H/cuttlefish_config.json"
+    helper python3 -I "$HERE/tools/modem-sim.py" "$CF_HOST/bin/modem_simulator" "$H/vm.vsock" 9600 </dev/null >>"$W/modem.log" 2>&1 & echo $! > "$RUN/modem.pid"
+    wait_for "$H/vm.vsock_9600" || exit 1
+    helper "$CF_HOST/bin/vhost_device_vsock" --vm "guest-cid=3,socket=$H/vhost-vsock.sock,uds-path=$H/vm.vsock" </dev/null >>"$W/vsock.log" 2>&1 & echo $! > "$RUN/vsock.pid"
+    wait_for "$H/vhost-vsock.sock" || exit 1
     # vhost-user vsock blocks migration: a snapshot is taken without the device (snapshot unplugs
     # it) and a restore plugs it in again after "cont" (the guest's RIL reconnects); a fixed slot
     # (1e.0), so the other devices keep their PCI addresses (the snapshot's RAM blocks are named
     # after them)
-    vsock=(-chardev "socket,id=char_vsock,path=$W/vhost-vsock.sock")
+    vsock=(-chardev "socket,id=char_vsock,path=$H/vhost-vsock.sock")
     [ "${SNAP:-0}" = 1 ] || vsock+=(-device vhost-user-vsock-pci-non-transitional,chardev=char_vsock,id=vsock0,addr=1e.0)
   fi
   local sim="${CF_HOST:-}/bin/sensors_simulator"
-  if [ -x "$sim" ] && [ -f "$W/cuttlefish_config.json" ]; then
-    if [ "$JAIL" = 1 ]; then helper python3 -I "$HERE/tools/sensors-sim.py" "$sim" "$W/sensors" > "$W/sensors.log" 2>&1 & echo $! > "$RUN/sensors.pid"
-    else CUTTLEFISH_CONFIG_FILE="$W/cuttlefish_config.json" CUTTLEFISH_INSTANCE=1 \
-           python3 -I "$HERE/tools/sensors-sim.py" "$sim" "$W/sensors" > "$W/sensors.log" 2>&1 & echo $! > "$RUN/sensors.pid"; fi
-    wait_for "$W/sensors_data.out" && grant "$W"/sensors_*.in "$W"/sensors_*.out
+  if [ -x "$sim" ] && [ -f "$H/cuttlefish_config.json" ]; then
+    if [ "$JAIL" = 1 ]; then helper python3 -I "$HERE/tools/sensors-sim.py" "$sim" "$H/sensors" > "$W/sensors.log" 2>&1 & echo $! > "$RUN/sensors.pid"
+    else CUTTLEFISH_CONFIG_FILE="$H/cuttlefish_config.json" CUTTLEFISH_INSTANCE=1 \
+           python3 -I "$HERE/tools/sensors-sim.py" "$sim" "$H/sensors" > "$W/sensors.log" 2>&1 & echo $! > "$RUN/sensors.pid"; fi
+    wait_for "$H/sensors_data.out" || exit 1
   fi
   cons+=(-chardev "file,id=hvc2,path=$W/logcat.log" -device virtconsole,bus=virtio-serial.0,chardev=hvc2)
   # hvc10 = oemlock (U-Boot's AVB asks whether the device is locked): tools/oemlock.py answers
-  helper python3 -I "$HERE/tools/oemlock.py" "$W/oemlock.sock" "$W/oemlock.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/oemlock.pid"
-  wait_for "$W/oemlock.sock" && grant "$W/oemlock.sock"
+  helper python3 -I "$HERE/tools/oemlock.py" "$H/oemlock.sock" "$H/oemlock.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/oemlock.pid"
+  wait_for "$H/oemlock.sock" || exit 1
   for i in $(seq 3 30); do
-    if [ "$i" = 10 ]; then cons+=(-chardev "socket,id=hvc10,path=$W/oemlock.sock,server=off" -device virtconsole,bus=virtio-serial.0,chardev=hvc10)
-    elif [ "$i" = 18 ] && [ -p "$W/sensors_control.in" ]; then cons+=(-chardev "pipe,id=hvc18,path=$W/sensors_control" -device virtconsole,bus=virtio-serial.0,chardev=hvc18)
-    elif [ "$i" = 19 ] && [ -p "$W/sensors_data.in" ]; then cons+=(-chardev "pipe,id=hvc19,path=$W/sensors_data" -device virtconsole,bus=virtio-serial.0,chardev=hvc19)
+    if [ "$i" = 10 ]; then cons+=(-chardev "socket,id=hvc10,path=$H/oemlock.sock,server=off" -device virtconsole,bus=virtio-serial.0,chardev=hvc10)
+    elif [ "$i" = 18 ] && [ -p "$H/sensors_control.in" ]; then cons+=(-chardev "pipe,id=hvc18,path=$H/sensors_control" -device virtconsole,bus=virtio-serial.0,chardev=hvc18)
+    elif [ "$i" = 19 ] && [ -p "$H/sensors_data.in" ]; then cons+=(-chardev "pipe,id=hvc19,path=$H/sensors_data" -device virtconsole,bus=virtio-serial.0,chardev=hvc19)
     else cons+=(-chardev "null,id=hvc$i" -device "virtconsole,bus=virtio-serial.0,chardev=hvc$i"); fi
   done
   local net=(-netdev hubport,id=hostnet1,hubid=21) mob=20
@@ -201,14 +262,23 @@ start() {
   net+=(-netdev hubport,id=hostnet0,hubid=$mob)
   if [ "$NET" = sink ]; then
     [ -S "${SINK_SOCK:-}" ] || { echo "NET=sink needs SINK_SOCK (a sink slot socket)" >&2; exit 2; }
-    helper python3 -I "$HERE/tools/dhcp1.py" "$W/dhcp.sock" "$W/q-dhcp.sock" "$W/dhcp.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/dhcp.pid"
-    wait_for "$W/dhcp.sock" && grant "$W/dhcp.sock"
+    helper python3 -I "$HERE/tools/dhcp1.py" "$H/dhcp.sock" "$H/q-dhcp.sock" "$H/dhcp.log" </dev/null >>"$W/helpers.log" 2>&1 & echo $! > "$RUN/dhcp.pid"
+    wait_for "$H/dhcp.sock" || exit 1
     net+=(-netdev hubport,id=hostnet2,hubid=7
           -netdev "stream,id=sinkn,server=off,addr.type=unix,addr.path=$SINK_SOCK" -netdev hubport,id=hpsink,hubid=7,netdev=sinkn
-          -netdev "dgram,id=dhcpn,local.type=unix,local.path=$W/q-dhcp.sock,remote.type=unix,remote.path=$W/dhcp.sock" -netdev hubport,id=hpdhcp,hubid=7,netdev=dhcpn
+          -netdev "dgram,id=dhcpn,local.type=unix,local.path=$H/q-dhcp.sock,remote.type=unix,remote.path=$H/dhcp.sock" -netdev hubport,id=hpdhcp,hubid=7,netdev=dhcpn
           -object "filter-dump,id=fd2,netdev=hostnet2,file=$W/wifi.pcap")
   else net+=(-netdev hubport,id=hostnet2,hubid=22); fi
-  local cpu=host; [ "$JAIL" = 1 ] && cpu=host,vmx=off,svm=off   # the guest gets no VT-x of its own
+  # The machine. Review of 19 Dec 2026 (S4): every emulated device is code in the QEMU process
+  # that the guest can drive. Taken out, because the phone works without them (measured: boot,
+  # LTE, Wi-Fi, all analysis phases): the AC97 sound card and the xHCI USB controller (both
+  # emulated legacy hardware with a long list of past CVEs; no audio back end and no USB device
+  # were attached), the balloon, and the virtio mouse and keyboard (no input ever came from the
+  # host; the analysis injects key events inside the guest). The guest also gets no PMU (as the
+  # Linux sample VM: KVM's PMU emulation is host kernel attack surface and a side-channel
+  # tool). Every device has a fixed PCI address, so the guest's names (boot_devices 04.0 and
+  # 05.0, eth0..eth2) do not depend on what is plugged in or left out.
+  local cpu=host; [ "$JAIL" = 1 ] && cpu=host,vmx=off,svm=off,pmu=off   # no VT-x of its own, no PMU
   # shellcheck disable=SC2054
   local args=(-name guest=filia-android,debug-threads=on
     -machine pc,nvdimm=on,usb=off,dump-guest-core=off,memory-backend=vm_ram -accel kvm -cpu "$cpu"
@@ -218,21 +288,18 @@ start() {
     -chardev "socket,id=mon,path=$W/qmp.sock,server=on,wait=off" -mon chardev=mon,mode=control
     -device virtio-gpu-pci,id=gpu0,addr=02.0,xres=720,yres=1348
     -chardev "file,id=serial0,path=$W/serial.log" -serial chardev:serial0
-    -device virtio-serial-pci-non-transitional,max_ports=31,id=virtio-serial "${cons[@]}"
-    -drive "if=none,id=d0,file=$W/os.qcow2,format=qcow2,cache=unsafe" -device virtio-blk-pci-non-transitional,drive=d0,id=virtio-disk0,bootindex=1
-    -drive "if=none,id=d1,file=$W/persistent.qcow2,format=qcow2,cache=unsafe" -device virtio-blk-pci-non-transitional,drive=d1,id=virtio-disk1
-    -drive "if=none,id=d2,file=$W/sdcard.qcow2,format=qcow2,cache=unsafe" -device virtio-blk-pci-non-transitional,drive=d2,id=virtio-disk2
+    -device virtio-serial-pci-non-transitional,max_ports=31,id=virtio-serial,addr=03.0 "${cons[@]}"
+    -drive "if=none,id=d0,file=$W/os.qcow2,format=qcow2,cache=unsafe" -device virtio-blk-pci-non-transitional,drive=d0,id=virtio-disk0,bootindex=1,addr=04.0
+    -drive "if=none,id=d1,file=$W/persistent.qcow2,format=qcow2,cache=unsafe" -device virtio-blk-pci-non-transitional,drive=d1,id=virtio-disk1,addr=05.0
+    -drive "if=none,id=d2,file=$W/sdcard.qcow2,format=qcow2,cache=unsafe" -device virtio-blk-pci-non-transitional,drive=d2,id=virtio-disk2,addr=06.0
     -object "memory-backend-file,id=objpmem0,share=on,mem-path=$W/pstore,size=2097152" -device nvdimm,memdev=objpmem0,id=ramoops
-    -object "memory-backend-file,id=objpmem1,share=on,mem-path=$W/access-kregistry,size=2097152" -device virtio-pmem-pci,disable-legacy=on,memdev=objpmem1,id=pmem0
-    -object "memory-backend-file,id=objpmem2,share=on,mem-path=$W/hwcomposer-pmem,size=2097152" -device virtio-pmem-pci,disable-legacy=on,memdev=objpmem2,id=pmem1
-    -object rng-random,id=objrng0,filename=/dev/urandom -device virtio-rng-pci-non-transitional,rng=objrng0,id=rng0,max-bytes=1024,period=2000
-    -device virtio-mouse-pci,disable-legacy=on -device virtio-keyboard-pci,disable-legacy=on
-    -device virtio-balloon-pci-non-transitional,id=balloon0
+    -object "memory-backend-file,id=objpmem1,share=on,mem-path=$W/access-kregistry,size=2097152" -device virtio-pmem-pci,disable-legacy=on,memdev=objpmem1,id=pmem0,addr=07.0
+    -object "memory-backend-file,id=objpmem2,share=on,mem-path=$W/hwcomposer-pmem,size=2097152" -device virtio-pmem-pci,disable-legacy=on,memdev=objpmem2,id=pmem1,addr=08.0
+    -object rng-random,id=objrng0,filename=/dev/urandom -device virtio-rng-pci-non-transitional,rng=objrng0,id=rng0,max-bytes=1024,period=2000,addr=09.0
     "${net[@]}" "${vsock[@]}"
-    -device virtio-net-pci-non-transitional,netdev=hostnet0,id=net0,mac=00:1a:11:e0:cf:00
-    -device virtio-net-pci-non-transitional,netdev=hostnet1,id=net1,mac=00:1a:11:e1:cf:00
-    -device virtio-net-pci-non-transitional,netdev=hostnet2,id=net2,mac=00:1a:11:e2:cf:00
-    -device AC97,audiodev=audio_none -audiodev driver=none,id=audio_none -device qemu-xhci,id=xhci
+    -device virtio-net-pci-non-transitional,netdev=hostnet0,id=net0,mac=00:1a:11:e0:cf:00,addr=0d.0
+    -device virtio-net-pci-non-transitional,netdev=hostnet1,id=net1,mac=00:1a:11:e1:cf:00,addr=0e.0
+    -device virtio-net-pci-non-transitional,netdev=hostnet2,id=net2,mac=00:1a:11:e2:cf:00,addr=0f.0
     -drive "if=pflash,format=raw,readonly=on,file=$VB/bootloader.qemu" -drive "if=pflash,format=raw,file=$W/pflash.img")
   [ -n "${QEMU_SHARE:-}" ] && args+=(-L "$QEMU_SHARE")
   # the tool disk: FILia's tools (in-guest analysis, helper) and, with SAMPLE, the file to open; a
@@ -242,7 +309,14 @@ start() {
   cp "$HERE/tools/android-analyze.sh" "$RUN/sample.d/.filia/analyze.sh"
   local dex="${HELPER_DEX:-$HERE/tools/filia-helper.dex}"
   [ -f "$dex" ] && cp "$dex" "$RUN/sample.d/.filia/helper.dex"
-  [ -n "${SAMPLE:-}" ] && cp "$SAMPLE" "$RUN/sample.d/"
+  # The sample's name is the attacker's (rule 10): it would reach the guest's root shell inside
+  # quotes (analyze, android-analyze.sh) and this terminal. In the guest the file is called
+  # "sample" plus its extension reduced to [a-z0-9] (the analysis picks the MIME type by it).
+  if [ -n "${SAMPLE:-}" ]; then
+    [ -f "$SAMPLE" ] || { printf 'not a regular file: %s\n' "$SAMPLE" | cat -v >&2; exit 2; }
+    local ext; ext=$(printf '%s' "${SAMPLE##*/}" | tr -d '\n' | sed -n 's/.*\.\([A-Za-z0-9]\{1,8\}\)$/\1/p' | tr 'A-Z' 'a-z')
+    cp -- "$SAMPLE" "$RUN/sample.d/sample${ext:+.$ext}"; : > "$RUN/has-sample"
+  fi
   local sz; sz=$(( $(du -sb "$RUN/sample.d" | cut -f1) * 2 / 1048576 + 16 ))
   mkfs.ext4 -q -F -L filia-sample -O ^has_journal -d "$RUN/sample.d" "$W/sample.ext4" "${sz}M"
   chmod 0444 "$W/sample.ext4"; [ "$JAIL" = 1 ] && setfacl -m "u:$VUID:r" "$W/sample.ext4"
@@ -250,11 +324,12 @@ start() {
   printf '%q ' "$QEMU" "${args[@]}" > "$RUN/cmdline.txt"
   local t0; t0=$(date +%s.%N)
   ( run_qemu "${args[@]}" ) > "$W/qemu.out" 2>&1 & echo $! > "$RUN/qemu.pid"
-  # the sockets QEMU creates belong to the VM uid: the caller (QMP, the DHCP responder) gets rw by
-  # ACL, set as namespace root over the subordinate range (vmlib's mapped); nobody else does
+  # the sockets QEMU creates belong to the VM uid: the caller gets rw on QMP and the helpers' uid
+  # on the DHCP responder's return socket, by ACL set as namespace root over the subordinate
+  # range (vmlib's sock_acl: on the socket itself, never through a link); nobody else does
   if [ "$JAIL" = 1 ]; then
-    local sk; for sk in qmp.sock $([ "$NET" = sink ] && echo q-dhcp.sock); do
-      wait_for "$W/$sk" && mapped setfacl -m "u:0:rw" "$W/$sk"; done
+    wait_for "$W/qmp.sock" && sock_acl "u:0:rw" "$W/qmp.sock"
+    [ "$NET" = sink ] && wait_for "$H/q-dhcp.sock" && sock_acl "u:$HSLOT:rw,u:0:rw" "$H/q-dhcp.sock"
   fi
   # a phone has no Ethernet: the third card (eth1, a dead hub port) gets its link down, or
   # Android shows an Ethernet network as connected
@@ -266,7 +341,12 @@ start() {
       "{\"execute\":\"migrate-incoming\",\"arguments\":{\"uri\":\"file:$VB/snap/vm.mig\"}}" \
       wait-migration '{"execute":"cont"}' 2>&1) || { echo "restore failed: $m" >&2; cat -v "$W/qemu.out" >&2; exit 1; }
     # identical runs are a fingerprint: fresh entropy for the guest's pool and the current time
-    # (virtio-rng keeps feeding host entropy as well)
+    # (virtio-rng keeps feeding host entropy as well). Review of 19 Dec 2026 (S5): this reaches
+    # the kernel's input pool at once, but its generator (CRNG) takes it up only at its next
+    # reseed, up to 60 s later; until then restored phones draw related random numbers. The
+    # clean fix is a VM generation ID (QEMU -device vmgenid: the kernel reseeds at once when it
+    # changes), but this guest kernel (android17 6.18 GKI) has no CONFIG_VMGENID: tried, the
+    # device appears (QEMUVGID) and no driver binds. Open: RNDRESEEDCRNG from the helper.
     "$0" sh "echo $(head -c 256 /dev/urandom | od -An -tx1 | tr -d ' \n') | xxd -r -p > /dev/urandom; date @$(date +%s) >/dev/null" >/dev/null 2>&1
   fi
   # boot completed = sys.boot_completed over the console (no Cuttlefish kernel-log monitor)
@@ -286,7 +366,7 @@ start() {
     python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" \
       "{\"execute\":\"blockdev-add\",\"arguments\":{\"driver\":\"raw\",\"node-name\":\"sample\",\"read-only\":true,\"file\":{\"driver\":\"file\",\"filename\":\"$W/sample.ext4\",\"read-only\":true}}}" \
       '{"execute":"device_add","arguments":{"driver":"virtio-blk-pci-non-transitional","drive":"sample","id":"virtio-disk3"}}' >/dev/null \
-      && echo "tool disk plugged$([ -n "${SAMPLE:-}" ] && echo " (sample: ${SAMPLE##*/})")" || echo "tool disk hot-plug failed" >&2
+      && echo "tool disk plugged$([ -n "${SAMPLE:-}" ] && printf ' (sample: %s)' "${SAMPLE##*/}" | cat -v)" || echo "tool disk hot-plug failed" >&2
   fi
 }
 
@@ -296,7 +376,7 @@ start() {
 sh_() {
   # the console parser reads guest output: jailed like the other helpers when a jail is set up
   local j=(); [ "$JAIL" = 1 ] && [ -f "$RUN/deny.bpf" ] && j=(helper)
-  "${j[@]}" python3 -I - "$W/console.sock" "$*" <<'PY'
+  "${j[@]}" python3 -I - "$H/console.sock" "$*" <<'PY'
 import re, socket, sys, time, uuid
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(1)
 tag = uuid.uuid4().hex[:8]
@@ -308,13 +388,24 @@ env = "while read -r e k v; do [ \"$e\" = export ] && export \"$k=$v\"; done < /
 # a newline before the end marker (output without a final newline would hide the marker, and the
 # reader waited for its timeout); exactly that newline is removed again below
 s.sendall(f"\necho B{tag}E; su 0 sh -c '{env}{cmd}' 2>&1; r=$?; echo; echo E{tag}-$r\n".encode())
-buf = b""; t = time.time(); end = None
+# The guest decides how much it prints: this reader keeps at most LIMIT bytes (review of 19 Dec
+# 2026, S6: it grew without bound for up to 10 minutes and searched the whole buffer after
+# every read). A command that prints more is cut and reported, never silently.
+LIMIT = 16 << 20
+buf = b""; t = time.time(); end = None; txt = ""
 while time.time() - t < 600:
     try:
         d = s.recv(65536)
-        if d: buf += d
     except socket.timeout:
-        pass
+        continue
+    if not d:
+        break
+    buf += d
+    if len(buf) > LIMIT:
+        sys.stdout.write("GUARD console-output-limit: the command printed more than 16 MiB; cut\n")
+        sys.exit(125)
+    if f"E{tag}-".encode() not in buf[-(len(d) + 64):]:
+        continue
     txt = buf.decode("latin-1").replace("\r", "")
     end = re.search(rf"(?m)^E{tag}-(\d+)$", txt)
     if end:
@@ -347,6 +438,11 @@ for c in ({"execute":"qmp_capabilities"},{"execute":"quit"}): s.sendall(json.dum
 # and keep the disks of that moment as read-only templates in $VB/snap (SNAP=1 start restores)
 snapshot() {
   local t0; t0=$(date +%s.%N)
+  # A snapshot becomes the template of every later run. One taken after a sample was in the
+  # guest would carry whatever that sample did into all of them, and its disks would be read
+  # here (qemu-img rebase) after a possibly hostile guest and QEMU wrote them: refused (review
+  # of 19 Dec 2026, S7). Take snapshots from a start without SAMPLE.
+  [ ! -e "$RUN/has-sample" ] || { echo "snapshot: this run got a sample: refused (start without SAMPLE)" >&2; exit 2; }
   # the tool disk is plugged per run, never part of a snapshot
   if python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"query-block"}' | grep -q '"sample"'; then
     python3 -I "$HERE/tools/qmp.py" "$W/qmp.sock" '{"execute":"device_del","arguments":{"id":"virtio-disk3"}}' >/dev/null
@@ -374,11 +470,12 @@ snapshot() {
     b=${d#*:}; d=${d%%:*}
     qemu-img rebase -q -f qcow2 -b "$VB/$b" -F raw "$VB/snap.new/$d.qcow2" || { echo "snapshot: rebase of $d failed: not saved" >&2; exit 1; }
   done
-  { echo "snapshot $(date -u +%FT%TZ) NET=$NET CPUS=$CPUS MEM=$MEM QEMU=$QEMU"; } > "$VB/snap.new/SNAP.txt"
+  { echo "snapshot $(date -u +%FT%TZ) NET=$NET CPUS=$CPUS MEM=$MEM QEMU=$QEMU"
+    echo "devset=$DEVSET qemu=$("$QEMU" --version | head -1)"; } > "$VB/snap.new/SNAP.txt"
   # templates belong to the caller and are read-only: no VM uid may change them (runs also get
   # them read-only in the jail); the RAM file was written by the VM uid
   if [ "$JAIL" = 1 ]; then mapped chown 0:0 "$VB/snap.new/vm.mig" || { echo "snapshot: cannot take over vm.mig (quota?): not saved" >&2; exit 1; }; fi
-  (cd "$VB/snap.new" && sha256sum vm.mig os.qcow2 persistent.qcow2 sdcard.qcow2 pflash.img pstore access-kregistry hwcomposer-pmem > SHA256SUMS) \
+  (cd "$VB/snap.new" && sha256sum SNAP.txt vm.mig os.qcow2 persistent.qcow2 sdcard.qcow2 pflash.img pstore access-kregistry hwcomposer-pmem > SHA256SUMS) \
     || { echo "snapshot: hashing failed: not saved" >&2; exit 1; }
   setfacl -b "$VB/snap.new"/*; chmod 0444 "$VB/snap.new"/*; chmod 0755 "$VB/snap.new"
   rm -rf "$VB/snap"; mv "$VB/snap.new" "$VB/snap"
@@ -397,9 +494,11 @@ deliver() {
 # analyze: deliver the sample, then the in-guest analysis (tools/android-analyze.sh: scan,
 # thumbnail, VIEW, helper; readers per phase), one console call per file
 analyze() {
-  local p; for p in $(deliver); do
-    case $p in /storage/emulated/0/Download/*) sh_ "sh /data/local/tmp/filia-analyze.sh '$p'" ;; tools) ;; *) echo "$p" ;; esac
-  done
+  # what "deliver" printed came from the guest: only a plain path goes back into its root shell
+  local p; set -f; for p in $(deliver); do
+    if [[ $p =~ ^/storage/emulated/0/Download/[A-Za-z0-9._-]+$ ]]; then sh_ "sh /data/local/tmp/filia-analyze.sh '$p'"
+    elif [ "$p" != tools ]; then echo "$p"; fi
+  done; set +f
 }
 wifi() {
   sh_ 'p=$(getprop ro.vendor.virtwifi.port); [ -e /sys/class/net/wlan0 ] || /apex/com.google.cf.wifi/bin/setup_wifi --interface=$p >/dev/null 2>&1

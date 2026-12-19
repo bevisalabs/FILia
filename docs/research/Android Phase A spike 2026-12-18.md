@@ -616,3 +616,68 @@ was then missing from `SHA256SUMS`); the console reader prints a newline before 
 | analysis (scan, thumbnail, VIEW, helper) | 15–25 s |
 | total per file incl. stop | 23–31 s |
 | first run of a batch: template hash check | + ≈ 60 s |
+
+## 18. Review of security and performance (19 Dec 2026): what changed, what remains
+
+An independent review of both sandboxes, with its changes in the same pull request. The full text
+(threat model, every finding with its test, root commands):
+[Fable review 2026-12-19 – sandbox security and performance](Fable%20review%202026-12-19%20%E2%80%93%20sandbox%20security%20and%20performance.md).
+For the own launcher:
+
+**The host's QEMU, with `-sandbox`.** QEMU 11.1.4 on the host now has `virtio-gpu-pci`; the phone
+boots, snapshots and restores on it. `Seccomp_filters: 2` on the QEMU process (FILia's filter and
+QEMU's own; before 1). `QEMU=`, `QEMU_SHARE=` and `ALLOW_NO_QEMU_SANDBOX=1` are no longer part of
+the test set-up; `CF_HOST` supplies only `sensors_simulator`, `modem_simulator` and
+`vhost_device_vsock`.
+
+**The helpers' jail.** Measured before: all six helpers ran as the caller (uid 1000, with its
+groups `docker` and `wheel`), in no cgroup, without a time limit, with the whole run folder
+writable (QEMU's overlays and QMP socket). Now:
+
+| layer | helpers (console relay and client, oemlock, DHCP, sensors, modem, vsock) |
+|---|---|
+| uid | a subordinate uid of their own: `HSLOT` = `SLOT` + 1000 (101039 for slot 40); no groups |
+| resources | one systemd scope each: 256 MiB, swap 0, 64 tasks, one CPU; peak measured 3–9 MiB |
+| time | `timeout -s KILL $RUN_LIMIT`, as the VM |
+| files | only `$RUN/vm/h` (sockets, FIFOs, their logs, the Cuttlefish instance folder); as that uid: `$RUN/vm`, `qmp.sock`, `os.qcow2` "Permission denied" |
+| unchanged | bubblewrap without network, no capabilities, `no_new_privs`, FILia's filter (extended, section below) |
+
+**A smaller machine** (`devset=2`). Removed: AC97, qemu-xhci, virtio-balloon, virtio mouse and
+keyboard; `pmu=off`; every device at a fixed PCI address (serial 03, disks 04–06, pmem 07–08, rng
+09, sample disk 0a, cards 0d–0f, vsock 1e). Boot 45.4 s (before 44–46.5 s); SIM `LOADED`, LTE,
+Wi-Fi with a lease, no Ethernet, no sound card (the guest's audio HAL is the software example
+HAL), no crash, no tombstone. A snapshot records `devset` and the QEMU version; `SNAP=1 start`
+refuses another machine's snapshot with a clear message, so **the snapshot of section 16/17
+(Cuttlefish QEMU, old device set) must be taken anew** with this launcher.
+
+**Inputs the guest or the sample chooses.** The sample is `sample.<ext>` in the guest (a name
+with quotes ran as root in the guest's shell; escape bytes reached the terminal); `analyze`
+passes only plain paths back; the oemlock responder refuses payloads over 64 bytes (before: up to
+4 GiB collected in memory), the console log stops at 64 MiB, the console client at 16 MiB with a
+`GUARD console-output-limit` line, the DHCP responder survives malformed frames (a zero-length
+message-type option ended it), QMP answers are bounded.
+
+**Snapshot and templates.** `snapshot` refuses a run that got a sample; `SNAP.txt` is in
+`SHA256SUMS`. Templates and snapshot must be the caller's alone on every start; hashes in
+parallel, then a stamp (`~/.local/state/filia/checked`). The sink for the phone runs under its
+own uid (`sock_acl` grants its socket; no `SINK_UIDSLOT=` any more).
+
+| per file, phone variant, jailed, nested, host QEMU | before (section 17) | now |
+|---|---|---|
+| first start of a batch | 67.7 s (≈ 60 s hashing) | 6.3 s once the templates carry a stamp |
+| restore until `boot_completed` | 4.2–4.4 s | 4.4–4.7 s |
+| `start` in a batch | 5.3–5.6 s | 6.3–6.5 s (the helpers' scopes and uid switches) |
+| analysis PDF / MP4 / MP3 | 15.6 / 23.5 / 23.0 s | 15.1 / 23.5 / 22.5 s, same readers and helper lines |
+| total per file incl. stop, PDF / MP4 / MP3 | 22.4 / 30.5 / 29.9 s | 23.0 / 31.3 / 30.5 s |
+| memory: VM after an analysis / each helper | 2.5 GiB of 4.75 GiB / not capped | 2.6 GiB of 4.75 GiB / 3–9 MiB of 256 MiB |
+
+**Remains** (review S5, S12, S15–S17, P2): the guest's random generator is reseeded only within
+60 s after a restore (the host's bytes reach the input pool at once; a VM generation ID was tried:
+the device appears as `QEMUVGID`, the GKI kernel has no driver) and all runs share zygote's
+layout: a helper mode calling `RNDRESEEDCRNG`, and a new snapshot per batch; the 28 unused console
+ports, `hpet`, `vmport` and the PIIX IDE of the `pc` machine; overlays in RAM under the VM's
+memory cap (a large sample can end the run by OOM; reasoned, not tested): the run folder on a
+real disk for large samples (restore from disk measured: 4.5 s); `/dev/shm` with a user quota can
+refuse the snapshot's RAM file after the VM was stopped; `stop` matches command lines; the
+in-guest phases dominate the time per file (quiet windows of at least 2 s per phase).
+`JAIL=0` was not re-tested.

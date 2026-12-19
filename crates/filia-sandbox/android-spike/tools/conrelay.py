@@ -2,7 +2,10 @@
 """Console relay for the own launcher: QEMU connects the guest's console (hvc1, the userdebug
 shell started by init because of androidboot.console=hvc1) to GUEST_SOCK at start, so the shell
 never sees end-of-file; command clients connect to CTL_SOCK one at a time and get the console's
-output while connected. Everything the console prints is also appended to LOG.
+output while connected. Everything the console prints is also appended to LOG, up to LOG_MAX
+bytes: the guest decides how much it prints and the log is in RAM (tmpfs), so an unbounded log
+let a guest fill the host's memory (review of 19 Dec 2026, S6). After that one marker line is
+written and the log stops; the relay goes on.
 Usage: conrelay.py GUEST_SOCK CTL_SOCK LOG
 """
 import os, select, socket, sys
@@ -17,6 +20,8 @@ gs = socket.socket(socket.AF_UNIX); gs.bind(gpath); gs.listen(1)
 cs = socket.socket(socket.AF_UNIX); cs.bind(cpath); cs.listen(4)
 guest = client = None
 lf = open(log, "ab", buffering=0)
+LOG_MAX = 64 << 20
+logged = 0
 while True:
     rd = [s for s in (gs, cs, guest, client) if s is not None]
     for s in select.select(rd, [], [])[0]:
@@ -30,7 +35,9 @@ while True:
             d = guest.recv(65536)
             if not d:
                 guest.close(); guest = None; continue
-            lf.write(d)
+            if logged <= LOG_MAX:
+                logged += len(d)
+                lf.write(d if logged <= LOG_MAX else b"\n[conrelay: log limit reached, console output no longer logged]\n")
             if client is not None:
                 try:
                     client.sendall(d)
@@ -44,4 +51,7 @@ while True:
             if not d:
                 client.close(); client = None; continue
             if guest is not None:
-                guest.sendall(d)
+                try:
+                    guest.sendall(d)
+                except OSError:
+                    guest.close(); guest = None

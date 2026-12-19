@@ -10,6 +10,7 @@ import socket
 import sys
 import time
 
+MAX_LINE = 8 << 20
 sock = socket.socket(socket.AF_UNIX)
 sock.connect(sys.argv[1])
 f = sock.makefile("rwb", buffering=0)
@@ -17,9 +18,13 @@ f = sock.makefile("rwb", buffering=0)
 
 def read():
     while True:
-        line = f.readline()
+        # QEMU's answers are bounded here: a taken-over QEMU must not make this unjailed client
+        # collect an endless line (review of 19 Dec 2026, S6)
+        line = f.readline(MAX_LINE)
         if not line:
             sys.exit("QMP connection closed")
+        if not line.endswith(b"\n"):
+            sys.exit("QMP answer over the line limit: refused")
         msg = json.loads(line)
         if "event" in msg:              # events are not answers
             continue

@@ -155,7 +155,11 @@ NET=sink SINK_SOCK=<sink slot socket> SAMPLE=samples/sample.pdf ./own-qemu.sh st
 ```
 
 Jailed by default (`JAIL=1`: subordinate uid `SLOT`, systemd scope, bubblewrap, seccomp, QEMU
-`-sandbox`; the host's QEMU with `qemu-hw-display-virtio-gpu-pci`). Snapshot start:
+`-sandbox`; the host's QEMU with `qemu-hw-display-virtio-gpu-pci`: leave `QEMU` and `QEMU_SHARE`
+unset, the host package's QEMU has no `-sandbox`). The host helpers run under a second
+subordinate uid (`HSLOT`, default `SLOT` + 1000), each in a systemd scope of its own, and see
+only `$RUN/vm/h`. A snapshot restores only into the machine and QEMU version it was taken with
+(`devset=` in `snap/SNAP.txt`; `start` says so). Snapshot start:
 
 ```sh
 MEM_SLACK=4864 NET=sink SINK_SOCK=... ./own-qemu.sh start && ./own-qemu.sh wifi   # boot once
@@ -166,8 +170,12 @@ SNAP=1 NET=sink SINK_SOCK=... SAMPLE=samples/sample.pdf ./own-qemu.sh start     
 
 The phone variant (mobile + Wi-Fi): season with the modem on (`SEASON=seasoned/phone`, without
 `--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /dev/shm/filia-vb-phone`, then
-`MOBILE=1 NET=sink` with a sink started with `SINK_SAMPLE_IPS=192.168.144.2`. A batch checks the
-templates once (`own-qemu.sh start` does it; then `FILIA_IMG_CHECKED=1` for the rest).
+`MOBILE=1 NET=sink` with a sink started with `SINK_SAMPLE_IPS=192.168.144.2` (under its own uid,
+the default; `SINK_UIDSLOT=` is no longer needed). The templates are hashed once; afterwards a
+stamp of their size, times and inode in `~/.local/state/filia/checked` skips the hashing until
+one of them changes (`FILIA_IMG_RECHECK=1` hashes anyway; ownership and modes are checked on
+every start). `/dev/shm` with a user quota (`usrquota`) can refuse the snapshot's RAM file
+("Disk quota exceeded"): `VB` may be on a real disk, with links to the templates in RAM.
 
 The saved state for the Cuttlefish launcher: `spike.sh season` (default `seasoned/default`), then
 `SEASON_RESTORE=1 ./spike.sh phone`.

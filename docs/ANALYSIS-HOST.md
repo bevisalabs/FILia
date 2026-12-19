@@ -169,7 +169,11 @@ One run, outside in:
 2. **One host uid per VM** (`UIDSLOT`): a user namespace maps the subordinate uid range
    (`newuidmap`); in its own mount namespace the image is bind-mounted read-only into the run's
    work folder; then `setpriv` switches to the VM's uid. No two VMs share a host uid, and the
-   VM's uid has no access to the caller's home.
+   VM's uid has no access to the caller's home. Its only group is `kvm` (the `kvm` line in
+   `/etc/subgid`); without that line it has **no group at all** where `/dev/kvm` is open to
+   everyone, and only on a host with `/dev/kvm` 0660 and no line does it keep the caller's
+   groups, with a warning (review of 19 Dec 2026: before, a missing line always meant the
+   caller's groups, on the test host `docker` and `wheel`).
 3. **bubblewrap:** QEMU in new user, mount, pid, ipc, uts, cgroup and network namespaces, no
    capabilities, `no_new_privs`, a new session, killed with the parent. It sees only the QEMU
    binary, its libraries and `/usr/share/qemu`, `/dev/kvm`, the image and the sample
@@ -177,7 +181,13 @@ One run, outside in:
 4. **FILia's seccomp filter** (`seccomp-deny.py`, loaded by bubblewrap): x86_64 only; no
    io_uring (QEMU falls back to epoll); no new namespaces, mounts, bpf, perf, userfaultfd,
    keyrings, kernel modules, kexec, ptrace or cross-process memory access; sockets `AF_UNIX`
-   only (no netlink, packet, vsock or `AF_ALG`).
+   only (no netlink, packet, vsock or `AF_ALG`). Since the review of 19 Dec 2026 also: no Linux
+   AIO, `execveat`, `kcmp`, `pidfd_getfd`, `process_madvise`, `modify_ldt`, `vmsplice`,
+   page migration, fanotify, `personality`, System V IPC, POSIX message queues, terminal input
+   injection, and **no system call newer than the list** (numbers above 462 answer `ENOSYS`: a
+   deny list must not allow what did not exist when it was written). `vm/jail-selftest.sh`
+   makes 28 such calls inside the jail and compares the errors (half a second, no VM;
+   `host-check.sh` runs it).
 5. **QEMU's own seccomp filter** (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
 6. **A minimal machine:** `microvm` (no PCI, no firmware beyond qboot), no default devices, no
    USB, no display, VT-x hidden; four virtio disks, three virtio consoles and one network card
@@ -222,6 +232,16 @@ One run, outside in:
   The own sink's `net/` and `sock/` follow the same rule. The sockets a sink's QEMU creates are
   `0700` (its uid) and granted by ACL: the control socket to the caller, a slot's socket to the
   one run that uses it.
+* **Templates** (`vmlib.sh check_templates`, the Linux image and the Android templates): on
+  every start the files named in `SHA256SUMS` and their folder must be the caller's and not
+  writable by anyone else (also with `FILIA_IMG_CHECKED=1`, which before checked nothing). The
+  hashes are computed in parallel and, after a successful check, skipped while a stamp of every
+  file's size, times, inode, owner and mode in `~/.local/state/filia/checked` still matches
+  (`FILIA_IMG_RECHECK=1` hashes anyway). `sink-pool.sh start`: 18.1 s before, 2.3 s from the
+  second start on.
+* **ACLs on sockets a VM uid made** go through `vmlib.sh sock_acl`: the path is opened without
+  following links, must be a socket, and the ACL is set on that inode (`setfacl` alone follows a
+  link that a taken-over sink could put in its socket folder).
 * **Lifetime:** the VM chains run in the background and are waited for, so Ctrl-C, a closed
   terminal or `TERM` (the scheduler) stop the sample VM and an own sink at once and remove the
   run folder; if `run-one.sh` is killed outright, each VM's `timeout` gets `TERM` from the
@@ -513,6 +533,24 @@ the parser jail, escaped output on every path, per-run files for the caller and 
 uids only, no VM outliving its run (Ctrl-C, `TERM`, a killed script), an unreadable capture
 reported instead of a silent "no traffic".
 
+From the review of 19 Dec 2026 (security and performance, both sandboxes; the full review with
+every finding, its test and the root commands: [docs/research/Fable review 2026-12-19 – sandbox security and performance.md](research/Fable%20review%202026-12-19%20%E2%80%93%20sandbox%20security%20and%20performance.md)): applied in the scripts: the
+VM processes' groups, the filter's gaps and its self-test, the template check (ownership,
+parallel hashes, stamp), `sock_acl`, the parser jails reusing the run's filter (61 ms → 19 ms
+each), and for Android the helpers' own uid, scopes and folder, the host's QEMU with
+`-sandbox`, the smaller machine, bounded helper inputs, the neutral sample name and the snapshot
+guards (Android report, section 18). Open from it:
+
+| Review item | Plan |
+|---|---|
+| S3: the filter is still a deny list | allow lists per program with `seccompiler`, `ioctl` limited to KVM numbers (B9 below) |
+| S5: after a snapshot restore the Android guest's CRNG is reseeded only within 60 s; all runs share zygote's layout | `RNDRESEEDCRNG` from the helper right after the restore (the GKI kernel has no `CONFIG_VMGENID`: tried); a new snapshot per batch |
+| S12: the sink's catch-all runs as root in the sink guest; a sink taken over serves up to 500 runs | catch-all as an unprivileged user on a high port, a cgroup per slot (B13), fewer runs per sink for hostile batches; needs an image rebuild |
+| S9: `SHA256SUMS` lies in the folder it guards | the expected hashes in FILia's own state folder at install time |
+| S14: `-cpu host` | a named CPU model per guest kind, measured |
+| S17: the Android run's overlays are RAM charged to the VM's memory cap (guest RAM + 768 MiB); a large sample can end the run by OOM (reasoned, not tested) | the run folder on a real disk for large samples, or slack by sample size; an OOM-killed run is "not inspected" |
+| S13: host posture | the root commands in the review's section 5 (`setup-analysis-host.sh` covers the analysis host) |
+
 From the independent review of 18 Dec 2026 (the full review:
 [docs/research/Fable review – VM sandbox and eBPF sensor.md](research/Fable%20review%20%E2%80%93%20VM%20sandbox%20and%20eBPF%20sensor.md)): done in the prototype: jail layout (no host-trusted folder in any jail, files and
 sockets per VM uid, group kvm only), fail-closed runs and reports, the scratch reader's
@@ -539,10 +577,10 @@ For the Rust backend and sensor v2:
 |---|---|
 | the sensor reads the program's uid and its descendants; a kernel exploit that gains root can stop it (a gap or a missing end shows that) | the verdict stays with the outside evidence (scratch disk, wire) |
 | exec is recorded with its path, not its arguments | read argv from the new process's memory at exec |
-| the filter is generated per run | once per batch (in the Rust version: once per process, `seccompiler`) |
+| the filter is generated per run (since 19 Dec 2026 once per run, reused by the run's six parser jails) | once per batch (in the Rust version: once per process, `seccompiler`) |
 | the control console's lines are checked on the host with `grep`/`sed`/`tr` (fixed patterns, nothing interpreted, output escaped) | the Rust version reads them itself, in its confined report process |
 | a `run-one.sh` killed with `SIGKILL` stops its VMs (pdeathsig) but leaves its run folder (files of VM uids: remove with vmlib's `mapped rm -rf`) | the Rust backend owns the folder and cleans up at the next start |
-| the Android launcher (`android-spike/own-qemu.sh`) has no hard time limit, does not check its templates' hashes at start (`run-one.sh` checks `SHA256SUMS`), and its console reader (`sh_`) parses guest output in Python on the host unjailed (escaped) | give it `timeout`, `SHA256SUMS` for the templates and the parser jail when it leaves the spike |
+| the Android launcher (`android-spike/own-qemu.sh`): time limit, template hashes and the jailed console reader came with PR #26; its helpers' own uid, scopes and time limit with the review of 19 Dec 2026 | `stop` should end the run's scopes instead of matching command lines (S16) |
 | the scratch disk is read with `debugfs` (C, jailed) | a user-space ext4 reader in Rust (`ext4-view`, read-only, no unsafe) in a confined process |
 | the baseline's files come from `mkbenign` only | add real harmless files (the evaluation corpus) to `samples/`; RAR files (no free RAR writer) |
 | the sink's capture runs for its lifetime and is cut per run | the Rust version keeps per-slot captures and rotates them at each reset |
@@ -601,7 +639,8 @@ export TMPDIR=~/.cache/filia/tmp; mkdir -p "$TMPDIR" ~/.cache/filia/bundles
 ./bundle-image.sh dev ~/.cache/filia/bundles
 ./install-image.sh ~/.cache/filia/bundles/filia-sandbox-vm-dev.tar
 
-# 3. shared sink, baseline, a quick regression (sections 6.1, 7)
+# 3. the filter, shared sink, baseline, a quick regression (sections 6, 6.1, 7)
+./jail-selftest.sh                                                                         # "OK seccomp filter and jail: 28 calls checked, 0 wrong"
 ./sink-pool.sh start 4
 ./baseline.sh 3
 UIDSLOT=10 ./run-one.sh ~/.local/share/filia/vm/dev.baseline/samples/image.jpg open jpg   # "new this time: 0"

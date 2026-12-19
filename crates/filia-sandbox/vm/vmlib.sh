@@ -23,12 +23,50 @@ QEMU=/usr/bin/qemu-system-x86_64
 IMG=${IMG:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/vm/${VERSION:-dev}}
 MACHINE=${MACHINE:-microvm}
 
-# check_image: the image hashes, once per batch (FILIA_IMG_CHECKED=1 skips:
-# hashing the roots costs seconds, more than a run)
-check_image() {
-  [ "${FILIA_IMG_CHECKED:-0}" = 1 ] && return 0
-  (cd "$IMG" && sha256sum --quiet -c SHA256SUMS) || { echo "image changed or missing: $IMG" >&2; exit 2; }
+# check_templates DIR: the files named in DIR/SHA256SUMS are the caller's, not
+# writable by anyone else, and match their hashes. Review of 19 Dec 2026 (P1,
+# S9): hashing cost 15 s (the Linux image) to 60 s (the Android templates,
+# 20 GB) per batch, and FILIA_IMG_CHECKED=1, the only way around it, checked
+# nothing at all. Now:
+#  * ownership and modes are checked on every start (free): a template that
+#    another uid could write is refused, whatever its hash;
+#  * the files are hashed in parallel (one sha256sum per file);
+#  * a successful check leaves a stamp in the caller's own state folder (size,
+#    mtime, ctime, inode, owner and mode of every file, and SHA256SUMS' own
+#    hash). While the stamp matches, the hashing is skipped; any write, chmod,
+#    chown, rename or replacement of a template changes its ctime or inode
+#    and the next start hashes again. (Not seen: root, and writes through a
+#    shared mapping on tmpfs, both outside what the hashes guard against:
+#    whoever can do that can rewrite SHA256SUMS too.)
+# FILIA_IMG_CHECKED=1 still skips the hashing (never the ownership check);
+# FILIA_IMG_RECHECK=1 hashes even when the stamp matches.
+template_stamp() {
+  # shellcheck disable=SC2046
+  # (of the folder only owner and mode: its times change with every run folder made in it)
+  (cd "$1" && sha256sum SHA256SUMS && stat -L -c '%n %u %a' . && stat -L -c '%n %s %y %z %i %u %a' SHA256SUMS $(sed 's/^[0-9a-f]* [ *]//' SHA256SUMS)) 2>&1
 }
+check_templates() {
+  ct_dir=$1
+  [ -f "$ct_dir/SHA256SUMS" ] || { echo "no $ct_dir/SHA256SUMS: templates unchecked" >&2; exit 2; }
+  ct_now=$(template_stamp "$ct_dir") || { echo "template missing: $ct_dir" >&2; exit 2; }
+  # owner = the caller, no write bit for group or others (files and folder)
+  ct_bad=$(printf '%s\n' "$ct_now" | awk -v u="$(id -u)" 'NR > 1 { m = $(NF); o = $(NF - 1)
+    if (o != u || substr(m, length(m) - 1, 1) ~ /[2367]/ || substr(m, length(m), 1) ~ /[2367]/) print $1 }')
+  [ -z "$ct_bad" ] || { echo "templates in $ct_dir not the caller's alone (owner or mode): $(echo $ct_bad | cat -v)" >&2; exit 2; }
+  [ "${FILIA_IMG_CHECKED:-0}" = 1 ] && return 0
+  ct_st=${XDG_STATE_HOME:-$HOME/.local/state}/filia/checked
+  ct_key=$ct_st/$(realpath "$ct_dir" | sha256sum | cut -c1-32)
+  if [ "${FILIA_IMG_RECHECK:-0}" != 1 ] && [ -f "$ct_key" ] && [ ! -L "$ct_key" ] && [ "$ct_now" = "$(cat "$ct_key")" ]; then return 0; fi
+  rm -f "$ct_key"
+  (cd "$ct_dir" && xargs -d '\n' -P "$(nproc)" -n 1 sh -c 'printf "%s\n" "$1" | sha256sum --quiet -c -' filia-hash <SHA256SUMS) \
+    || { echo "template hash mismatch or file missing: $ct_dir" >&2; exit 2; }
+  # the stamp counts only if nothing changed while the hashes were computed
+  if [ "$ct_now" = "$(template_stamp "$ct_dir")" ]; then
+    (umask 077; mkdir -p "$ct_st" && printf '%s\n' "$ct_now" >"$ct_key.$$" && mv "$ct_key.$$" "$ct_key") || true
+  fi
+}
+# check_image: the Linux image, as above
+check_image() { check_templates "$IMG"; }
 
 # --- the subordinate ids (for slots) ----------------------------------------
 U=$(id -u); G=$(id -g)
@@ -51,6 +89,14 @@ GROUPMAP=""; SETGROUPS="--keep-groups"; STRICT_GROUPS=0
 if [ -n "$KVMGID" ] && awk -F: -v u="$(id -un)" -v id="$U" -v g="$KVMGID" \
      '($1==u||$1==id) && $2==g && $3>=1 {f=1} END {exit !f}' /etc/subgid 2>/dev/null; then
   GROUPMAP="--map-groups=$KVMIN:$KVMGID:1"; SETGROUPS="--groups=$KVMIN"; STRICT_GROUPS=1
+elif [ "$(stat -c %a /dev/kvm 2>/dev/null | cut -c3)" = 6 ]; then
+  # Review of 19 Dec 2026 (S2): without the kvm line every VM process kept all
+  # of the caller's groups (on the test host: docker and wheel, i.e. root for
+  # whoever leaves the jail). Where /dev/kvm is open to everyone (0666, a
+  # host-check.sh warning of its own) no group is needed to open it: drop them
+  # all. A host with /dev/kvm 0660 and no kvm line keeps the old behaviour
+  # and its warning.
+  SETGROUPS="--clear-groups"; STRICT_GROUPS=2
 fi
 # mapped CMD...: runs CMD as root of a namespace where inner 0 is the caller
 # and inner 1.. the subordinate range (to chown files to a slot's uid)
@@ -70,6 +116,19 @@ slot_files() {
 }
 give_back() {
   mapped sh -c 'chown -h 0:0 "$@" && setfacl -b "$@" 2>/dev/null; true' filia "$@"
+}
+# sock_acl ACL PATH: grant ACL (setfacl -m syntax, ids as in mapped: 0 the
+# caller, N the slot N) on a socket that a VM's uid created. Review of 19 Dec
+# 2026 (S8): the folder the socket is in is writable by that VM uid, and
+# setfacl follows symbolic links, so a taken-over sink QEMU could swap its
+# socket for a link to one of the caller's files and have the caller grant a
+# sample's uid access to it. Here the path is opened without following links,
+# checked to be a socket, and the ACL is set on that very inode.
+sock_acl() {
+  mapped python3 -I -c 'import os, stat, subprocess, sys
+fd = os.open(sys.argv[2], os.O_PATH | os.O_NOFOLLOW)
+if not stat.S_ISSOCK(os.fstat(fd).st_mode): sys.exit("not a socket: refused")
+sys.exit(subprocess.call(["setfacl", "-m", sys.argv[1], "--", "/proc/self/fd/%d" % fd], pass_fds=[fd]))' "$1" "$2"
 }
 # check_limits: the systemd scope (memory, tasks, CPU) is required unless
 # LIMITS=0 is given on purpose (fail closed)
