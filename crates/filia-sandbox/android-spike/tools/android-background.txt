@@ -1,0 +1,18 @@
+# Items the phone itself produces at random times, whatever file it opens: reported as
+# "background", not as a deviation. Exact items only, each with its origin; a connection to any
+# other server (or without a name) stays a deviation.
+# AOSP NetworkMonitor's connectivity check (captive portal detection) with its default URLs:
+#   https://www.google.com/generate_204, http://connectivitycheck.gstatic.com/generate_204,
+#   fallbacks http://www.google.com/gen_204 and http://play.googleapis.com/generate_204.
+# It runs whenever a network is (re)validated, e.g. after the clock jump of a restore.
+dns connectivitycheck.gstatic.com
+dns www.google.com
+dns play.googleapis.com
+tcp 443 www.google.com
+tcp 80 connectivitycheck.gstatic.com
+tcp 80 www.google.com
+tcp 80 play.googleapis.com
+http GET connectivitycheck.gstatic.com /generate_N
+http GET www.google.com /generate_N
+http GET www.google.com /gen_N
+http GET play.googleapis.com /generate_N
