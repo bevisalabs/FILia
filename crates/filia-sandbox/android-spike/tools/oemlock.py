@@ -17,6 +17,10 @@ except FileNotFoundError:
     pass
 srv = socket.socket(socket.AF_UNIX); srv.bind(path); srv.listen(1)
 state = {0: 1, 1: 1, 2: 1, 3: 0}
+# The guest writes the header: a payload is one byte in this protocol. Without a bound the guest
+# could make this process collect 4 GiB (review of 19 Dec 2026, S6); anything larger ends the
+# connection.
+MAX_PAYLOAD = 64
 
 
 def note(m):
@@ -41,12 +45,15 @@ while True:
         while True:
             w0, size = struct.unpack("<II", recv_n(c, 8))
             cmd = w0 & 0x7FFFFFFF
+            if size > MAX_PAYLOAD:
+                note(f"cmd {cmd}: payload of {size} bytes refused")
+                raise EOFError
             payload = recv_n(c, size) if size else b""
             if payload:                      # a set request
                 state[cmd] = payload[0]
             val = state.get(cmd, 0)
             c.sendall(struct.pack("<II", cmd | 0x80000000, 1) + bytes([val]))
             note(f"cmd {cmd} {'set ' + str(payload[0]) if payload else 'get'} -> {val}")
-    except (EOFError, ConnectionError):
+    except (EOFError, OSError):
         note("disconnected")
         c.close()

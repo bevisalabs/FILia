@@ -76,38 +76,48 @@ def main():
     s.bind(MY)
     log(f"dhcp1 listening on {MY}, lease 10.0.2.15/24 router/dns 10.0.2.1")
     while True:
-        fr = s.recv(65536)
-        # Ethernet IPv4, UDP, 68 -> 67, BOOTREQUEST with the DHCP cookie
-        if len(fr) < 14 + 20 + 8 + 240 or fr[12:14] != b"\x08\x00":
+        try:
+            fr = s.recv(65536)
+            out = answer(fr)
+        except (IndexError, struct.error) as e:   # a malformed frame must not end the responder
+            log(f"malformed frame ignored: {type(e).__name__}")
             continue
-        ihl = (fr[14] & 0x0F) * 4
-        if fr[14 + 9] != 17:
-            continue
-        u = 14 + ihl
-        sport, dport = struct.unpack("!HH", fr[u:u + 4])
-        if (sport, dport) != (68, 67):
-            continue
-        b = fr[u + 8:]
-        if b[0] != 1 or b[236:240] != b"\x63\x82\x53\x63":
-            continue
-        xid, flags = struct.unpack("!I", b[4:8])[0], struct.unpack("!H", b[10:12])[0]
-        chaddr = b[28:34]
-        o = options(b[240:])
-        mt = o.get(53, b"\0")[0]
-        mac = chaddr.hex(":")
-        if mt == 1:
-            log(f"DISCOVER from {mac} -> OFFER 10.0.2.15")
-            out = reply(xid, flags, chaddr, 2)
-        elif mt == 3:
-            log(f"REQUEST from {mac} -> ACK 10.0.2.15")
-            out = reply(xid, flags, chaddr, 5)
-        else:
-            log(f"DHCP type {mt} from {mac}: ignored")
+        if out is None:
             continue
         try:
             s.sendto(out, QEMU)
         except OSError as e:
             log(f"send failed: {e}")
+
+
+def answer(fr):
+    """The reply frame for a DHCP DISCOVER or REQUEST, else None. The frame is the guest's."""
+    # Ethernet IPv4, UDP, 68 -> 67, BOOTREQUEST with the DHCP cookie
+    if len(fr) < 14 + 20 + 8 + 240 or fr[12:14] != b"\x08\x00":
+        return None
+    ihl = (fr[14] & 0x0F) * 4
+    if fr[14 + 9] != 17:
+        return None
+    u = 14 + ihl
+    sport, dport = struct.unpack("!HH", fr[u:u + 4])
+    if (sport, dport) != (68, 67):
+        return None
+    b = fr[u + 8:]
+    if len(b) < 240 or b[0] != 1 or b[236:240] != b"\x63\x82\x53\x63":
+        return None
+    xid, flags = struct.unpack("!I", b[4:8])[0], struct.unpack("!H", b[10:12])[0]
+    chaddr = b[28:34]
+    o = options(b[240:])
+    mt = (o.get(53) or b"\0")[0]
+    mac = chaddr.hex(":")
+    if mt == 1:
+        log(f"DISCOVER from {mac} -> OFFER 10.0.2.15")
+        return reply(xid, flags, chaddr, 2)
+    if mt == 3:
+        log(f"REQUEST from {mac} -> ACK 10.0.2.15")
+        return reply(xid, flags, chaddr, 5)
+    log(f"DHCP type {mt} from {mac}: ignored")
+    return None
 
 
 if __name__ == "__main__":

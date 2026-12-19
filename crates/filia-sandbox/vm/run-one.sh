@@ -69,7 +69,7 @@ umask 077
 check_image; check_limits
 if [ -n "${UIDSLOT:-}" ]; then
   check_slot "$UIDSLOT"
-  echo "== QEMU runs as host uid $(host_uid "$UIDSLOT") (slot $UIDSLOT)$( [ "$STRICT_GROUPS" = 1 ] && echo ', group kvm only' || echo ', WARNING: with the caller'"'"'s groups (add USER:<kvm gid>:1 to /etc/subgid)')"
+  echo "== QEMU runs as host uid $(host_uid "$UIDSLOT") (slot $UIDSLOT)$(case $STRICT_GROUPS in 1) echo ', group kvm only' ;; 2) echo ', no groups (/dev/kvm is open to all)' ;; *) echo ', WARNING: with the caller'"'"'s groups (add USER:<kvm gid>:1 to /etc/subgid)' ;; esac)"
 fi
 case $(stat -f -c %T "${TMPDIR:-/tmp}") in
   tmpfs) echo "== note: TMPDIR is a tmpfs: the run's disks are held in RAM and count against memory" >&2 ;;
@@ -116,6 +116,7 @@ truncate -s 20G "$W/scratch.ext4"; mkfs.ext4 -q -F -O ^has_journal "$W/scratch.e
 truncate -s 20G "$W/results.raw"
 for f in control trace output debug; do : >"$W/$f.log"; done
 prepare_dir "$W"
+export FILIA_DENY_BPF="$W/deny.bpf"     # the run's parser jails reuse it (jail.sh)
 VMFILES="$W/scratch.ext4 $W/results.raw $W/control.log $W/trace.log $W/output.log $W/debug.log"
 # The models disk (TOOL=watermark): the installed models folder as a
 # read-only ext4 image, made here from the host's folder (the guest checks
@@ -175,7 +176,7 @@ if [ "$NET" = 1 ]; then
       done
       WIRE=$POOL/sock/slot$SS.sock
       # this run's VM uid may connect to the slot's socket (taken off at the end)
-      if [ -n "${UIDSLOT:-}" ]; then mapped setfacl -m "u:$UIDSLOT:rw" "$WIRE"; ACL_SOCK=$WIRE; fi
+      if [ -n "${UIDSLOT:-}" ]; then sock_acl "u:$UIDSLOT:rw" "$WIRE"; ACL_SOCK=$WIRE; fi
       echo "== network: shared sink, slot $SS, run $RUN" ;;
     own)
       SS=0; RUN=boot
@@ -214,7 +215,7 @@ if [ "$NET" = 1 ]; then
         sleep 0.05
       done
       WIRE=$W/sock/slot0.sock
-      [ -n "${UIDSLOT:-}" ] && mapped setfacl -m "u:$UIDSLOT:rw" "$WIRE"
+      [ -n "${UIDSLOT:-}" ] && sock_acl "u:$UIDSLOT:rw" "$WIRE"
       echo "== network: own sink VM" ;;
     *) echo "SINK: shared or own" >&2; exit 2 ;;
   esac

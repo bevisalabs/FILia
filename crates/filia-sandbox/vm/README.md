@@ -9,7 +9,8 @@ Setup, procedure, measurements and open points: [docs/ANALYSIS-HOST.md](../../..
 | `install-image.sh` | analysis host (offline) | checks and installs a bundle |
 | `setup-analysis-host.sh` | either (root) | installs packages and sets up the user, /dev/kvm, modules, sysctl, firewall; dry run unless `--apply` |
 | `host-check.sh` | analysis host | checks KVM, tools and host hardening |
-| `seccomp-deny.py` | analysis host | writes the extra seccomp filter for QEMU |
+| `seccomp-deny.py` | analysis host | writes the extra seccomp filter for QEMU, the helpers and the parser jail |
+| `jail-selftest.sh` | analysis host | proves in half a second that the filter denies what it says (28 calls) and that a jailed program still works |
 | `run-one.sh` | analysis host | opens one file with one program in a fresh, jailed VM |
 | `net-report.sh` | analysis host | summarises a network run: both captures, the sink's logs, scans |
 | `trace-report.sh` | analysis host | summarises the eBPF sensor's events (`filia-sensor`), checks its integrity |

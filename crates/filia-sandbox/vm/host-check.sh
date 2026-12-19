@@ -36,9 +36,13 @@ systemd-run --user --scope --quiet true 2>/dev/null && ok "systemd user scopes (
 kg=$(getent group kvm | cut -d: -f3)
 if [ -n "$kg" ] && awk -F: -v u="$(id -un)" -v i="$(id -u)" -v g="$kg" '($1==u||$1==i) && $2==g {f=1} END {exit !f}' /etc/subgid 2>/dev/null; then
   ok "/etc/subgid maps group kvm ($kg): VM processes hold only kvm, none of the caller's groups"
+elif [ "$(stat -c %a /dev/kvm 2>/dev/null | cut -c3)" = 6 ]; then
+  ok "/etc/subgid has no kvm line, but /dev/kvm is open to all: VM processes hold no group at all (vmlib.sh)"
 else
   warn "/etc/subgid has no line $(id -un):$kg:1: VM processes keep the caller's groups (setup-analysis-host.sh adds it)"
 fi
+sh "$(dirname "$0")/jail-selftest.sh" 2>&1 | sed 's/^\(OK\|FAIL\) */\1  /' | grep -q '^OK' \
+  && ok "seccomp filter and jail (jail-selftest.sh)" || bad "jail-selftest.sh failed: run it for the details"
 t=$(stat -f -c %T "${TMPDIR:-/tmp}" 2>/dev/null)
 [ "$t" = tmpfs ] && warn "TMPDIR (${TMPDIR:-/tmp}) is a tmpfs: the runs' disks are held in RAM and count against the VM's memory cap; set TMPDIR to a real disk (NVMe)" || ok "TMPDIR on ${t:-?}"
 for f in /etc/subuid /etc/subgid; do

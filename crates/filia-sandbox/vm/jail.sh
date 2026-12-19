@@ -16,8 +16,17 @@
 # parse_jail BINDS... -- CMD...: CMD in the jail. FILIA_IN_JAIL=1 is set
 # inside, so a report script started here runs its tools directly (a second
 # bubblewrap inside the jail is not possible: the filter denies namespaces).
+# The filter is the same for every jail of a run: run-one.sh names the one it
+# made (FILIA_DENY_BPF, the caller's own 0400 file in the run folder) and the
+# six jails of a run reuse it instead of starting Python six times to write
+# it again (review of 19 Dec 2026, P3; without the variable: as before).
 parse_jail() {
-  pj=$(mktemp -d); python3 -I "${VMDIR:-$HERE}/seccomp-deny.py" "$pj/deny.bpf" >/dev/null
+  pj=$(mktemp -d)
+  if [ -n "${FILIA_DENY_BPF:-}" ] && [ -f "$FILIA_DENY_BPF" ] && [ ! -L "$FILIA_DENY_BPF" ] && [ -O "$FILIA_DENY_BPF" ]; then
+    cp "$FILIA_DENY_BPF" "$pj/deny.bpf"
+  else
+    python3 -I "${VMDIR:-$HERE}/seccomp-deny.py" "$pj/deny.bpf" >/dev/null
+  fi
   # shellcheck disable=SC2068
   bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv \
     --setenv LC_ALL C --setenv PATH /usr/bin --setenv FILIA_IN_JAIL 1 \

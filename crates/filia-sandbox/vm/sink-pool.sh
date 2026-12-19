@@ -110,7 +110,7 @@ start() {
     sleep 0.05
   done
   # the host may connect to the control socket (the sink's uid made it)
-  [ -n "$SLOT" ] && mapped setfacl -m u:0:rw "$STATE/sock/ctl.sock"
+  [ -n "$SLOT" ] && sock_acl u:0:rw "$STATE/sock/ctl.sock"
   # runs use the pool only from here on (everything set up, ACL included)
   date +%s >"$STATE/ready"
   echo "sink running: $slots slots, $STATE$( [ -n "$SLOT" ] && echo ", host uid $(host_uid "$SLOT")")"

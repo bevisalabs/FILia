@@ -13,7 +13,9 @@ for ch in ("control", "data"):
     for d in ("in", "out"):
         p = f"{prefix}_{ch}.{d}"
         if not os.path.exists(p):
-            os.mkfifo(p, 0o600)
+            # 0660: under the run dir's default ACL the group bits are the ACL mask, and QEMU's
+            # uid (a named entry there) must open the FIFOs; nobody else can reach the dir
+            os.mkfifo(p, 0o660)
 fd = {k: os.open(f"{prefix}_{v}", os.O_RDWR) for k, v in
       (("control_from_guest", "control.out"), ("control_to_guest", "control.in"),
        ("data_from_guest", "data.out"), ("data_to_guest", "data.in"))}
