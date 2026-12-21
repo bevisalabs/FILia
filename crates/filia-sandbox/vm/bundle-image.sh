@@ -20,7 +20,8 @@
 # builds this from distribution packages on their own machine.
 # Needs the network: Docker Hub (archlinux:base), archive.archlinux.org, and
 # for the watermark detectors' runtime PyPI and download.pytorch.org (every
-# file pinned by SHA-256 in wm-requirements.txt; WM_TORCH=0 builds without torch).
+# file pinned by SHA-256 in wm-requirements.txt; WM_TORCH=0 builds without torch,
+# WM=0 without the watermark runtime at all and without that network access).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 V=${1:-dev}; OUTDIR=${2:-.}
@@ -45,7 +46,7 @@ cp "$HERE/open-one" "$T/ctx/open-one"
 # image NAME DOCKERFILE PREFIX: build, export, kernel and initramfs out, ext4 from the tar
 image() {
   tag=filia-sandbox-vm-$1:$V; ct=filia-vm-export-$1-$$; CTS="$CTS $ct"
-  $ENGINE build --pull -q --build-arg WM_TORCH="${WM_TORCH:-1}" -f "$T/ctx/$2" -t "$tag" "$T/ctx" >/dev/null
+  $ENGINE build --pull -q --build-arg WM="${WM:-1}" --build-arg WM_TORCH="${WM_TORCH:-1}" -f "$T/ctx/$2" -t "$tag" "$T/ctx" >/dev/null
   $ENGINE create --name "$ct" "$tag" /bin/true >/dev/null
   $ENGINE export "$ct" >"$T/$1.tar"
   mkdir -p "$T/k-$1"
@@ -71,6 +72,8 @@ image sink Dockerfile.sink sink-
   echo "filia-sandbox-vm $V"
   echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ) with $($ENGINE --version | head -1)"
   cat "$T/kernels"
+  # the selection it was built for (bundle.sh, [sandbox] watermark): full, onnx (no PyTorch), none
+  echo "watermark $($ENGINE run --rm --network=none filia-sandbox-vm-sample:$V cat /opt/filia/wm/runtime)"
   echo "recipe $(cd "$T/ctx" && cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign wm-detect wm-requirements.txt run launch contents open-one filia-sensor/Cargo.toml filia-sensor/src/main.rs filia-sensor/bpf/sensor.bpf.c Cargo.lock | sha256sum | cut -d' ' -f1)"
   cat "$T/packages"
 } >"$T/b/MANIFEST"

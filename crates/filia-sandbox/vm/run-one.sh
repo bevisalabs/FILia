@@ -122,6 +122,11 @@ VMFILES="$W/scratch.ext4 $W/results.raw $W/control.log $W/trace.log $W/output.lo
 # read-only ext4 image, made here from the host's folder (the guest checks
 # every file's SHA-256 against installed.toml again before using it).
 if [ "$TOOL" = watermark ]; then
+  # the image must have been bundled with the watermark runtime ([sandbox] watermark, bundle.sh);
+  # bundles from before the switch have no line and always carry it
+  case $(awk '$1 == "watermark" {print $2}' "$IMG/MANIFEST" 2>/dev/null) in
+    none) echo "the image $IMG was bundled without the watermark runtime ([sandbox] watermark = "off"): bundle it again with watermark "onnx" or "full"" >&2; exit 2 ;;
+  esac
   MODELS=${MODELS:-${FILIA_MODELS:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/models}}
   [ -f "$MODELS/installed.toml" ] || { echo "no installed models in $MODELS (filia models bundle --types watermark-decoder --install)" >&2; exit 2; }
   msize=$(( $(du -sbL "$MODELS" | cut -f1) / 1048576 * 11 / 10 + 32 ))M

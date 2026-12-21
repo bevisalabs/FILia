@@ -46,6 +46,7 @@
 #      to tmpfs is charged to the VM's scope).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
+. "$HERE/tools/android-env.sh"   # FILIA_ANDROID: VB, CF_HOST, HELPER_DEX of an installed bundle
 VB="${VB:-/dev/shm/filia-vb}"; RUN="${RUN:-$VB/run}"; W="$RUN/vm"; H="$W/h"
 # The device set of the machine below. A snapshot restores only into the machine it was taken
 # from: "snapshot" records this number and the QEMU version, "SNAP=1 start" compares them.

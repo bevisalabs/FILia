@@ -22,6 +22,7 @@
 //! gVisor's user-space kernel instead of the host kernel.
 #![cfg(target_os = "linux")]
 
+pub mod bundles;
 pub mod diff;
 pub mod links;
 pub mod pool;

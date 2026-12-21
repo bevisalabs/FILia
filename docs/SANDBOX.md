@@ -183,6 +183,52 @@ only what a single run needs (the files, `--json`, `--fail-on`, a custom command
 To use it without any network, build once and move the image: `docker save filia-sandbox:<version>`
 and `docker load` on the offline machine. Every run uses `--pull=never`.
 
+## Sub-bundles: what the bundle step prepares
+
+What is analysed decides what is prepared. `[sandbox]` names the guest kinds selected for
+analysis and the watermark runtime; the bundle step builds exactly those sub-bundles, on the
+researcher's own online machine, and the analysis host installs them offline:
+
+```toml
+[sandbox]
+guests = ["linux", "android"]   # "linux": Linux VM + the sink; "android": a prepared stock phone
+watermark = "off"               # the watermark detectors' runtime in the Linux image: off, onnx, full
+```
+
+| selected | built (`crates/filia-sandbox/bundle.sh`) | installed with |
+|---|---|---|
+| `linux` | `filia-sandbox-vm-V.tar`: sample VM and sink VM (`vm/bundle-image.sh`); the watermark runtime only as selected (`off`: no PyPI/PyTorch download at all) | `vm/install-image.sh` |
+| `android` | the Linux one too (Android's network runs go into its sink), and `filia-sandbox-android-V.tar` (`android-spike/bundle-android.sh`: pinned prebuilt, prepared, the phone seasoned once, the launcher's templates, the three Cuttlefish host programs with exactly their libraries, the helper) | `android-spike/install-android.sh`, after the Linux one |
+
+```sh
+filia sandbox build            # prints the bundle command for the selection, e.g.:
+crates/filia-sandbox/bundle.sh --guests linux,android --watermark off --version 0.2.0 --out DIR
+filia sandbox check            # Selected / Bundle / Bundles: what is selected, installed, missing or not fitting
+```
+
+Each sub-bundle is an uncompressed tar with a `MANIFEST` (version, inputs, the selection it was
+built for, the recipe's hash) and `SHA256SUMS`; the installers extract only expected names and
+types (Android: regular files and folders only), check every file and that nothing unlisted came
+along, and make the folder read-only. The Android snapshot is not bundled: it restores only into
+the QEMU and machine it was taken with, so `install-android.sh` **activates** the installed
+bundle on the analysis host: templates into the RAM folder (`FILIA_ANDROID_VB`, default
+`/run/filia-vb`, a tmpfs of the caller's with mode 0711), one boot with Wi-Fi and the mobile
+link into a sink of the Linux sub-bundle, the snapshot only when both links are up and no
+Ethernet is left. After a reboot the RAM folder is gone: `install-android.sh --activate DIR`.
+Runs then need only `FILIA_ANDROID=DIR` (`own-qemu.sh`, `android-run.sh`).
+
+Measured on the development machine (21 Dec 2026, nested KVM, `--guests android --watermark
+off`): Linux sub-bundle 7 min (root 4.0 GB instead of 5.3 GB with the watermark runtime), Android
+sub-bundle 10 min with the prebuilt already downloaded (tar 2.2 GB: 47 members, three host
+programs with their 13 libraries); install and activation 318 s (hashes, boot 49 s, Wi-Fi and
+LTE, snapshot 42 s); then 35 s per file (47 s for the first of a batch: template hashes).
+
+`filia sandbox check` reports a selected guest without its sub-bundle, an Android bundle not
+activated, a watermark runtime selected that the installed Linux image does not carry (a
+watermark run with such an image is refused by `run-one.sh` as well), and unknown or doubled
+guest names (also a configuration problem for `filia scan`). The VM back-ends are not part of
+the `filia` binary yet: the recipes run from FILia's source.
+
 ## One run
 
 1. `create` from the local image: `--network=none --cap-drop=ALL --security-opt=no-new-privileges`,

@@ -22,7 +22,8 @@ enum SandboxCommand {
     /// Show what this system offers (engine, rootless or not, runtimes, the
     /// image) and whether phase 5 can run with the `[sandbox]` settings.
     Check(Cfg),
-    /// Build the sandbox image (needs the network once; every run after that is offline).
+    /// Build the sandbox image (needs the network once; every run after that is offline), and
+    /// say how to build the sub-bundles selected in `[sandbox] guests` and `watermark`.
     Build(Cfg),
     /// Open files with the real programs in throw-away containers and report
     /// what they tried to change, start or connect to.
@@ -296,6 +297,19 @@ pub fn sandbox(args: SandboxArgs) -> Result<()> {
             let e = find_engine(&s).map_err(anyhow::Error::msg)?;
             let tag = filia_sandbox::build_image(&e).context("cannot build the sandbox image")?;
             eprintln!("Built {tag}.");
+            // the VM sub-bundles are built from FILia's source (the recipes need the source
+            // tree; the VM back-end is not part of this build yet)
+            eprintln!(
+                "Selected for analysis: guests {}; watermark runtime \"{}\". Its sub-bundles ({}): on an online machine, from FILia's source:\n  {}\nthen install them on the analysis host as that command prints; `filia sandbox check` shows what is installed.",
+                filia_sandbox::safe(&s.guests.join(", ")),
+                s.watermark.as_str(),
+                filia_sandbox::bundles::needed(&s.guests).join(", "),
+                filia_sandbox::bundles::bundle_command(
+                    &s.guests,
+                    s.watermark.as_str(),
+                    env!("CARGO_PKG_VERSION")
+                )
+            );
             Ok(())
         }
         SandboxCommand::Open(a) => open(a),
@@ -345,6 +359,7 @@ fn check(s: &filia_config::Sandbox) -> Result<()> {
     if let Some(p) = &st.problem {
         println!("Problem:  {p}");
     }
+    sub_bundles(s);
     match options(s, &[]) {
         Ok(o) => {
             println!(
@@ -363,6 +378,47 @@ fn check(s: &filia_config::Sandbox) -> Result<()> {
             println!("Phase 5:  not ready: {why}");
             std::process::exit(1);
         }
+    }
+}
+
+/// The sub-bundles: selected, installed, fitting (`[sandbox] guests`, `watermark`).
+fn sub_bundles(s: &filia_config::Sandbox) {
+    use filia_sandbox::bundles;
+    let data = crate::models::data_dir().unwrap_or_default();
+    let ram = std::env::var_os("FILIA_ANDROID_VB")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/run/filia-vb".into());
+    let inst = bundles::installed(&data, &ram);
+    let safe = |p: &std::path::Path| filia_sandbox::safe(&p.display().to_string());
+    println!(
+        "Selected: guests {}; watermark runtime \"{}\" (sub-bundles: {})",
+        filia_sandbox::safe(&s.guests.join(", ")),
+        s.watermark.as_str(),
+        bundles::needed(&s.guests).join(", ")
+    );
+    for i in &inst {
+        println!(
+            "Bundle:   {} {} in {}{}{}",
+            i.guest,
+            filia_sandbox::safe(&i.version),
+            safe(&i.dir),
+            i.watermark
+                .map(|w| format!(", watermark runtime \"{w}\""))
+                .unwrap_or_default(),
+            if i.active { "" } else { ", not activated" }
+        );
+    }
+    let mut p = s.guest_problems();
+    p.extend(bundles::problems(&s.guests, s.watermark.as_str(), &inst));
+    for l in &p {
+        println!("Bundles:  {}", filia_sandbox::safe(l));
+    }
+    if !p.is_empty() {
+        println!(
+            "          build: {}",
+            bundles::bundle_command(&s.guests, s.watermark.as_str(), env!("CARGO_PKG_VERSION"))
+        );
     }
 }
 

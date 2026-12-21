@@ -118,6 +118,22 @@ original vbmeta's (`avbtool info_image`). Result: `ro.crypto.state=unsupported`,
 `--use_overlay=false` (to read the data image file on the host) still fails: Cuttlefish's crosvm
 block device cannot lock the file, under QEMU too.
 
+### The Android sub-bundle: bundle, install, activate
+
+Selected with `[sandbox] guests = ["android"]`; built by `../bundle.sh --guests android` (which
+builds the Linux sub-bundle too, for the sink) or alone:
+
+```sh
+FILIA_ANDROID_WORK=~/.cache/filia-android ./bundle-android.sh 1 ~/bundles   # online, ~10 min + downloads
+./install-android.sh ~/bundles/filia-sandbox-android-1.tar     # offline: checked, read-only, activated
+FILIA_ANDROID=~/.local/share/filia/android/1 ./android-run.sh suspect.pdf
+./install-android.sh --activate ~/.local/share/filia/android/1 # after a reboot (RAM folder gone)
+```
+
+The scripts below (`fetch.sh`, `prepare-image.sh`, `spike.sh`, `vb-prepare.sh`) keep their data
+in `FILIA_ANDROID_WORK` (default: this folder); the pins always come from `PREBUILT-MANIFEST`.
+`cpu-check.sh`: x86-64-v3 or exit 1.
+
 ### Prepared image and the phone scenario
 
 `./prepare-image.sh` (after `./fetch.sh`) is the prototype of the Android sub-bundle's preparation:

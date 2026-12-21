@@ -265,6 +265,33 @@ impl SandboxSelect {
     }
 }
 
+/// The watermark detectors' runtime in the Linux guest image (`[sandbox] watermark`): what
+/// the bundle step builds in. Detectors whose models need PyTorch run only with `full`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxWatermark {
+    /// No watermark runtime (no PyPI or PyTorch download in the bundle step).
+    #[default]
+    Off,
+    /// The runtime without PyTorch (ONNX detectors only; 0.9 GiB smaller).
+    Onnx,
+    /// The whole runtime, PyTorch included (+1.5 GiB).
+    Full,
+}
+
+impl SandboxWatermark {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Onnx => "onnx",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// The guest kinds `[sandbox] guests` may name: each is one sub-bundle of the bundle step.
+pub const SANDBOX_GUESTS: &[&str] = &["linux", "android"];
+
 /// A finding severity, as in the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -367,6 +394,33 @@ pub struct Sandbox {
     pub disk: u64,
     /// Runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB), at least 1.
     pub parallel: usize,
+    /// The guest kinds selected for analysis (`"linux"`, `"android"`): the bundle step
+    /// (`filia sandbox build`) prepares exactly these sub-bundles; Android also needs the
+    /// Linux sub-bundle's sink, which the bundle step adds.
+    pub guests: Vec<String>,
+    /// The watermark detectors' runtime the Linux sub-bundle carries.
+    pub watermark: SandboxWatermark,
+}
+
+impl Sandbox {
+    /// `sandbox.guests`: known guest kinds, at least one, none twice.
+    pub fn guest_problems(&self) -> Vec<String> {
+        let g = &self.guests;
+        let mut v = Vec::new();
+        if g.is_empty() {
+            v.push("sandbox.guests: no guest selected (\"linux\", \"android\")".to_string());
+        }
+        for (i, x) in g.iter().enumerate() {
+            if !SANDBOX_GUESTS.contains(&x.as_str()) {
+                v.push(format!(
+                    "sandbox.guests: unknown guest {x:?} (\"linux\", \"android\")"
+                ));
+            } else if g[..i].contains(x) {
+                v.push(format!("sandbox.guests: {x:?} is named twice"));
+            }
+        }
+        v
+    }
 }
 
 impl Default for Sandbox {
@@ -389,6 +443,8 @@ impl Default for Sandbox {
             memory: "2g".into(),
             disk: 20 << 30,
             parallel: 0,
+            guests: vec!["linux".into()],
+            watermark: SandboxWatermark::Off,
         }
     }
 }
@@ -538,6 +594,8 @@ pub const KEYS: &[&str] = &[
     "sandbox.memory",
     "sandbox.disk",
     "sandbox.parallel",
+    "sandbox.guests",
+    "sandbox.watermark",
     "serve",
     "serve.enabled",
     "serve.bind",
@@ -1184,6 +1242,7 @@ impl Config {
                     .to_string(),
             );
         }
+        v.extend(self.sandbox.guest_problems());
         v.extend(self.reserved());
         v
     }
