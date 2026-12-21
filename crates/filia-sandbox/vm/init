@@ -84,7 +84,7 @@ else
   ip link set lo up
 fi
 
-# The models disk (tool "watermark"): the host's installed models folder,
+# The models disk (tools "watermark", "steganalysis"): the host's installed models folder,
 # read-only for everyone in the VM (the disk itself is read-only in QEMU).
 if [ "$(arg models)" = 1 ]; then
   mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/vde $R/sandbox/models || die "models disk"
@@ -110,6 +110,8 @@ case $TOOL in
   mkbenign) set -- /opt/filia/mkbenign ;;   # harmless files for baseline.sh
   # the installed watermark detectors (wm-detect): one JSON line each
   watermark) set -- /opt/filia/wm-detect "/sandbox/in/input.$TYPE" /sandbox/models ${WMTYPES:+--types=$WMTYPES} ;;
+  # FILia's own steganalysis model (stego-detect; opt-in, experimental): one JSON line each
+  steganalysis) set -- /opt/filia/stego-detect "/sandbox/in/input.$TYPE" /sandbox/models ;;
   *) die "unknown tool" ;;
 esac
 # The sensor first (FILia's eBPF sensor, as root; the program can neither

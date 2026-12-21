@@ -1,0 +1,5 @@
+# Model files never go into this repository (AGENTS.md rule 2): only the templates.
+*.onnx
+*.pt
+*.tar
+*card*.json

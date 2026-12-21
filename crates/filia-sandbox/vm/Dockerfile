@@ -75,6 +75,10 @@ RUN ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 # pinned sdist. No weights: those come with `filia models bundle` and reach
 # the guest on the read-only models disk. About +1.5 GiB, of which torch
 # 0.9 GiB (Video Seal, Stable Signature); WM_TORCH=0 leaves torch out.
+# The same venv runs the opt-in steganalysis tool (stego-detect: FILia's own
+# M6 model on onnxruntime; jpeglib, MPL-2.0, reads the JPEG coefficients
+# with the libjpeg the model was trained with); /opt/filia/wm/steganalysis
+# names its version for the bundle's MANIFEST.
 ARG WM_TORCH=1
 # WM=0: no watermark runtime at all (the sub-bundle selection: [sandbox] watermark = "off");
 # /opt/filia/wm/runtime says which one the image has, run-one.sh refuses "watermark" without it
@@ -82,7 +86,7 @@ ARG WM=1
 ARG TRUSTMARK_SDIST=https://files.pythonhosted.org/packages/53/41/32e84596af94e8696c55060d55eb9eed9d99722a673d12212a1c0c4ef1d2/trustmark-0.9.2.tar.gz
 ARG TRUSTMARK_SHA256=bcaa3bc38ead1c0558df81932672f34e306efaed31389da57dbed100e236b28a
 COPY wm-requirements.txt /opt/filia/wm-requirements.txt
-RUN if [ "$WM" = 0 ]; then mkdir -p /opt/filia/wm && echo none >/opt/filia/wm/runtime; exit 0; fi \
+RUN if [ "$WM" = 0 ]; then mkdir -p /opt/filia/wm && echo none >/opt/filia/wm/runtime && echo none >/opt/filia/wm/steganalysis; exit 0; fi \
  && R=/opt/filia/wm-requirements.txt \
  && if [ "$WM_TORCH" = 0 ]; then grep -v '# torch$' $R >/tmp/wm-req.txt; R=/tmp/wm-req.txt; fi \
  && python -m venv /opt/filia/wm \
@@ -99,14 +103,16 @@ RUN if [ "$WM" = 0 ]; then mkdir -p /opt/filia/wm && echo none >/opt/filia/wm/ru
  && echo "$WM_TORCH" >/opt/filia/wm/torch \
  && { [ "$WM_TORCH" = 0 ] && echo onnx || echo full; } >/opt/filia/wm/runtime \
  && { /opt/filia/wm/bin/python -I -m compileall -q /opt/filia/wm/lib /opt/filia/wm/vendor >/dev/null || true; } \
- && /opt/filia/wm/bin/python -I -c 'import numpy, PIL, pywt, cv2, onnxruntime' \
+ && /opt/filia/wm/bin/python -I -c 'import numpy, PIL, pywt, cv2, onnxruntime, jpeglib' \
+ && /opt/filia/wm/bin/python -I -c 'import jpeglib; print(jpeglib.__version__)' | sed 's/^/m6-1 jpeglib-/' >/opt/filia/wm/steganalysis \
  && { [ "$WM_TORCH" = 0 ] || /opt/filia/wm/bin/python -I -c 'import torch'; }
 RUN rm -f /usr/lib/chromium/chrome-sandbox \
  && find / -xdev -perm /6000 -type f -exec chmod ug-s {} + \
  && ! find / -xdev -perm /6000 -type f | grep -q .
-COPY run launch contents open-one init netprobe fsprobe mkbenign wm-detect /opt/filia/
+COPY run launch contents open-one init netprobe fsprobe mkbenign wm-detect stego-detect /opt/filia/
 COPY --from=sensor-build /filia-sensor /sensor.bpf.o /opt/filia/
 RUN mkdir -p /sandbox/models \
  && chmod 0755 /opt/filia/run /opt/filia/launch /opt/filia/contents /opt/filia/open-one /opt/filia/init \
-      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/wm-detect /opt/filia/filia-sensor \
+      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/wm-detect /opt/filia/stego-detect \
+      /opt/filia/filia-sensor \
  && chmod 0644 /opt/filia/sensor.bpf.o

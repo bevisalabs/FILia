@@ -33,7 +33,7 @@ trap 'rm -rf "$T"; for c in $CTS; do $ENGINE rm -f "$c" >/dev/null 2>&1 || true;
 # Build context: the recipes, init and sink files from here, the program
 # scripts shared with the container image from ../src/image.
 mkdir "$T/ctx" "$T/b"
-cp "$HERE/Dockerfile" "$HERE/Dockerfile.sink" "$HERE/mkinitcpio-filia.conf" "$HERE/init" "$HERE/sink" "$HERE/catchall.py" "$HERE/netprobe" "$HERE/fsprobe" "$HERE/mkbenign" "$HERE/wm-detect" "$HERE/wm-requirements.txt" "$T/ctx/"
+cp "$HERE/Dockerfile" "$HERE/Dockerfile.sink" "$HERE/mkinitcpio-filia.conf" "$HERE/init" "$HERE/sink" "$HERE/catchall.py" "$HERE/netprobe" "$HERE/fsprobe" "$HERE/mkbenign" "$HERE/wm-detect" "$HERE/stego-detect" "$HERE/wm-requirements.txt" "$T/ctx/"
 # the eBPF sensor's source (built in the recipe's build stage) and the lock file
 mkdir "$T/ctx/filia-sensor"
 cp -r "$HERE/../../filia-sensor/Cargo.toml" "$HERE/../../filia-sensor/src" "$HERE/../../filia-sensor/bpf" "$T/ctx/filia-sensor/"
@@ -74,7 +74,9 @@ image sink Dockerfile.sink sink-
   cat "$T/kernels"
   # the selection it was built for (bundle.sh, [sandbox] watermark): full, onnx (no PyTorch), none
   echo "watermark $($ENGINE run --rm --network=none filia-sandbox-vm-sample:$V cat /opt/filia/wm/runtime)"
-  echo "recipe $(cd "$T/ctx" && cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign wm-detect wm-requirements.txt run launch contents open-one filia-sensor/Cargo.toml filia-sensor/src/main.rs filia-sensor/bpf/sensor.bpf.c Cargo.lock | sha256sum | cut -d' ' -f1)"
+  # the opt-in steganalysis tool (stego-detect in the wm venv): its version, or none
+  echo "steganalysis $($ENGINE run --rm --network=none filia-sandbox-vm-sample:$V sh -c 'cat /opt/filia/wm/steganalysis 2>/dev/null || echo none')"
+  echo "recipe $(cd "$T/ctx" && cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign wm-detect stego-detect wm-requirements.txt run launch contents open-one filia-sensor/Cargo.toml filia-sensor/src/main.rs filia-sensor/bpf/sensor.bpf.c Cargo.lock | sha256sum | cut -d' ' -f1)"
   cat "$T/packages"
 } >"$T/b/MANIFEST"
 (cd "$T/b" && sha256sum rootfs.ext4 vmlinuz initrd sink.ext4 sink-vmlinuz sink-initrd MANIFEST >SHA256SUMS)

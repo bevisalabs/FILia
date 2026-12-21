@@ -1,0 +1,16 @@
+FILia M6 JPEG steganalysis model (filia-detect-train), bevisalabs.
+
+This model is the project's own work, made for your own investigation with FILia. It is not a
+third-party model and is not distributed with FILia: you bundle it yourself from the file the
+project gave you.
+
+Training data: photos from the Open Images dataset (Google), used under the Creative Commons
+Attribution 2.0 licence (CC BY 2.0, https://creativecommons.org/licenses/by/2.0/); the image
+lists with each photo's author and source are in filia-detect-train
+(data/covers-openimages-*.toml). The steganographic training examples were
+simulated with conseal (J-UNIWARD, UERD, nsF5) by filia-detect-train.
+
+EXPERIMENTAL AND UNCALIBRATED: the scores are raw model outputs. No threshold has been
+calibrated on real photos; a high score means statistical traces typical of steganography,
+never that a hidden message was found. Expect false alarms, in particular on photos that a
+platform or an editor recompressed.

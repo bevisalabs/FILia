@@ -185,7 +185,7 @@ fi
 scope() {
   [ "${LIMITS:-1}" = 1 ] || return 0
   if systemd-run --user --scope --quiet true 2>/dev/null; then
-    echo "systemd-run --user --scope --quiet --collect -p MemoryMax=$(($1 + 512))M -p MemorySwapMax=0 -p TasksMax=64 -p CPUQuota=100%"
+    echo "systemd-run --user --scope --quiet --collect -p MemoryMax=$(($1 + 512))M -p MemorySwapMax=0 -p TasksMax=64 -p CPUQuota=$((${VM_CPUS:-1} * 100))%"
   else
     echo "warning: no systemd user scope, running without memory/task/CPU caps" >&2
   fi
@@ -238,7 +238,7 @@ setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
     -- $QEMU \
       -nodefaults -no-user-config -display none -nic none -no-reboot \
       -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
-      $DBG $M -cpu host,vmx=off,svm=off,pmu=off -smp 1 -m "$mem" \
+      $DBG $M -cpu host,vmx=off,svm=off,pmu=off -smp "${VM_CPUS:-1}" -m "$mem" \
       -kernel /vm/vmlinuz -initrd /vm/initrd -append "$APPEND" \
       $(disk root /vm/rootfs.ext4 on) $DEVS \
     9<"$dir/deny.bpf" 8>&- 7>&- 19>&-
