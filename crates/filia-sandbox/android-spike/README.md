@@ -328,3 +328,8 @@ Measured (host QEMU 11.1.4 with `-sandbox`, phone variant, nested): about 33 s p
 36–43 s per compared run. 6 runs of 2 benign JPEGs, then: a third benign JPEG gave no deviation
 (only background: the connectivity check after the restore's clock jump); a truncated JPEG gave
 `+ result thumbnail empty`, `- result thumbnail ok`, `- file /data/media/N/Pictures/.thumbnails/N.jpg`.
+
+**RAM folder.** Templates and snapshots belong in a tmpfs of their own, not `/dev/shm` (its
+per-user quota broke a snapshot): `sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs /run/filia-vb`.
+`mode=0711`: the VM and helper uids must be able to pass through the folders above `$VB`
+(nothing can be listed); `own-qemu.sh start` refuses a parent without it.
