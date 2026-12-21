@@ -20,6 +20,9 @@ VB="${VB:-/dev/shm/filia-vb}"; export VB
 [ -f "$VB/snap/SHA256SUMS" ] || { echo "no snapshot in $VB/snap (own-qemu.sh snapshot)" >&2; exit 2; }
 mkdir -p "$OUT"; umask 077
 name=$(basename "$F"); type=$(echo "${name##*.}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9'); [ -n "$type" ] || type=none
+# one baseline per way the phone opens a file: extensions it treats alike share it
+# (tools/android-analyze.sh gives them the same MIME type)
+case $type in jpeg) type=jpg ;; heif) type=heic ;; m4v) type=mp4 ;; opus) type=ogg ;; esac
 snapid=$(sha256sum "$VB/snap/SHA256SUMS" | cut -c1-16)
 BASE="${ANDROID_BASELINE:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/android-baseline}/$snapid/$type"
 run="r$(date +%s%N | tail -c 13)"
@@ -69,7 +72,7 @@ comm -23 "$OUT/items" "$OUT/known" | comm -12 - "$OUT/bgknown" > "$OUT/backgroun
 comm -23 "$BASE/always" "$OUT/items" | grep -E '^(reader|result|helper|mediaid) |^file /data/media/' > "$OUT/missing"
 echo "  baseline: $(ls "$BASE/runs" | wc -l) benign runs of $type"
 echo "  new this time ($(wc -l < "$OUT/new")): what benign $type files never made the phone do"; sed 's/^/    + /' "$OUT/new" | cat -v
-[ -s "$OUT/background" ] && echo "  background ($(wc -l < "$OUT/background")): the phone's own connectivity check (tools/android-background.txt)" && sed 's/^/    . /' "$OUT/background" | cat -v
+[ -s "$OUT/background" ] && echo "  background ($(wc -l < "$OUT/background")): what the phone does on its own (tools/android-background.txt)" && sed 's/^/    . /' "$OUT/background" | cat -v
 echo "  missing ($(wc -l < "$OUT/missing")): what opening benign $type files always does, this one did not"; sed 's/^/    - /' "$OUT/missing" | cat -v
 [ -s "$OUT/new" ] || [ -s "$OUT/missing" ] && exit 3
 exit 0

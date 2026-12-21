@@ -24,7 +24,8 @@ export FILIA_IMG_CHECKED=1
 if [ -z "$(ls -A "$BL/samples")" ]; then
   echo "making harmless files (mkbenign) ..."
   T=$(mktemp -d)
-  OUTDIR=$T "$HERE/run-one.sh" /etc/hostname mkbenign >"$BL/mkbenign.log" 2>&1
+  # in a uid slot of its own, as every run (/dev/kvm 0660: the caller may not open it)
+  UIDSLOT=${MKBENIGN_UIDSLOT:-99} OUTDIR=$T "$HERE/run-one.sh" /etc/hostname mkbenign >"$BL/mkbenign.log" 2>&1
   find "$T/out" -maxdepth 1 -type f -exec mv {} "$BL/samples/" \;
   rm -rf "$T"
 fi

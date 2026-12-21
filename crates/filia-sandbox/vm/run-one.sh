@@ -67,6 +67,10 @@ case $MEM$TIMEOUT in *[!0-9]*) echo "MEM, TIMEOUT: numbers" >&2; exit 2 ;; esac
 # launcher's run folder)
 umask 077
 check_image; check_limits
+if [ -z "${UIDSLOT:-}" ] && ! [ -r /dev/kvm -a -w /dev/kvm ]; then
+  # /dev/kvm only for the group kvm (0660), the caller not in it: only a VM uid can start a VM
+  echo "the caller cannot open /dev/kvm (mode $(stat -c %a /dev/kvm 2>/dev/null)): set UIDSLOT (a VM uid with the group kvm)" >&2; exit 2
+fi
 if [ -n "${UIDSLOT:-}" ]; then
   check_slot "$UIDSLOT"
   echo "== QEMU runs as host uid $(host_uid "$UIDSLOT") (slot $UIDSLOT)$(case $STRICT_GROUPS in 1) echo ', group kvm only' ;; 2) echo ', no groups (/dev/kvm is open to all)' ;; *) echo ', WARNING: with the caller'"'"'s groups (add USER:<kvm gid>:1 to /etc/subgid)' ;; esac)"
