@@ -172,6 +172,15 @@ start() {
   [ -e "$RUN/qemu.pid" ] && stop
   rm -rf "$RUN" 2>/dev/null || { [ "$JAIL" = 1 ] && mapped rm -rf "$RUN"; }
   mkdir -p "$W" "$RUN/hm/tools" "$RUN/hm/cf"; chmod 0711 "$RUN" "$RUN/hm"; chmod 0700 "$W"
+  # the VM and helper uids reach their run folder only through $VB's parents: each needs search
+  # (x) for others (0711 lists nothing). A 0700 parent, e.g. a tmpfs mounted mode=0700, made the
+  # jailed helpers fail later with "Permission denied" and a missing console socket.
+  if [ "$JAIL" = 1 ]; then local p=$RUN
+    while p=$(dirname "$p"); [ "$p" != / ]; do
+      [ "$(( 0$(stat -c %a "$p") & 01 ))" = 1 ] && continue
+      echo "start: $p is not searchable by the VM uids (mode $(stat -c %a "$p")): chmod o+x it (0711 lists nothing)" >&2; exit 2
+    done
+  fi
   python3 -I "$VMDIR/seccomp-deny.py" "$RUN/deny.bpf" >/dev/null; chmod 0444 "$RUN/deny.bpf"
   if [ "$JAIL" = 1 ]; then   # the VM uid: this dir only; default ACL so the caller keeps access
     setfacl -m "u:$VUID:rwx,d:u:$VUID:rwx,d:u:$U:rwx,m::rwx,d:m::rwx" "$W"
