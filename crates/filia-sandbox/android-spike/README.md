@@ -335,6 +335,16 @@ learned from benign files; each run of a new file is compared with it:
   with their origin), shown but no deviation. Connections carry the server name they asked for
   (TLS SNI, HTTP Host), so the same port to any other server stays new.
 
+**All types at once** (`android-relearn.sh [SAMPLES] [N]`): every benign file in
+`~/.local/share/filia/android-samples` (the researcher's own set), N runs each (2), into fresh
+baselines of the current snapshot, with its own sink; activation (`install-android.sh`) runs it
+after every new snapshot. Types: png, jpg, webp, heic, avif, gif, mp4, mkv, webm, 3gp, mp3,
+flac, ogg, wav, m4a, pdf, zip; extensions the phone opens alike share one baseline (jpeg = jpg,
+heif = heic, m4v = mp4, opus = ogg). Learned on 21 Dec 2026 from 37 files in 50 min; checked
+with unseen files: a benign PNG and MP3 without deviation, a truncated MP4 flagged by its
+thumbnail (`+ result thumbnail empty`, `- result thumbnail ok`, `- …/Movies/.thumbnails/N.jpg`).
+Also background: the Thread network stack (`ot-daemon` and its HAL), started on its own.
+
 The baseline is kept per snapshot (hash of its `SHA256SUMS`) and file type, under
 `~/.local/share/filia/android-baseline` (`ANDROID_BASELINE`). The items are parsed in the parser
 jail (`vm/jail.sh`): they come from the guest and the sink. Kernel threads are no items; timer

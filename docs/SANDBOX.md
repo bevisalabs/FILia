@@ -215,7 +215,11 @@ bundle on the analysis host: templates into the RAM folder (`FILIA_ANDROID_VB`, 
 `/run/filia-vb`, a tmpfs of the caller's with mode 0711), one boot with Wi-Fi and the mobile
 link into a sink of the Linux sub-bundle, the snapshot only when both links are up and no
 Ethernet is left. After a reboot the RAM folder is gone: `install-android.sh --activate DIR`.
-Runs then need only `FILIA_ANDROID=DIR` (`own-qemu.sh`, `android-run.sh`).
+Runs then need only `FILIA_ANDROID=DIR` (`own-qemu.sh`, `android-run.sh`). Each new
+snapshot gets new baselines: activation relearns every file type from the researcher's benign
+samples (`~/.local/share/filia/android-samples`, `android-relearn.sh`; 37 files, 17 types: 50 min).
+A VM is started only under a VM uid (`UIDSLOT`): with `/dev/kvm` 0660 the caller cannot open it,
+and `run-one.sh` says so (`baseline.sh` makes its harmless files in slot 99).
 
 Measured on the development machine (21 Dec 2026, nested KVM, `--guests android --watermark
 off`): Linux sub-bundle 7 min (root 4.0 GB instead of 5.3 GB with the watermark runtime), Android

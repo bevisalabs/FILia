@@ -11,7 +11,9 @@
 # phone is booted once with its Wi-Fi and mobile link into a sink and saved as the snapshot every
 # run restores (it restores only into this QEMU and machine, so it is made here, not bundled).
 # The sink comes from the Linux sub-bundle (SINK_VERSION, default: the newest one installed in
-# ~/.local/share/filia/vm). Afterwards: FILIA_ANDROID=DEST ./own-qemu.sh / android-run.sh.
+# ~/.local/share/filia/vm). Then the baselines of every type are learned again for the new
+# snapshot from ~/.local/share/filia/android-samples (ANDROID_SAMPLES; RELEARN=0 skips it).
+# Afterwards: FILIA_ANDROID=DEST ./own-qemu.sh / android-run.sh.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/filia
@@ -52,6 +54,14 @@ activate() {
   case $nets in *ETHERNET*) echo "the phone still has Ethernet: not saved" >&2; exit 1 ;; esac
   "$HERE/own-qemu.sh" snapshot | tail -1
   echo "activated: FILIA_ANDROID=$D (templates and snapshot in $VB)"
+  # a new snapshot needs new baselines: relearned from the researcher's benign samples, if any
+  local SM=${ANDROID_SAMPLES:-$DATA/android-samples}
+  if [ "${RELEARN:-1}" = 1 ] && [ -d "$SM" ]; then
+    "$VMDIR/sink-pool.sh" stop >/dev/null 2>&1 || true; trap - EXIT
+    SINK_VERSION=$SV "$HERE/android-relearn.sh" "$SM"
+  else
+    echo "baselines: none for this snapshot yet (android-relearn.sh SAMPLES)"
+  fi
 }
 
 if [ "${1:-}" = --activate ]; then activate "${2:?DEST}"; exit 0; fi
