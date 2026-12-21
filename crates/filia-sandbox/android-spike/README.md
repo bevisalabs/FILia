@@ -293,3 +293,30 @@ volume.
 
 Exit of Phase A: the spike report (numbers, daemon list, device list, FBE result, network
 baseline) and the go/no-go recorded in ARCHITECTURE section 0 as pending.
+
+## Noticing deviating behaviour: the per-type baseline (`android-run.sh`, `android-baseline.sh`)
+
+What opening a benign file of one type always does on this phone (which processes read it, how
+scan, thumbnail, VIEW and the helper end, which processes start, which files under `/data` are
+written, crashes, SELinux denials, every DNS name and TCP/HTTP request the sink catches) is
+learned from benign files; each run of a new file is compared with it:
+
+    android-baseline.sh 3 benign1.jpg benign2.jpg ...   # learn (benign files only), 3 runs each
+    android-run.sh suspect.jpg                          # exit 3 if anything deviates
+
+- **new**: items benign files of the type never produced (a request, a process, a crash, a reader).
+- **missing**: what opening benign files of the type always does on the file's own path (readers,
+  phase outcomes, its thumbnail) and this file did not: a parser that bailed out.
+- **background**: the phone's own connectivity check (`tools/android-background.txt`, exact items
+  with their origin), shown but no deviation. Connections carry the server name they asked for
+  (TLS SNI, HTTP Host), so the same port to any other server stays new.
+
+The baseline is kept per snapshot (hash of its `SHA256SUMS`) and file type, under
+`~/.local/share/filia/android-baseline` (`ANDROID_BASELINE`). The items are parsed in the parser
+jail (`vm/jail.sh`): they come from the guest and the sink. Kernel threads are no items; timer
+services do not count as missing (few learning runs put them in "always" by chance).
+
+Measured (host QEMU 11.1.4 with `-sandbox`, phone variant, nested): about 33 s per learning run,
+36–43 s per compared run. 6 runs of 2 benign JPEGs, then: a third benign JPEG gave no deviation
+(only background: the connectivity check after the restore's clock jump); a truncated JPEG gave
+`+ result thumbnail empty`, `- result thumbnail ok`, `- file /data/media/N/Pictures/.thumbnails/N.jpg`.
