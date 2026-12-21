@@ -12,7 +12,7 @@
 # Needs: python3, qemu-img; the prepared image dir CF (default cf-filia next to this script).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SEASON=$1; VB=${2:-/dev/shm/filia-vb}; CF=${CF:-$HERE/cf-filia}
+SEASON=$1; VB=${2:-/dev/shm/filia-vb}; CF=${CF:-${FILIA_ANDROID_WORK:-$HERE}/cf-filia}
 [ -f "$SEASON/state.tar" ] || { echo "no $SEASON/state.tar" >&2; exit 1; }
 [ -d "$CF/bin" ] || { echo "no prepared image dir $CF (prepare-image.sh)" >&2; exit 1; }
 rm -rf "$VB"; mkdir -p "$VB/state"

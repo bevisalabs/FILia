@@ -28,17 +28,19 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-CF="${CF:-$HERE/cf}"   # CF=…/cf-filia: a prepared image (tools/fbe-off.py + vbmeta with verification off)
+# the data (downloads, images, saved states, results, samples): FILIA_ANDROID_WORK, default here
+K="${FILIA_ANDROID_WORK:-$HERE}"
+CF="${CF:-$K/cf}"   # CF=…/cf-filia: a prepared image (tools/fbe-off.py + vbmeta with verification off)
 IMG="${IMG:-filia-android-cf-runner:latest}"
 NET="${NET:-slirp}"; VSOCK="${VSOCK:-user}"
 VMM="${VMM:-qemu_cli}"; CPUS="${CPUS:-4}"; MEM="${MEM:-4096}"
 BOOT_N="${BOOT_N:-10}"; MATRIX_N="${MATRIX_N:-3}"; BOOT_TIMEOUT="${BOOT_TIMEOUT:-1200}"
 RAM="${RAM:-1}"; RAM_SIZE="${RAM_SIZE:-24g}"
-SEASON="${SEASON:-$HERE/seasoned/default}"   # saved, preconfigured state (season step)
+SEASON="${SEASON:-$K/seasoned/default}"   # saved, preconfigured state (season step)
 DOCKER_CPUS="${DOCKER_CPUS:-10}"; NET_MINUTES="${NET_MINUTES:-10}"; KEEP="${KEEP:-0}"
 OLD_CF="${OLD_CF:-}"; WEBP_POC="${WEBP_POC:-}"
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
-OUT="$HERE/results/$RUN_ID"; REPORT="$OUT/report.md"
+OUT="$K/results/$RUN_ID"; REPORT="$OUT/report.md"
 C="filia-android-cf-$RUN_ID"
 mkdir -p "$OUT/home" "$OUT/qemu" "$OUT/raw"
 SERIAL=""
@@ -67,7 +69,7 @@ start_container() {
   # --init: PID 1 must reap the VMMs that stop_cvd leaves behind (zombies otherwise)
   docker run -d --init --name "$C" --network none --cpus "$DOCKER_CPUS" --shm-size 1g \
     "${dev[@]}" "${caps[@]}" "${env[@]}" ${DOCKER_EXTRA:-} \
-    -v "$CF":/cf:ro -v "$HERE/qemu-wrap":/opt/qemu-wrap:ro -v "$HERE/samples":/samples:ro \
+    -v "$CF":/cf:ro -v "$HERE/qemu-wrap":/opt/qemu-wrap:ro -v "$K/samples":/samples:ro \
     -v "$HERE/tools":/tools:ro -v "$OUT":/out "${work[@]}" \
     ${OLD_CF:+-v "$OLD_CF":/oldcf:ro} "$IMG" >/dev/null || { log "docker run failed"; exit 1; }
   sleep 2
@@ -358,7 +360,7 @@ step_triggers() {    # A.2.5
   local e n mime p id h am th tu avc
   for e in $SAMPLES; do
     n="${e%%:*}"; mime="${e#*:}"; p="/storage/emulated/0/Download/$n"
-    [ -f "$HERE/samples/$n" ] || { rep "| $n | missing | | | | | |"; continue; }
+    [ -f "$K/samples/$n" ] || { rep "| $n | missing | | | | | |"; continue; }
     sh_ 'logcat -c; logcat -b crash -c' >/dev/null 2>&1
     adb push "/samples/$n" /sdcard/Download/ >/dev/null 2>&1
     # phase 1: media scan
@@ -805,7 +807,7 @@ cpu_gate() {
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "missing image $IMG (runner/build-runner.sh)"; exit 1; }
 STEPS=("$@"); [ ${#STEPS[@]} -gt 0 ] || STEPS=(precheck)
 [ "${STEPS[0]}" = all ] && STEPS=(precheck netproof boot matrix resources parallel daemons avx2 triggers crash observe disk network netsink)
-{ echo "# FILia Android spike report $RUN_ID"; echo; echo "build: $(head -4 "$HERE/artifacts/MANIFEST" | tail -2 | tr -s ' ' | tr '\n' ' ')"
+{ echo "# FILia Android spike report $RUN_ID"; echo; echo "build: $(head -4 "$HERE/PREBUILT-MANIFEST" | tail -2 | tr -s ' ' | tr '\n' ' ')"
   echo "config: NET=$NET VSOCK=$VSOCK VMM=$VMM CPUS=$CPUS MEM=$MEM BOOT_N=$BOOT_N MATRIX_N=$MATRIX_N BOOT_TIMEOUT=$BOOT_TIMEOUT DOCKER_CPUS=$DOCKER_CPUS RAM=$RAM LAUNCH_EXTRA=${LAUNCH_EXTRA:-} steps: ${STEPS[*]}"; echo; } > "$REPORT"
 start_container
 HELP="$(x sh -c '/cf/bin/assemble_cvd --helpxml; /cf/bin/run_cvd --helpxml' 2>/dev/null)"

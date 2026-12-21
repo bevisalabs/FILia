@@ -14,6 +14,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
 F=$1; OUT=${2:-$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX")}
+. "$HERE/tools/android-env.sh"   # FILIA_ANDROID: VB, CF_HOST, HELPER_DEX of an installed bundle
 VB="${VB:-/dev/shm/filia-vb}"; export VB
 [ -f "$F" ] || { echo "no file $F" >&2; exit 2; }
 [ -f "$VB/snap/SHA256SUMS" ] || { echo "no snapshot in $VB/snap (own-qemu.sh snapshot)" >&2; exit 2; }

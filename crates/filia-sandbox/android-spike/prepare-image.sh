@@ -17,14 +17,15 @@
 # Needs: python3, docker (the runner image filia-android-cf-runner:latest, for avbtool).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-A="$HERE/artifacts"; CF="$HERE/cf"; OUT="$HERE/cf-filia"
+# data in FILIA_ANDROID_WORK (default: here); the pins always come from this recipe's PREBUILT-MANIFEST
+K="${FILIA_ANDROID_WORK:-$HERE}"; A="$K/artifacts"; CF="$K/cf"; OUT="$K/cf-filia"; M="$HERE/PREBUILT-MANIFEST"
 IMG="${IMG:-filia-android-cf-runner:latest}"
 
 zip=$(ls "$A"/aosp_cf_x86_64_only_phone-img-*.zip 2>/dev/null | head -1 || true)
 if [ ! -d "$CF/bin" ]; then
   [ -n "$zip" ] && [ -f "$A/cvd-host_package.tar.gz" ] || { echo "run ./fetch.sh first" >&2; exit 1; }
   for f in "$zip" "$A/cvd-host_package.tar.gz"; do
-    want=$(awk -v n="$(basename "$f")" '$1==n {print $3}' "$A/MANIFEST")
+    want=$(awk -v n="$(basename "$f")" '$1==n {print $3}' "$M")
     have=$(sha256sum "$f" | cut -d' ' -f1)
     [ -n "$want" ] && [ "$want" = "$have" ] || { echo "SHA-256 mismatch or not in MANIFEST: $f" >&2; exit 1; }
     echo "ok $(basename "$f") $have"
@@ -45,7 +46,7 @@ docker run --rm --network none -u "$(id -u)" -v "$CF":/cf:ro -v "$OUT":/o --entr
    /cf/bin/avbtool info_image --image /o/vbmeta.img | grep -E '^(Flags|Rollback Index):'"
 
 { echo "FILia prepared Android image ($(date -u +%FT%TZ))"
-  grep -E '^(branch|target|build):' "$A/MANIFEST" || true
+  grep -E '^(branch|target|build):' "$M" || true
   echo "userdata encryption: off (tools/fbe-off.py, $(tail -1 "$OUT/fbe-off.log"))"
   echo "vbmeta: flags 3 (verity and verification disabled), rollback index $rb"
   echo "launch with: --userdata_format=ext4 --data_policy=always_create (the prebuilt userdata.img is f2fs)"

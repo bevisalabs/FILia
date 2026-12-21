@@ -76,10 +76,14 @@ RUN ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 # the guest on the read-only models disk. About +1.5 GiB, of which torch
 # 0.9 GiB (Video Seal, Stable Signature); WM_TORCH=0 leaves torch out.
 ARG WM_TORCH=1
+# WM=0: no watermark runtime at all (the sub-bundle selection: [sandbox] watermark = "off");
+# /opt/filia/wm/runtime says which one the image has, run-one.sh refuses "watermark" without it
+ARG WM=1
 ARG TRUSTMARK_SDIST=https://files.pythonhosted.org/packages/53/41/32e84596af94e8696c55060d55eb9eed9d99722a673d12212a1c0c4ef1d2/trustmark-0.9.2.tar.gz
 ARG TRUSTMARK_SHA256=bcaa3bc38ead1c0558df81932672f34e306efaed31389da57dbed100e236b28a
 COPY wm-requirements.txt /opt/filia/wm-requirements.txt
-RUN R=/opt/filia/wm-requirements.txt \
+RUN if [ "$WM" = 0 ]; then mkdir -p /opt/filia/wm && echo none >/opt/filia/wm/runtime; exit 0; fi \
+ && R=/opt/filia/wm-requirements.txt \
  && if [ "$WM_TORCH" = 0 ]; then grep -v '# torch$' $R >/tmp/wm-req.txt; R=/tmp/wm-req.txt; fi \
  && python -m venv /opt/filia/wm \
  && /opt/filia/wm/bin/pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: \
@@ -93,6 +97,7 @@ RUN R=/opt/filia/wm-requirements.txt \
  && tar -xzf /tmp/tm.tar.gz -C /opt/filia/wm/vendor/trustmark --strip-components=1 trustmark-0.9.2/LICENSE \
  && rm -f /tmp/tm.tar.gz /tmp/wm-req.txt \
  && echo "$WM_TORCH" >/opt/filia/wm/torch \
+ && { [ "$WM_TORCH" = 0 ] && echo onnx || echo full; } >/opt/filia/wm/runtime \
  && { /opt/filia/wm/bin/python -I -m compileall -q /opt/filia/wm/lib /opt/filia/wm/vendor >/dev/null || true; } \
  && /opt/filia/wm/bin/python -I -c 'import numpy, PIL, pywt, cv2, onnxruntime' \
  && { [ "$WM_TORCH" = 0 ] || /opt/filia/wm/bin/python -I -c 'import torch'; }

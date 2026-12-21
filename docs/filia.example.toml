@@ -112,6 +112,14 @@ timeout = "5m"                  # per program run
 memory = "2g"                   # per run; "none" = the engine's default
 disk = "20GiB"                  # writes per run before it is stopped; 0 = no limit
 parallel = 0                    # runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB)
+# What the bundle step (`filia sandbox build`, online) prepares: one sub-bundle per guest kind
+# selected for analysis, built and installed by you. "linux": the Linux VM (and the sink every
+# network run uses); "android": a prepared stock Android phone (x86-64-v3 CPU; needs the Linux
+# sub-bundle's sink, which the bundle step then builds too).
+guests = ["linux"]
+# The watermark detectors' runtime in the Linux guest: "off" (none), "onnx" (without PyTorch,
+# ONNX detectors only) or "full" (+1.5 GiB). Their models come from `filia models bundle`.
+watermark = "off"
 
 [serve]                         # the live page of `filia scan --serve`
 enabled = false                 # true: every scan serves it, as --serve does
