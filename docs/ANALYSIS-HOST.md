@@ -1,17 +1,18 @@
 # FILia – Preparing an analysis host for the VM sandbox
 
-Status: **prototype** (branch `agent/2026-12-17-kvm-sandbox`). The VM sandbox replaces the
-Docker/Kata plan of SANDBOX.md with VMs that FILia starts itself on KVM: one fresh,
-single-use VM per program run, QEMU jailed by bubblewrap and seccomp, Arch Linux guests, an
-eBPF sensor inside, every write read back from the scratch disk, the network always on against
-a sink VM, and a baseline that leaves only what is new.
-The reasons and the target architecture are in the research report [Secure KVM file
-detonation sandbox](research/Secure%20KVM%20file%20detonation%20sandbox.md) (decision pending in ARCHITECTURE.md section 0). The prototype is the
-shell scripts in `crates/filia-sandbox/vm/` (and `android-spike/` for the phone); since 22 Dec 2026
-`filia` drives them itself (`[sandbox] engine = "vm"`: `filia scan` phase 5, `filia sandbox
-open|run|check|install|activate|baseline`, docs/SANDBOX.md), and carries them in its binary. Their
-port to Rust (section 9) follows once the setup is settled.
-The image is built on an online bundle host and installed on the offline analysis host (section 2).
+Status: **prototype, usable for experiments** (22 Dec 2026). The VM sandbox (`[sandbox] engine =
+"vm"`, the `analysis` profile's engine) runs every program on a file in a fresh, single-use KVM
+VM that FILia starts itself: QEMU jailed by bubblewrap and seccomp, Arch Linux guests, an eBPF
+sensor inside, every write read back from the scratch disk, the network always on against a sink
+VM, and a baseline that leaves only what is new. It replaced the Docker/Kata plan (SANDBOX.md
+keeps the container back end for other machines; reasons in the research report [Secure KVM file
+detonation sandbox](research/Secure%20KVM%20file%20detonation%20sandbox.md)). The machinery is the
+reviewed shell scripts in `crates/filia-sandbox/vm/` (and `android-spike/` for the phone);
+`filia` carries them in its binary and drives them (`filia scan` phase 5, `filia sandbox
+build|install|activate|baseline|check|open|run|scripts`). Their port to Rust (section 9) follows.
+The guest images are built on an online bundle host and installed on the offline analysis host
+(section 2). The Android guest is integrated but **has not run end to end through `filia`**
+(it needs an x86-64-v3 CPU; help testing it is welcome).
 
 This page is the single list of what an analysis host needs, so that the setup can be repeated
 on any machine.
@@ -733,73 +734,26 @@ the baseline's noise on `open` (Chromium's profile: a few random names per run, 
 when they stay in `/tmp`; learning with `REPEAT` 3+ and more samples reduces the rest); the
 scripts' Rust port (B1–B13 above) and a native pcap/debugfs reader in Rust.
 
-## 10. State on 18 Dec 2026, and continuing on a new machine
+## 10. Developing on the scripts from a clone
 
-**Where things are.** All three repositories are on GitHub (bevisalabs); nothing lives only on
-the first test host.
-
-| What | Where |
-|---|---|
-| VM sandbox prototype, sensor, this document | FILia branch `agent/2026-12-17-kvm-sandbox`, PR #17 → `dev` |
-| Single-file check (`filia check`, upload, engine overview) | FILia branch `agent/2026-12-18-single-file-check`, PR #18 → `dev` |
-| Training instance profiles (`FDT_PROFILE`) | filia-detect-train branch `agent/2026-12-18-instance-types`, PR #6 → `main` (now `dev`) |
-| Research, plans, reviews | `docs/research/` (index: `docs/research/README.md`) |
-| Android spike kit (scripts; downloads are fetched again) | `crates/filia-sandbox/android-spike/` (README there) |
-
-**Done (Linux VM sandbox, prototype):** jailed single-use KVM guests (Arch, pinned), bundle and
-install, host setup and check, the network always on against a shared sink with slots, the eBPF
-sensor (aya), scratch-disk and network reports, the baseline with three item classes, every
-viewer people use (browsers included), both rounds of the independent review, a scheduler
-prototype. Measured on the first test host (a nested-KVM VM on a 2012 Xeon); timings there are
-relative.
-
-**Why a new machine.** The first test host's CPU (Sandy Bridge: no MOVBE, BMI2, AVX2) cannot
-run any Android x86_64 image: Cuttlefish boots, Android's init dies on `movbe` (evidence in
-`crates/filia-sandbox/android-spike/evidence/`). The new machine needs **Haswell or newer**,
-VT-x/AMD-V, ideally bare metal (nested is fine for development), 32 GB RAM or more, and
-≈ 100 GB free on a real disk.
-
-**From a fresh clone, in this order:**
+The analysis host itself needs no clone (section 5.1; the flow is in SANDBOX.md, "The VM
+sandbox: engine vm"). To work on the scripts, run them from a source tree, by hand or through
+`filia` with `--set sandbox.vm_scripts=$PWD/crates/filia-sandbox`:
 
 ```sh
-git clone --recurse-submodules -b agent/2026-12-17-kvm-sandbox https://github.com/bevisalabs/FILia.git
-git clone https://github.com/bevisalabs/FILia-detect.git
-git clone https://github.com/bevisalabs/FILia-detect-train.git
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git
 cd FILia/crates/filia-sandbox/vm
-
-# 1. host (section 3): packages, user in group kvm, subordinate ids incl. the kvm line,
-#    /dev/kvm 0660, no nested, no vhost, KSM off, sysctls; then log in anew
-sudo ./setup-analysis-host.sh --role both            # dry run: read it
-sudo ./setup-analysis-host.sh --role both --apply
+sudo ./setup-analysis-host.sh --role both            # dry run: read it; then --apply
 ./host-check.sh                                       # no FAIL; TMPDIR on a real disk
-
-# 2. image (section 5), on a real disk, not a tmpfs /tmp
 export TMPDIR=~/.cache/filia/tmp; mkdir -p "$TMPDIR" ~/.cache/filia/bundles
-./bundle-image.sh dev ~/.cache/filia/bundles
-./install-image.sh ~/.cache/filia/bundles/filia-sandbox-vm-dev.tar
-
-# 3. the filter, shared sink, baseline, a quick regression (sections 6, 6.1, 7)
-./jail-selftest.sh                                                                         # "OK seccomp filter and jail: 28 calls checked, 0 wrong"
-./sink-pool.sh start 4
+./bundle-image.sh dev ~/.cache/filia/bundles && ./install-image.sh ~/.cache/filia/bundles/filia-sandbox-vm-dev.tar
+./jail-selftest.sh                                    # "OK seccomp filter and jail: 28 calls checked, 0 wrong"
 ./baseline.sh 3
-UIDSLOT=10 ./run-one.sh ~/.local/share/filia/vm/dev.baseline/samples/image.jpg open jpg   # "new this time: 0"
-UIDSLOT=11 ./run-one.sh /etc/hostname fsprobe                                             # canaries, link, delete
-UIDSLOT=12 ./run-one.sh /etc/hostname netprobe                                            # DNS, HTTP, scans
-
-# 4. Android, Phase A (docs/research/Android integration plan.md; README in android-spike/)
-cd ../android-spike && ./fetch.sh && ./make-samples.sh && runner/build-runner.sh && ./spike.sh
+UIDSLOT=3000 ./run-one.sh ~/.local/share/filia/vm/dev.baseline/samples/image.jpg open jpg   # "new this time: 0"
+UIDSLOT=3001 ./run-one.sh /etc/hostname fsprobe       # canaries, link, delete
+UIDSLOT=3002 ./run-one.sh /etc/hostname netprobe      # DNS, HTTP, scans
 ```
 
-Expect on a newer bare-metal host: shorter boots and runs than the numbers in section 8 (they
-come from nested KVM on a 2012 CPU); record the new numbers there.
-
-**Next steps, in order:**
-
-1. Android Phase A on the new machine (the spike, then go/no-go with the owner).
-2. Re-measure section 8 on the new machine; run `vm/scheduler.py` on a mixed set.
-3. The Rust backend in `filia-sandbox` (replaces the scripts; section 9 lists what it must
-   cover, including the review items B1–B13).
-4. Decisions pending with the owner: the KVM-VM sandbox in ARCHITECTURE section 0 (replacing
-   the Kata/Docker entry); the upload token design in PR #18 (a separate upload token instead
-   of the session token); merging PRs #17 and #18; the old `mrwiora` URLs in FILia-detect and
-   filia-detect-train (to `bevisalabs`; FILia is done).
+Timings in section 8 come from nested KVM on a 2012 CPU; record numbers from newer or bare-metal
+hosts there. The Android guest's development kit is `crates/filia-sandbox/android-spike/` (its
+README); it needs an x86-64-v3 CPU.

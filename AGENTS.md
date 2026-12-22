@@ -116,6 +116,11 @@ Re-run only what failed while you fix it. Run the full suite again before you co
   upload, names, contact data, device ids, GPS, per-recipient watermarks). Research and catalogue
   entries name what leaks and to whom it points, privacy-relevant markers first; the catalogue is
   [docs/PLATFORM-MARKERS.md](docs/PLATFORM-MARKERS.md) (ARCHITECTURE section 0.2).
+- **The VM sandbox** (`[sandbox] engine = "vm"`) is `crates/filia-sandbox/src/vm.rs` driving the
+  scripts of `vm/` and `android-spike/`, which `build.rs` builds into the binary. A script change
+  is a change of what `filia` runs: keep the result files (`RESULT_DIR`, `android-run.sh` OUT),
+  the item vocabulary (`vm.rs` classes, the `NEVER` list) and docs/ANALYSIS-HOST.md 6.2
+  (environment, uid slots, exit codes) in step, and never let a file name reach a shell.
 - **Record decisions** in `docs/ARCHITECTURE.md` (and the feature's own doc). If you change a
   default, a rule id, a key in the configuration or the result schema, say so in the PR.
 - **Configuration:** every setting lives in the TOML configuration (`filia-config`);

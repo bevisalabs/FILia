@@ -17,8 +17,8 @@ Two back ends (`[sandbox] engine`):
   **No container engine and no Docker** on the analysis host. The guest images come as
   sub-bundles built online and installed offline (section "The VM sandbox: engine vm" below;
   host setup in [ANALYSIS-HOST.md](ANALYSIS-HOST.md)).
-* **`"auto"`, `"podman"`, `"docker"`: containers** (the first version, described in most of this
-  page): one container per program run, with Kata Containers (a VM per run; the engine is then
+* **`"auto"`, `"podman"`, `"docker"`: containers** (the first version, described from "The container
+  back end" on): one container per program run, with Kata Containers (a VM per run; the engine is then
   Docker, Kata does not support Podman) or gVisor if installed. Kata has never run with FILia
   (TESTING.md part C).
 
@@ -26,6 +26,81 @@ ZIP, 7z and RAR programs are favourite targets: WinRAR CVE-2023-38831, CVE-2025-
 CVE-2025-8088 (exploited), 7-Zip CVE-2025-11001/11002 (symlinks leave the target folder),
 libarchive CVE-2025-5914 (RAR reader). FILia's own unpackers are pure Rust; this add-on answers a
 different question: *what would happen if a person opened this file with the usual program?*
+
+## The VM sandbox: engine vm
+
+The flow on an offline analysis host (Arch Linux in the examples; ANALYSIS-HOST.md has every
+prerequisite and Debian/Fedora names):
+
+```sh
+# online machine (bundle host): Docker or Podman; for Android also KVM and an x86-64-v3 CPU
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
+filia sandbox build --source . --out ~/bundles --set 'sandbox.guests=["linux","android"]'
+#   -> filia-sandbox-vm-V.tar, filia-sandbox-android-V.tar, and their sha256
+
+# analysis host (offline): the release binary (or the offline build, ANALYSIS-HOST.md), then
+sudo setup-analysis-host.sh --role analysis --apply [--android]   # from the scripts folder below
+filia sandbox install filia-sandbox-vm-V.tar         # checked, read-only, ~/.local/share/filia/vm/V
+filia sandbox baseline                                # once per image: what each program always does
+filia sandbox install filia-sandbox-android-V.tar    # Android: install and activate (snapshot)
+filia sandbox baseline --android ~/benign-samples     # Android: the phone's baselines (activation does it from ~/.local/share/filia/android-samples)
+filia sandbox check                                   # host checks, bundles, baselines, sink, Android
+filia scan /data --set sandbox.enabled=true           # or `filia config init` (analysis profile: engine "vm")
+filia sandbox activate                                # Android, after every reboot (RAM folder)
+```
+
+With `engine = "vm"`:
+
+* **The scripts come with the binary.** `vm/` and `android-spike/` (the reviewed shell and
+  Python scripts that drive QEMU, the jail, the sink and the reports) are built into `filia`;
+  on first use they are written read-only to `~/.local/share/filia/scripts/VERSION-ID/` and
+  compared byte for byte with the built-in copy before every use (a changed, extra or writable
+  file is refused, never repaired). `setup-analysis-host.sh` and `host-check.sh` are in that
+  folder too, so the analysis host needs no clone of the source. `[sandbox] vm_scripts` points
+  at a source tree instead (development).
+* **What runs.** Per file, by content for archives and PDFs and by extension otherwise, the
+  programs `vm/baseline.sh` learns: `unzip`, `7z`, `bsdtar` for zip; `bsdtar`, `7z` for tar
+  and compressed files; `7z`/`unrar` and `bsdtar` for 7z/RAR; `open` (every viewer,
+  thumbnailer and headless browser of the type) for everything else. With `android` selected
+  and activated, every file the phone opens (png, jpg, webp, heic, avif, gif, mp4, mkv, webm,
+  3gp, mp3, flac, ogg, wav, m4a, pdf, zip by extension) also goes through the phone. Each
+  program run is `vm/run-one.sh FILE TOOL TYPE` (each argument on its own, no shell, absolute
+  paths) with a uid slot of its own (3000–31999); an Android run is
+  `android-spike/android-run.sh FILE OUT`.
+* **Environment.** FILia clears the environment of every script down to `HOME`, `USER`,
+  `LOGNAME`, `XDG_*`, `DBUS_SESSION_BUS_ADDRESS`, `TMPDIR` and sets a fixed `PATH`, so nothing in
+  the caller's shell (`LIMITS=0`, `NET=0`, `HARDEN=`, `VIEW=usr`, `KEEP=1`) can weaken a run;
+  the scripts get TERM when FILia ends (`setpriv --pdeathsig`), so no VM outlives it, and Ctrl-C
+  stops the runs and the sinks FILia started.
+* **Sinks.** The Linux runs share one sink VM (`vm/sink-pool.sh`, uid slot 65000; started for
+  the batch unless one runs, stopped afterwards unless a run of another process still uses it:
+  `sink-pool.sh stop-idle`); the Android runs get a sink of their own (slot 65001). One Android
+  batch at a time per host (one run folder `$VB/run`, one sink slot).
+* **Scheduling.** Runs start as RAM and CPUs allow: RAM = MemAvailable − 3 GiB at the start
+  (minus the sinks: 0.75 GiB + 64 MiB per slot), CPUs = all but one; a Linux run counts its guest
+  plus 512 MiB (1.5 GiB, 3 GiB for `open`) and one CPU, an Android run 6 GiB and 4 CPUs, and one
+  Android run at a time (one run folder and sink slot). `[sandbox] parallel` caps the number of
+  runs. In queue order, the first job that fits starts (a job passed over 8 times then waits for
+  room). `max_time`: no run starts after it; a file of which some programs ran gets an FM-108
+  finding for the ones that did not.
+* **Results.** `run-one.sh` writes `RESULT_DIR/{items,new,status}`, `android-run.sh`
+  `OUT/{items,new,missing,background,status}`; FILia reads them size-capped and as hostile text
+  and turns **what the baseline does not explain** into findings (table below). Without a
+  baseline only the items no baseline removes (incomplete runs, kernel faults, canaries, crashes,
+  sensitive opens, privilege, exec from writable folders …) are findings; the rest is one FM-113
+  info finding saying the run was not compared. A run that did not happen is an FM-108 finding.
+* `[sandbox]` keys used: `guests`, `timeout` (per program run, the guest's `TIMEOUT`), `tools`
+  (`unzip`, `7z`, `bsdtar`, `unrar`; the PDF tools mean `open`), `parallel`, `max_time`,
+  `vm_version`, `vm_scripts`; `runtime`, `allow_shared_kernel`, `memory`, `disk` are the
+  containers' only. A custom command (`open -- COMMAND`) needs a container engine.
+
+**Tested** on 22 Dec 2026 on the nested development host (Linux path end to end: see the PR and
+TESTING.md part CV). The Android path is tested with unit tests and recorded result files only:
+it has not run end to end through `filia` (the development host's CPU is not x86-64-v3).
+
+## The container back end
+
+The rest of this page up to "Sub-bundles" describes the containers (`engine = "auto"`, `"podman"`, `"docker"`); findings, sub-bundles and the watermark quick start apply to both back ends.
 
 ## How VirusTotal does it, and what FILia takes from it
 
@@ -173,77 +248,6 @@ filia sandbox run scan.filia --set sandbox.select=containers --set sandbox.paral
 If the cache is not fast enough, the alternative is FILia driving Firecracker or Cloud
 Hypervisor directly and restoring a snapshot per file; that needs a guest agent and a VM image
 of its own and is not built.
-
-## The VM sandbox: engine vm
-
-The flow on an offline analysis host (Arch Linux in the examples; ANALYSIS-HOST.md has every
-prerequisite and Debian/Fedora names):
-
-```sh
-# online machine (bundle host): Docker or Podman; for Android also KVM and an x86-64-v3 CPU
-git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
-filia sandbox build --source . --out ~/bundles --set 'sandbox.guests=["linux","android"]'
-#   -> filia-sandbox-vm-V.tar, filia-sandbox-android-V.tar, and their sha256
-
-# analysis host (offline): the release binary (or the offline build, ANALYSIS-HOST.md), then
-sudo setup-analysis-host.sh --role analysis --apply [--android]   # from the scripts folder below
-filia sandbox install filia-sandbox-vm-V.tar         # checked, read-only, ~/.local/share/filia/vm/V
-filia sandbox baseline                                # once per image: what each program always does
-filia sandbox install filia-sandbox-android-V.tar    # Android: install and activate (snapshot)
-filia sandbox baseline --android ~/benign-samples     # Android: the phone's baselines (activation does it from ~/.local/share/filia/android-samples)
-filia sandbox check                                   # host checks, bundles, baselines, sink, Android
-filia scan /data --set sandbox.enabled=true           # or `filia config init` (analysis profile: engine "vm")
-filia sandbox activate                                # Android, after every reboot (RAM folder)
-```
-
-With `engine = "vm"`:
-
-* **The scripts come with the binary.** `vm/` and `android-spike/` (the reviewed shell and
-  Python scripts that drive QEMU, the jail, the sink and the reports) are built into `filia`;
-  on first use they are written read-only to `~/.local/share/filia/scripts/VERSION-ID/` and
-  compared byte for byte with the built-in copy before every use (a changed, extra or writable
-  file is refused, never repaired). `setup-analysis-host.sh` and `host-check.sh` are in that
-  folder too, so the analysis host needs no clone of the source. `[sandbox] vm_scripts` points
-  at a source tree instead (development).
-* **What runs.** Per file, by content for archives and PDFs and by extension otherwise, the
-  programs `vm/baseline.sh` learns: `unzip`, `7z`, `bsdtar` for zip; `bsdtar`, `7z` for tar
-  and compressed files; `7z`/`unrar` and `bsdtar` for 7z/RAR; `open` (every viewer,
-  thumbnailer and headless browser of the type) for everything else. With `android` selected
-  and activated, every file the phone opens (png, jpg, webp, heic, avif, gif, mp4, mkv, webm,
-  3gp, mp3, flac, ogg, wav, m4a, pdf, zip by extension) also goes through the phone. Each
-  program run is `vm/run-one.sh FILE TOOL TYPE` (each argument on its own, no shell, absolute
-  paths) with a uid slot of its own (3000–31999); an Android run is
-  `android-spike/android-run.sh FILE OUT`.
-* **Environment.** FILia clears the environment of every script down to `HOME`, `USER`,
-  `LOGNAME`, `XDG_*`, `DBUS_SESSION_BUS_ADDRESS`, `TMPDIR` and sets a fixed `PATH`, so nothing in
-  the caller's shell (`LIMITS=0`, `NET=0`, `HARDEN=`, `VIEW=usr`, `KEEP=1`) can weaken a run;
-  the scripts get TERM when FILia ends (`setpriv --pdeathsig`), so no VM outlives it, and Ctrl-C
-  stops the runs and the sinks FILia started.
-* **Sinks.** The Linux runs share one sink VM (`vm/sink-pool.sh`, uid slot 65000; started for
-  the batch unless one runs, stopped afterwards unless a run of another process still uses it:
-  `sink-pool.sh stop-idle`); the Android runs get a sink of their own (slot 65001). One Android
-  batch at a time per host (one run folder `$VB/run`, one sink slot).
-* **Scheduling.** Runs start as RAM and CPUs allow: RAM = MemAvailable − 3 GiB at the start
-  (minus the sinks: 0.75 GiB + 64 MiB per slot), CPUs = all but one; a Linux run counts its guest
-  plus 512 MiB (1.5 GiB, 3 GiB for `open`) and one CPU, an Android run 6 GiB and 4 CPUs, and one
-  Android run at a time (one run folder and sink slot). `[sandbox] parallel` caps the number of
-  runs. In queue order, the first job that fits starts (a job passed over 8 times then waits for
-  room). `max_time`: no run starts after it; a file of which some programs ran gets an FM-108
-  finding for the ones that did not.
-* **Results.** `run-one.sh` writes `RESULT_DIR/{items,new,status}`, `android-run.sh`
-  `OUT/{items,new,missing,background,status}`; FILia reads them size-capped and as hostile text
-  and turns **what the baseline does not explain** into findings (table below). Without a
-  baseline only the items no baseline removes (incomplete runs, kernel faults, canaries, crashes,
-  sensitive opens, privilege, exec from writable folders …) are findings; the rest is one FM-113
-  info finding saying the run was not compared. A run that did not happen is an FM-108 finding.
-* `[sandbox]` keys used: `guests`, `timeout` (per program run, the guest's `TIMEOUT`), `tools`
-  (`unzip`, `7z`, `bsdtar`, `unrar`; the PDF tools mean `open`), `parallel`, `max_time`,
-  `vm_version`, `vm_scripts`; `runtime`, `allow_shared_kernel`, `memory`, `disk` are the
-  containers' only. A custom command (`open -- COMMAND`) needs a container engine.
-
-**Tested** on 22 Dec 2026 on the nested development host (Linux path end to end: see the PR and
-TESTING.md part C). The Android path is tested with unit tests and recorded result files only:
-it has not run end to end through `filia` (the development host's CPU is not x86-64-v3).
 
 ## Use (containers)
 
@@ -547,7 +551,7 @@ files): build the image with `docker build` from `vm/` as `bundle-image.sh` does
 `docker run --rm --network=none -v MODELS:/sandbox/models:ro -v DIR:/in:ro IMAGE
 /opt/filia/wm-detect /in/FILE /sandbox/models`.
 
-## Limits and next steps
+## Limits and next steps (containers)
 
 * Its benefit over the static checks is not measured yet. Plan: run the archive and media corpus
   of FILia-detect-train through both and count what only the sandbox finds (so far: link chains
@@ -565,12 +569,12 @@ files): build the image with `docker build` from `vm/` as `bundle-image.sh` does
   disclosure is the main media attack), and a baseline of normal reads and programs per tool
   (measured on files the static checks found clean). Running every media file, also clean ones,
   is `select = "all"`; worth it once VMs are in place.
-* Planned: `filia kit` / `filia setup` to prepare an analysis machine (engine, Kata Containers,
-  the image) in one step; today that is `filia sandbox check` and `filia sandbox build`.
+* Planned: `filia kit` / `filia setup` to prepare an analysis machine in one step; today that is
+  `setup-analysis-host.sh`, `filia sandbox install`, `baseline` and `check` (engine vm).
 
 ## Tests that need the analysis machine (KVM, Kata Containers)
 
-CI (`sandbox` job) runs everything on Docker with runc. These need a machine with `/dev/kvm`
+The VM sandbox's tests are TESTING.md part CV. CI (`sandbox` job) runs everything on Docker with runc. These need a machine with `/dev/kvm`
 and were not run yet. Setup: Docker, Kata Containers 3.x (`containerd-shim-kata-v2` on PATH,
 QEMU or Cloud Hypervisor), the repo built with `cargo build --release -p filia-cli`, `F=target/release/filia`.
 

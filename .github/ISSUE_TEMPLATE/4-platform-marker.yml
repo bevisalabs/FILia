@@ -1,0 +1,48 @@
+name: Platform or app marker
+description: A platform, messenger, camera, AI generator or app writes something into files that FILia does not know (docs/PLATFORM-MARKERS.md).
+title: "[marker] "
+labels: ["platform-marker"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Keep it safe.** This issue is public. Never attach personal photos, private documents or real malware.
+        Share instead: the SHA-256 (`sha256sum FILE`), the finding ids and FILia's output (terminal lines, or an excerpt of `filia export --json`),
+        a public link to a known sample, or a small synthetic file that shows the same thing.
+        **FILia's reports contain file names and folder paths: redact them** (names, user names, places) before pasting.
+        A security problem in FILia itself goes privately to a [security advisory](https://github.com/bevisalabs/FILia/security/advisories/new) instead.
+        Feedback needs no CLA.
+  - type: input
+    id: version
+    attributes:
+      label: FILia version and OS
+      description: "`filia --version`, and the operating system"
+      placeholder: "filia 0.2.0, Arch Linux (kernel 7.3), bare metal"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform or app, and version
+      placeholder: "Instagram Android 412.0, upload as story; or Telegram Desktop 6.3, sent as file"
+    validations:
+      required: true
+  - type: textarea
+    id: marker
+    attributes:
+      label: What it writes, and where
+      description: The field or box (EXIF tag, XMP property, MP4 box, file-name pattern, trailer) and an example value with personal parts replaced by X. Does it point to the sender, the receiving account or the upload?
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How you found it
+      description: The steps (see docs/PLATFORM-TESTS.md for the test protocol), the tool you used to read it, and a synthetic test file if you can make one with your own account and a harmless picture.
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Safety
+      options:
+        - label: I attached no personal files and no live malware, and I redacted names and paths in the output.
+          required: true

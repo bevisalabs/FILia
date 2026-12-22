@@ -3,12 +3,12 @@
 The single test plan of the FILia project: FILia itself (parts A to I), its rules in
 FILia-detect (part J) and the models and evaluation corpus in filia-detect-train (part K), in the
 order to run them, with the exact commands and the expected results. Part A is what CI runs on
-every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no KVM, no Kata Containers,
-no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
+every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no bare-metal KVM, no x86-64-v3 CPU for
+Android, no Kata Containers, no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
 
 Related: [AGENTS.md](AGENTS.md) (rules for agents), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 (design and decisions), [docs/SANDBOX.md](docs/SANDBOX.md) (sandbox design; its last section
-lists the same Kata tests as part C here), [docs/ROADMAP.md](docs/ROADMAP.md) (open points of
+lists the same Kata tests as part C here; the VM sandbox is part CV), [docs/ROADMAP.md](docs/ROADMAP.md) (open points of
 all three repositories). The other two repositories keep no test plan of their own.
 
 ## 0. The test machine
@@ -82,7 +82,7 @@ Checks by hand in a real terminal (not covered by CI):
 | A13 | bare `$F`, and `$F scan` in a folder without `filia.toml` and without paths | helpful messages that say what to do, exit status not 0, no stack trace |
 | A14 | `./filia.toml` present: `$F scan` uses it; `$F scan --no-config ~/x` ignores it; `$F scan` with no file finds duplicates only | as described; `config show` names the source |
 | A15 | `$F scan -c lib.toml --rescan`, change `inspect.open_archives`, `time_limit`, `temp_limit`, `inspect.models` or `scope` in `lib.toml`, rescan again | the second rescan re-inspects every file instead of reusing findings (and says why); an unchanged setting reuses them |
-| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs), Linux VM *not available yet*, ClamAV and Android *planned*; "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
+| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
 | A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
 CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
@@ -101,7 +101,7 @@ CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort a
 | B7 | `$F sandbox build` inside `unshare -n` | fails with a clear message (it is one of the two commands allowed to need the network); every other `sandbox` command works offline (part C) |
 | B8 | `$F serve /tmp/s.filia --no-open` and `$F check FILE --serve` inside `unshare -n`, upload a file on the page | the upload, the live engines and the result work; devtools show only requests to 127.0.0.1; `curl -X POST` from another page or without the `X-Filia-Token` header, or with another `Origin`, gets 403 |
 
-## C. Sandbox on KVM with Kata Containers (never run yet)
+## C. Sandbox on KVM with Kata Containers (container back end; never run yet)
 
 Needs part 0 with Kata. The engine is Docker (Kata does not support Podman). Run the image build
 once with network, then cut the network of the analysis machine (host firewall: drop all outbound

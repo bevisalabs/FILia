@@ -12,7 +12,7 @@ only:** FILia never modifies, moves or deletes anything, and a scan never touche
 | **PDF** | active content: JavaScript, launch and submit actions, attached files, XFA forms |
 | **Archives** | every archive and compressed file is reported; optionally opened, and everything inside checked the same way |
 | **YARA** | rule sets you install yourself, run on every file and every file inside it |
-| **Sandbox** (Linux) | opens archives, PDFs and media with the real programs (unzip, 7-Zip, bsdtar, ffmpeg, ImageMagick, ExifTool, poppler, …) in throw-away containers or VMs without network, and reports files changed, programs started, network attempts and crashes |
+| **Sandbox** (Linux) | opens archives, PDFs and media with the real programs (unzip, 7-Zip, bsdtar, ffmpeg, ImageMagick, ExifTool, poppler, browsers, …) in a fresh, jailed KVM VM per program (network only into a fake sink VM), optionally on a stock Android phone too, and reports what harmless files of the type never cause: files changed, programs started, network use, crashes |
 | **Models** (optional, in training) | learned detectors for what rules cannot express, e.g. steganography in JPEGs; a model only adds findings, it never clears one |
 
 `filia check FILE` runs one file through every layer and shows one row per engine, comparable to
@@ -32,23 +32,74 @@ repositories as well: [FILia-detect](https://github.com/bevisalabs/FILia-detect)
 rules) and [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) (models and
 evaluation).
 
-## Status
+## Try it
 
-- **Built:** name and structure checks for JPEG, PNG, GIF, WebP, AVI, HEIC/AVIF/MP4/MOV/3GP,
-  TIFF (type detection also for Matroska, BMP, JPEG XL), PDF active content, archives (opened on
-  request), YARA with your own rule sets, the sandbox as phase 5 of a scan, the single-file check
-  (`filia check`, also by upload in the browser), the result file with web UI and offline export,
-  rescans, recurring scans, release builds. Every setting lives in a
-  [configuration file](#configuration-file).
-- **The VM sandbox on an analysis host** (`[sandbox] engine = "vm"`, prototype quality):
-  single-use, jailed KVM guests (Arch Linux) with an eBPF sensor, an always-on network sink and
-  a baseline of what each program normally does, driven by `filia scan` and `filia sandbox`; the
-  sub-bundles are built online and installed offline with `filia sandbox install`
-  ([docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)). The older container back end (podman/docker,
-  Kata Containers) stays for other machines.
-- **In progress:** the first model (M6, JPEG steganography) is being trained in
-  filia-detect-train; the Android guest (a stock phone in the VM sandbox; x86-64-v3 CPU) is
-  integrated but has not run end to end through `filia` yet.
+**Status: early and experimental: expect rough edges.** Solid: the name and structure checks,
+PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux, macOS and
+Windows). Prototype: the VM sandbox (tested on one nested-KVM development host). Experimental:
+the Android guest (integrated, **not yet run end to end**). Every level below is identification
+only: FILia changes none of your files and sends nothing anywhere.
+
+**1. Five minutes, any OS: your own files.** Download the binary for your system from the
+[releases](https://github.com/bevisalabs/FILia/releases) (or build it, see [Download](#download);
+the newest features are on `dev` until the next release), then:
+
+```sh
+filia check ~/Downloads/some-photo.jpg     # one file through every engine, one row each
+filia scan ~/Pictures --serve              # a folder: duplicates; the result opens in your browser
+filia config init && filia scan            # the full analysis profile (asks 4 questions)
+```
+
+**2. An afternoon, Linux with KVM: the VM sandbox.** On a spare machine or a VM with nested KVM
+(fine for experimenting with harmless or public test files; **real malware only on a dedicated
+bare-metal host**, docs/ANALYSIS-HOST.md section 1.1). About 30 GB of disk, 8 GB RAM, Docker on
+the machine that builds the guest images (about 10 minutes):
+
+```sh
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
+cargo build --release && sudo install -m755 target/release/filia /usr/local/bin/   # Rust + gcc
+sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" --role both --user "$USER"   # dry run: read it, then add --apply; log in anew
+filia config init --yes                       # ./filia.toml: the analysis profile, [sandbox] engine = "vm"
+filia sandbox build --source . --out ~/bundles  # online: builds the guest images (Docker)
+filia sandbox install ~/bundles/filia-sandbox-vm-0.2.0.tar
+filia sandbox baseline                        # what harmless files look like (15–30 min)
+filia sandbox check                           # host, image, baseline: "Phase 5: ready"
+filia sandbox open some.zip photo.jpg doc.pdf
+```
+
+(Run the `filia` commands in the folder with that `filia.toml`, or pass `-c` to it.)
+
+The analysis host itself can stay offline: release binary or source bundle, then install,
+baseline, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
+[docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)).
+
+**3. Experimental extras: help us test them.**
+* **Android guest**: a stock Android phone opens each file too. Needs an x86-64-v3 CPU (Intel
+  Haswell, AMD Zen or newer), 32 GB RAM, `setup-analysis-host.sh --android` and
+  `--set 'sandbox.guests=["linux","android"]'`; it has not run end to end through `filia` yet.
+  Reports of either outcome are very welcome.
+* **Models and watermark decoders**: third-party detectors you fetch yourself with
+  `filia models bundle` and install offline
+  ([below](#third-party-models-and-yara-rule-sets-optional),
+  [watermark quick start](docs/SANDBOX.md#quick-start-watermark-detectors)); FILia's own models
+  are still in training.
+
+## Tell us what FILia misses
+
+The most useful thing you can send us is what FILia got wrong or could not see: a hidden payload
+it missed, a false alarm on an ordinary file, a file it could not open or explain, a platform or
+app marker it does not know ([docs/PLATFORM-MARKERS.md](docs/PLATFORM-MARKERS.md),
+[docs/PLATFORM-TESTS.md](docs/PLATFORM-TESTS.md)), or a setup that failed on your distribution.
+Open an [issue](https://github.com/bevisalabs/FILia/issues/new/choose): there are forms for
+each. Feedback needs no CLA (only code contributions do, [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+**Keep it safe:** never attach personal photos or real malware to a public issue. Send the
+SHA-256, the finding ids and FILia's output instead (the terminal lines or an excerpt of
+`filia export --json`; **reports contain file names and paths: redact them**), a public link to
+a known sample, or a small file you made yourself that shows the same thing. Contributing real
+samples or scan data: [docs/CONTRIBUTING-DATA.md](docs/CONTRIBUTING-DATA.md). A security
+problem in FILia itself (a sandbox escape, a way to make a scan write or reach the network):
+report it privately, see [SECURITY.md](SECURITY.md).
 
 ## What FILia does not see yet
 

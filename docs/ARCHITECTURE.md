@@ -78,8 +78,9 @@ section wins and the other one is out of date. The test plan for all of it is
 
 The benefit of the sandbox, the bitstream checks, YARA and every model over the static rules has
 not been measured on real samples. The evaluation corpus (TESTING.md part G, filia-detect-train)
-decides what stays. Kata Containers, its VM cache and HDD-scale scans have not run yet
-(TESTING.md parts C, D and E).
+decides what stays. The VM sandbox has run on a nested test host only (TESTING.md part CV);
+the Android guest has not run end to end through `filia`; Kata Containers, its VM cache and
+HDD-scale scans have not run yet (TESTING.md parts C, D and E).
 
 **Android guests, Phase A (18 Dec 2026): go for Phase B (owner, 18 Dec 2026).** Stock AOSP
 (Cuttlefish build 17174557, Android 17) on a nested Broadwell host: cold boot crosvm median 53 s
@@ -506,8 +507,8 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
 **Profiles.** `analysis` is the default of `config init` (asked and unasked), because FILia runs
 on a dedicated analysis machine: `inspect.scope = "content"` (stage 1 identifies every file by
 its first bytes; a known format is read whatever its extension), archives unpacked, YARA on,
-`[sandbox]` on with `select = "in-scope"`, `max_time = "8h"`, `engine = "docker"`,
-`runtime = "kata"` (Kata Containers or no run; `allow_shared_kernel = false`), `parallel = 0`.
+`[sandbox]` on with `select = "in-scope"`, `max_time = "8h"`, `engine = "vm"` (the VM
+sandbox; until 22 Dec 2026 `"docker"` with `runtime = "kata"`), `parallel = 0`.
 `duplicates` (the desktop duplicate finder), `inspect` and `thorough` stay. The built-in defaults
 of `filia scan` without a file stay conservative (duplicates only): results and hashes of
 existing scans stay comparable, and a desktop user who never ran `config init` gets no engine
@@ -588,7 +589,8 @@ Code: `filia-web/src/live.rs`, `server.rs` (`Server::bind_live`, `/api/live`),
 
 The static checks (stages 1–3 of the inspection) never run the files. The sandbox
 (`crates/filia-sandbox`, `filia sandbox …`, [SANDBOX.md](SANDBOX.md); **Linux only**) opens
-archives, PDFs and media with the real programs, offline, in a Kata Containers VM per run. In a
+archives, PDFs and media with the real programs, offline, in a fresh VM per run (the VM
+sandbox, `engine = "vm"`; or a Kata Containers VM with the container back end). In a
 scan it is **phase 5**, after the duplicate scan and the inspection, on a selection:
 
 | `sandbox.select` | Files |
@@ -648,11 +650,11 @@ a single file of a mass scan (owner, 18 Dec 2026; design draft "FILia – single
   for JPEG, PNG and MP4/MOV, otherwise *not for this type*; YARA, *not installed* without a rule
   set or *not available* in a build without the engine; models, *not available*: no model runs
   in this build yet; ClamAV *planned*), `sandbox` (one row per program that ran; *off* when not
-  asked for; *not available* with the reason when there is no engine, image or VM runtime; the
-  VM sandbox, *not available yet*: its backend is not in Rust yet, and its rows will be filled
-  from `SandboxFile::runs` the same way), `observer` (what the runs left behind, over all runs:
-  network FM-105, file-system writes FM-100…103, programs and system calls FM-104/110, trace
-  integrity FM-108), and Android *planned*. Rule ids are mapped to engines by range
+  asked for; *not available* with the reason when there is no engine, image or VM runtime; with
+  `engine = "vm"` one row per VM run, the phone's included), `observer` (what the runs left
+  behind, over all runs: network FM-105, file-system writes FM-100…103, programs and system
+  calls FM-104/110/111/112, trace integrity and baseline FM-108/113/114), and Android (*planned*
+  with containers; with engine vm a row per phone run, or *not available* with the reason). Rule ids are mapped to engines by range
   (`check::engine_of`). States: `clean`, `findings`, `not-checked` (should have run, did not
   work: counted with the findings), `not-installed`, `not-available`, `off`, `not-applicable`,
   `planned`. **Only `clean` counts as clean**; "N of M engines reported findings" counts every
@@ -820,14 +822,16 @@ filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
 filia models  list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
                      [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
-filia sandbox check | build | clean  [-c FILE | --no-config] [--set KEY=VALUE]...   # build: the only step with network
+filia sandbox check | build | clean | scripts  [-c FILE | --no-config] [--set KEY=VALUE]...   # build: the only step with network
+filia sandbox build [--source DIR] [--out DIR] [--version V]          # engine vm: bundle.sh, online
+filia sandbox install BUNDLE.tar [--no-activate] | activate [VERSION] | baseline [--repeat N] [--android [DIR]]
 filia sandbox open FILE... [-c FILE] [--set ...] [--json] [--fail-on SEV] [-- COMMAND]
 filia sandbox run report.filia [-c FILE] [--set ...] [-o FILE] [--dry-run] [--fail-on SEV]
 filia check   FILE [-c FILE | --no-config] [--set ...] [--json] [-o out.filia|out.json] [--no-sandbox] [--serve] [--force]
 
 planned: filia models verify ; scan --verify ;
          export --csv ; filia verify report.filia ;
-         filia kit / filia setup (prepare an analysis machine: engine, Kata, image)
+         filia kit / filia setup (one step for setup-analysis-host.sh, install, baseline)
 ```
 
 ---
