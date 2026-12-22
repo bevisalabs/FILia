@@ -1,0 +1,115 @@
+apiVersion: labtest/v1
+name: filia-analysis-host-setup
+description: >
+  setup-analysis-host.sh on a fresh Arch Linux: dry run, --apply with --android (packages incl.
+  QEMU's virtio-gpu-pci module, the persistent RAM folder /run/filia-vb as a systemd mount unit),
+  idempotence, a reboot (the RAM folder comes back with owner, mode and size), and host-check.sh
+  --android as FILia's user. The CPU check may fail in a VM whose CPU model lacks AVX2.
+timeout: 40m
+params:
+  ram: "2G"
+vms:
+  - id: host
+    image: arch-minimal
+    network: nat
+    memory_mb: 3072
+    cpus: 2
+artifacts:
+  - id: vm-scripts
+    from: crates/filia-sandbox/vm/
+    to: {vm: host, path: "${run.dir}/vm"}
+setup:
+  - id: copy-world-readable
+    vm: host
+    run: rm -rf /opt/filia-vm && cp -r "$LT_RUN_DIR/vm" /opt/filia-vm && chmod -R a+rX /opt/filia-vm
+  - id: pacman-sync
+    vm: host
+    run: pacman -Sy --noconfirm >/dev/null
+    timeout: 5m
+suites:
+  - id: setup
+    scenarios:
+      - id: android-ram-folder
+        required: true
+        steps:
+          - id: dry-run
+            check:
+              vm: host
+              run: sh /opt/filia-vm/setup-analysis-host.sh --role analysis --android --android-ram ${param.ram}
+              expect:
+                stdout: 'would write /etc/systemd/system/run-filia\\x2dvb.mount'
+                not_stdout: '^\+ '
+          - id: bad-size-refused
+            check:
+              vm: host
+              run: sh /opt/filia-vm/setup-analysis-host.sh --android-ram 2X
+              expect: {exit: 2}
+          - id: apply
+            exec:
+              vm: host
+              run: sh /opt/filia-vm/setup-analysis-host.sh --role analysis --android --android-ram ${param.ram} --apply
+              timeout: 20m
+          - id: mounted
+            check:
+              vm: host
+              run: findmnt -n -o FSTYPE,OPTIONS /run/filia-vb; stat -c '%a %U:%G' /run/filia-vb
+              expect:
+                stdout: '(?s)^tmpfs .*size=2097152k.*mode=711.*\n711 filia:filia$'
+          - id: virtio-gpu-pci
+            check:
+              vm: host
+              run: qemu-system-x86_64 -device help | grep '"virtio-gpu-pci"'
+              expect: {stdout: 'virtio-gpu-pci'}
+          - id: unit-enabled
+            check:
+              vm: host
+              run: systemctl is-enabled 'run-filia\x2dvb.mount'
+              expect: {stdout: '^enabled'}
+          - id: idempotent
+            check:
+              vm: host
+              run: sh /opt/filia-vm/setup-analysis-host.sh --role analysis --android --android-ram ${param.ram} --apply
+              expect:
+                stdout: 'ok: /etc/systemd/system/run-filia\\x2dvb.mount'
+                not_stdout: 'remount'
+              timeout: 10m
+          - id: boot-id
+            exec:
+              vm: host
+              run: echo "BOOT=$(cat /proc/sys/kernel/random/boot_id)"
+              capture: {BOOT: {regex: '^BOOT=(.*)$'}}
+          - id: reboot
+            exec:
+              vm: host
+              run: (sleep 2; systemctl reboot) >/dev/null 2>&1 &
+          - id: back
+            wait:
+              vm: host
+              run: '[ "$(cat /proc/sys/kernel/random/boot_id)" != "$OLD" ] && systemctl is-system-running --wait >/dev/null; [ "$(cat /proc/sys/kernel/random/boot_id)" != "$OLD" ]'
+              env: {OLD: "${capture.boot-id.BOOT}"}
+              timeout: 6m
+          - id: mounted-after-reboot
+            check:
+              vm: host
+              run: findmnt -n -o FSTYPE,OPTIONS /run/filia-vb; stat -c '%a %U:%G' /run/filia-vb
+              expect:
+                stdout: '(?s)^tmpfs .*size=2097152k.*mode=711.*\n711 filia:filia$'
+          - id: host-check-android
+            check:
+              vm: host
+              run: cd /tmp && runuser -u filia -- sh /opt/filia-vm/host-check.sh --android
+              expect:
+                exit: [0, 1]
+                not_stdout: '^FAIL  (?!Android: this CPU is not x86-64-v3)'
+                stdout: '(?s)OK    Android: QEMU has virtio-gpu-pci.*OK    Android: RAM folder /run/filia-vb is a tmpfs.*OK    Android: RAM folder /run/filia-vb is filia.s.*OK    Android: RAM folder mode 711.*WARN  Android: RAM folder size 2 GiB.*OK    Android: subordinate uid range'
+          - id: host-check-no-android
+            check:
+              vm: host
+              run: cd /tmp && runuser -u filia -- sh /opt/filia-vm/host-check.sh
+              expect:
+                exit: [0, 1]
+                not_stdout: 'Android'
+teardown:
+  collect:
+    - {id: host-check, vm: host, run: "cd /tmp && runuser -u filia -- sh /opt/filia-vm/host-check.sh --android"}
+    - {id: unit, vm: host, run: "cat '/etc/systemd/system/run-filia\\x2dvb.mount'"}

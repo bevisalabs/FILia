@@ -28,6 +28,7 @@ the analysis host installs it offline and needs only the packages below.
 | Network | Docker Hub (`archlinux:base`), `archive.archlinux.org` (the pinned packages), `crates.io` / `static.crates.io` (FILia's sensor, built in the recipe) | **none**; outbound traffic blocked (section 3, `--firewall`) |
 | User and settings | a user in group `docker` (or rootless Podman) | a user of its own in group `kvm` only, a subordinate uid/gid range, `/dev/kvm` 0660, no nested KVM, no vhost, KSM off, no swap, hardening sysctls (section 3) |
 | Check | – | `host-check.sh` (section 4) |
+| **Android guest** (`[sandbox] guests` with `"android"`) | in addition: an **x86-64-v3 CPU** (Intel Haswell+, AMD Excavator/Zen+) and a usable **`/dev/kvm`**: `bundle-android.sh` boots the phone once to season it; Docker with the runner image (`android-spike/runner/build-runner.sh`), python3, qemu-img, bsdtar, curl, readelf (binutils); ≈ 40 GB free in `FILIA_ANDROID_WORK`. `setup-analysis-host.sh --role bundle --android` | in addition: an **x86-64-v3 CPU**; QEMU's **`virtio-gpu-pci`** module (Arch: `qemu-hw-display-virtio-gpu-pci`, which `qemu-base` lacks; Debian/Ubuntu: `qemu-system-common`, pulled in by `qemu-system-x86`; Fedora: `qemu-device-display-virtio-gpu-pci`), qemu-img; the **RAM folder** `/run/filia-vb` (tmpfs, 14 GiB, FILia's user, mode 0711, mounted at every boot by `setup-analysis-host.sh --android`); RAM ≥ RAM folder + 5.75 GiB per Android VM (4 GiB guest, 0.75 GiB scope slack, 4 × 0.25 GiB helpers) + the Linux VMs + 4 GiB, i.e. **≥ 28 GiB** for one Android VM, one Linux `open` VM and the sink; a subordinate uid range of more than 65001 ids (Android slots 40…, helpers 1040…, sinks 65000/65001) |
 
 ### 1.1 The machine
 
@@ -55,6 +56,7 @@ analysis host never needs internet access or a container engine.
 | Purpose | builds the guest images from Arch Linux packages (pinned archive date), writes one bundle file | installs the bundle, runs the VMs |
 | Needs | Docker (with buildx) or Podman, e2fsprogs ≥ 1.47.1, tar, internet | KVM, QEMU, bubblewrap, e2fsprogs, python3, util-linux, newuidmap, systemd, tcpdump, coreutils, tar |
 | Scripts | `setup-analysis-host.sh --role bundle`, `bundle-image.sh` | `setup-analysis-host.sh --role analysis`, `host-check.sh`, `install-image.sh`, `run-one.sh` |
+| Android (`--android`) | also KVM and an x86-64-v3 CPU: `bundle-android.sh` boots and seasons the phone here; `bundle.sh --guests linux,android` | also x86-64-v3, QEMU's virtio-gpu-pci, the RAM folder `/run/filia-vb`; `install-android.sh` (installs and activates), `install-android.sh --activate` after each reboot |
 
 Both roles can be the same machine for development (as on the first test host). Then do the
 bundling before the host firewall cuts the network, and stop Docker afterwards (it turns IP
@@ -71,6 +73,8 @@ sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role analysis             
 sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role analysis --apply --firewall eno1
 sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role bundle --apply              # the online bundle host
 sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role both --apply                # one development machine
+sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role analysis --android --apply  # also the Android guest
+sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role bundle --android --apply    # also bundle Android
 ```
 
 | Section | What | Why |
@@ -84,6 +88,10 @@ sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role both --apply         
 | G. CPU | SMT state, `nosmt` on the kernel command line, CPU vulnerability status: reported only | the boot loader is the administrator's |
 | H. Firewall | only with `--firewall IFACE` and role `analysis`: outbound dropped except replies on the management interface, inbound only SSH there, no forwarding | nothing leaves the analysis host, even from an escaped VM |
 | I. Container engine | analysis role: Docker stopped and disabled | Docker turns IP forwarding on and is root |
+| J. Android guest | only with `--android`: x86-64-v3 reported; a systemd mount unit `/etc/systemd/system/run-filia\x2dvb.mount` (tmpfs `/run/filia-vb`, `size=` from `--android-ram SIZE`, default 14G, `mode=0711`, FILia's user and group, `nosuid,nodev`; enabled and started; a mounted folder is only remounted, never emptied); RAM sizing and the subordinate uid range reported. With `--role bundle`: /dev/kvm and the CPU reported, the packages of `bundle-android.sh` installed | Android's userland needs x86-64-v3; the templates and the snapshot every run restores live in RAM, and `/dev/shm`'s per-user quota broke a snapshot. Without `--android` no RAM is reserved and nothing of it installed |
+
+The RAM folder is empty after every boot (it is a tmpfs): activate the Android sub-bundle again
+(`install-android.sh --activate DEST`). Only what is in it uses RAM; `size=` is the cap.
 
 Not changed by the script: swap (`swapoff -a` and `/etc/fstab` are yours), the kernel command
 line (`nosmt mitigations=auto,nosmt`), and the firewall unless asked for. On a machine with both
@@ -95,13 +103,18 @@ run the check (section 4).
 ## 4. Check
 
 ```sh
-crates/filia-sandbox/vm/host-check.sh
+crates/filia-sandbox/vm/host-check.sh              # the Linux VM sandbox
+crates/filia-sandbox/vm/host-check.sh --android    # also the Android guest
 ```
 
 Prints `OK`, `WARN` (works, weaker) or `FAIL` (fix first) per check: KVM and its permissions,
 CPU extensions, bare metal or VM, nested virtualization, tools and versions, user namespaces,
-SMT, KSM, swap, CPU vulnerability status, vhost modules, IP forwarding. Exit status 1 on any
-`FAIL`.
+SMT, KSM, swap, CPU vulnerability status, vhost modules, IP forwarding. With `--android` (and on
+its own when an Android sub-bundle is installed under `~/.local/share/filia/android/`): x86-64-v3,
+QEMU's `virtio-gpu-pci`, qemu-img, setfacl, the RAM folder (`FILIA_ANDROID_VB`, default
+`/run/filia-vb`: present, tmpfs, the caller's, mode 0711, ≥ 13 GiB, parents searchable), RAM
+(≥ 28 GiB) and the subordinate uid range (> 65001 ids). Exit status 1 on any `FAIL`. Every line
+starts with `OK    `, `WARN  ` or `FAIL  ` (other programs may parse them).
 
 ## 5. The guest image: bundle (online), install (offline)
 
@@ -147,6 +160,40 @@ crates/filia-sandbox/vm/install-image.sh filia-sandbox-vm-0.1.tar
 `install-image.sh` refuses a bundle with other member names, checks every hash, never
 overwrites an installed version and makes the folder read-only. The hashes are checked again
 before each batch of runs.
+
+### 5.1 FILia itself on the analysis host
+
+**Prefer the release binary**: `filia-<version>-x86_64-unknown-linux-musl.tar.gz` from the
+[GitHub release](https://github.com/bevisalabs/FILia/releases), checked against its
+`SHA256SUMS.txt` on the online machine and copied over with the bundles; or the Arch package
+(`packaging/arch/PKGBUILD`, built online). It is one static file, the UI and the rules inside.
+
+**Building from source offline** is the alternative (crates.io is not reachable from the analysis
+host). On the online machine, in a checkout with the `detect/` submodule:
+
+```sh
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
+packaging/source-bundle.sh ~/out      # ~/out/filia-src-<version>.tar (≈ 400 MB) and .sha256
+```
+
+It packs the tracked files of FILia and `detect/`, the committed prebuilt UI
+(`ui/dist/index.html`: no Node.js needed), every crate of `Cargo.lock` (`cargo vendor --locked`,
+checked against the lock file's hashes) in `vendor/`, and a `.cargo/config.toml` that points cargo
+at `vendor/`. On the analysis host:
+
+```sh
+sha256sum -c filia-src-<version>.tar.sha256
+tar -xf filia-src-<version>.tar && cd filia-src-<version>
+cargo build --release --offline --locked                                        # target/release/filia
+cargo build --release --offline --locked --no-default-features --features yara  # no downloader at all
+```
+
+Toolchain: Rust at least the `rust-version` of `Cargo.toml` (1.95; Arch's `rust` package is
+1.100.1 on 22 Dec 2026) and a C toolchain, because Rust links with `cc` and some crates compile C:
+`zstd-sys` (zstd), `libsqlite3-sys` (the bundled SQLite of rusqlite), and others through `cc`.
+On Arch: `pacman -S --needed rust gcc make pkgconf` (or `base-devel`), installed while the host
+is still online or from a local package cache. Tested on 22 Dec 2026: the tarball built in an Arch
+container with exactly these packages, no network (`--network none`) and an empty `CARGO_HOME`.
 
 ## 6. A run
 
@@ -662,5 +709,5 @@ come from nested KVM on a 2012 CPU); record the new numbers there.
    cover, including the review items B1–B13).
 4. Decisions pending with the owner: the KVM-VM sandbox in ARCHITECTURE section 0 (replacing
    the Kata/Docker entry); the upload token design in PR #18 (a separate upload token instead
-   of the session token); merging PRs #17 and #18; the old `mrwiora` URLs in all three
-   repositories (to `bevisalabs`).
+   of the session token); merging PRs #17 and #18; the old `mrwiora` URLs in FILia-detect and
+   filia-detect-train (to `bevisalabs`; FILia is done).

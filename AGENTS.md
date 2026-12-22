@@ -2,8 +2,8 @@
 
 FILia is the **main project**. It holds the architecture, the test plan, the open points and the
 roadmap for itself and its two sister repositories,
-[FILia-detect](https://github.com/mrwiora/FILia-detect) (detection rules, submodule `detect/`)
-and [filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models, evaluation
+[FILia-detect](https://github.com/bevisalabs/FILia-detect) (detection rules, submodule `detect/`)
+and [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) (models, evaluation
 corpus). Those keep only a README, a short `AGENTS.md`, the licence and the CLA. Do not start a
 second architecture, test plan or to-do list there; change the documents here.
 
@@ -77,7 +77,7 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
 ## Build
 
 ```sh
-git clone --recurse-submodules https://github.com/mrwiora/FILia.git   # detect/ is a submodule
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git   # detect/ is a submodule
 git submodule update --init                    # if you cloned without it
 cargo build --release                          # single binary target/release/filia, UI embedded
 cargo build --release --no-default-features --features yara   # the offline-only build (no downloader)

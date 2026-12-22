@@ -3,6 +3,7 @@
 #
 #   setup-analysis-host.sh [--apply] [--role analysis|bundle|both]
 #                          [--user NAME] [--firewall MGMT_IFACE]
+#                          [--android [--android-ram SIZE]]
 #
 # Without --apply it only shows what it would install or change (dry run).
 # With --apply it must run as root. It is idempotent: run it again after
@@ -17,24 +18,33 @@
 #   G. CPU                 (SMT and mitigations: reported, boot loader is yours)
 #   H. firewall            (only with --firewall: drop outbound, keep MGMT_IFACE)
 #   I. container engine    (analysis role: Docker must not keep routing on)
+#   J. Android guest       (only with --android: CPU, RAM folder, RAM sizing)
 #
 # Roles: "analysis" runs VMs offline; "bundle" builds image bundles online;
 # "both" for a development machine. Docs: docs/ANALYSIS-HOST.md.
+# --android: the host also analyses (or bundles) the Android guest ([sandbox] guests). Analysis:
+# QEMU's virtio-gpu-pci device, qemu-img, an x86-64-v3 CPU, and the RAM folder /run/filia-vb (a
+# tmpfs of --android-ram SIZE, default 14G, owned by FILia's user, mounted at every boot by a
+# systemd mount unit). Bundle: /dev/kvm, x86-64-v3, docker, qemu-img, bsdtar, curl, readelf (the
+# Android bundle step boots the phone). Without --android nothing of this is installed or reserved.
 set -eu
 
-APPLY=0; ROLE=analysis; FUSER=filia; MGMT=""
+APPLY=0; ROLE=analysis; FUSER=filia; MGMT=""; ANDROID=0; ARAM=14G
 while [ $# -gt 0 ]; do
   case $1 in
     --apply) APPLY=1 ;;
     --role) ROLE=$2; shift ;;
     --user) FUSER=$2; shift ;;
     --firewall) MGMT=$2; shift ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    --android) ANDROID=1 ;;
+    --android-ram) ARAM=$2; ANDROID=1; shift ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 case $ROLE in analysis|bundle|both) ;; *) echo "--role: analysis, bundle or both" >&2; exit 2 ;; esac
+printf '%s\n' "$ARAM" | grep -qxE '[1-9][0-9]{0,6}[KMG]' || { echo "--android-ram: a size such as 14G (K, M or G)" >&2; exit 2; }
 [ "$APPLY" = 0 ] || [ "$(id -u)" = 0 ] || { echo "--apply needs root" >&2; exit 2; }
 [ "$(uname -s)" = Linux ] || { echo "the FILia sandbox is Linux-only" >&2; exit 2; }
 
@@ -75,26 +85,57 @@ section "A. Packages (role: $ROLE, distribution: $DISTRO)"
 #   systemd         user scopes with memory, task and CPU limits per VM
 #   tcpdump         reads the packet captures of network runs (jailed)
 #   acl             setfacl: a run's files and sockets for exactly its VM uid
+#   tar             reads the results disk (a tar stream; not in every minimal install)
 # Bundle host (online, once per image):
 #   docker+buildx or podman   only as the build tool for the guest image
 #   e2fsprogs >= 1.47.1       mkfs.ext4 -d reads the image's tar
 case $DISTRO in
-  arch)   A="qemu-base bubblewrap e2fsprogs python util-linux shadow systemd tcpdump acl"; B="docker docker-buildx e2fsprogs"
+  arch)   A="qemu-base bubblewrap e2fsprogs python util-linux shadow systemd tcpdump acl tar"; B="docker docker-buildx e2fsprogs"
           INSTALL="pacman -S --needed --noconfirm" ;;
-  debian) A="qemu-system-x86 bubblewrap e2fsprogs python3 util-linux uidmap systemd tcpdump acl"; B="docker.io docker-buildx e2fsprogs"
+  debian) A="qemu-system-x86 bubblewrap e2fsprogs python3 util-linux uidmap systemd tcpdump acl tar"; B="docker.io docker-buildx e2fsprogs"
           INSTALL="apt-get install -y --no-install-recommends" ;;
-  fedora) A="qemu-system-x86-core bubblewrap e2fsprogs python3 util-linux shadow-utils systemd tcpdump acl"; B="podman e2fsprogs"
+  fedora) A="qemu-system-x86-core bubblewrap e2fsprogs python3 util-linux shadow-utils systemd tcpdump acl tar"; B="podman e2fsprogs"
           INSTALL="dnf install -y" ;;
   *) A=""; B=""; INSTALL="" ;;
+esac
+# Android (--android). Analysis: the phone's display device virtio-gpu-pci is a loadable QEMU
+# module (own-qemu.sh): Arch ships it in its own package (qemu-base lacks it), Debian/Ubuntu in
+# qemu-system-common (pulled in by qemu-system-x86), Fedora in its own package; qemu-img makes the
+# per-run overlays (Arch: in qemu-base already, listed for clarity). Bundle: bundle-android.sh's
+# preflight (docker with the runner image: in B already, Fedora: moby-engine; python3, qemu-img,
+# bsdtar, curl, readelf).
+case $DISTRO in
+  arch)   AA="qemu-hw-display-virtio-gpu-pci qemu-img"; AB="python qemu-img libarchive curl binutils" ;;
+  debian) AA="qemu-system-common qemu-utils"; AB="python3 qemu-utils libarchive-tools curl binutils" ;;
+  fedora) AA="qemu-device-display-virtio-gpu-pci qemu-img"; AB="moby-engine python3 qemu-img bsdtar curl binutils" ;;
+  *) AA=""; AB="" ;;
 esac
 PKGS=""
 [ "$ANALYSIS" = 1 ] && PKGS="$A"
 [ "$BUNDLE" = 1 ] && PKGS="$PKGS $B"
+[ "$ANDROID" = 1 ] && [ "$ANALYSIS" = 1 ] && PKGS="$PKGS $AA"
+[ "$ANDROID" = 1 ] && [ "$BUNDLE" = 1 ] && PKGS="$PKGS $AB"
 if [ -n "$INSTALL" ]; then
   # shellcheck disable=SC2086
   do_ $INSTALL $PKGS
 else
   echo "unknown distribution: install by hand: QEMU (x86_64 system), bubblewrap, e2fsprogs, python3, util-linux, newuidmap/newgidmap, systemd, tcpdump; for bundling docker+buildx or podman"
+  [ "$ANDROID" = 1 ] && echo "  Android: QEMU's virtio-gpu-pci module, qemu-img; for bundling also docker, bsdtar, curl, readelf"
+fi
+# x86-64-v3 (as android-spike/cpu-check.sh): Android's userland and the Cuttlefish host programs
+# need it, on the bundle host (the season step boots the phone) and on the analysis host
+cpu_v3() {
+  miss=""
+  for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do grep -qw "$f" /proc/cpuinfo || miss="$miss $f"; done
+  [ -z "$miss" ] && echo "ok: x86-64-v3 CPU (Android guests)" \
+    || echo "WARNING: this CPU is not x86-64-v3 (missing:$miss): Android guests need Intel Haswell or newer, AMD Excavator/Zen or newer"
+}
+if [ "$ANDROID" = 1 ] && [ "$BUNDLE" = 1 ]; then
+  section "Android bundle step (bundle-android.sh)"
+  cpu_v3
+  [ -e /dev/kvm ] && echo "ok: /dev/kvm ($(stat -c '%A %U:%G' /dev/kvm)): the bundling user needs it (group kvm) and docker" \
+    || echo "WARNING: no /dev/kvm: the Android bundle step boots the phone once (season); enable VT-x/AMD-V"
+  echo "then, as the bundling user: crates/filia-sandbox/android-spike/runner/build-runner.sh (the runner image filia-android-cf-runner:latest)"
 fi
 if [ "$BUNDLE" = 1 ] && have mkfs.ext4; then
   v=$(mkfs.ext4 -V 2>&1 | sed -n '1s/^mke2fs \([0-9.]*\).*/\1/p')
@@ -236,10 +277,59 @@ if have docker && systemctl is-active -q docker 2>/dev/null; then
     do_ systemctl disable --now docker.socket docker
   fi
 else echo "ok: no Docker running"; fi
+
+if [ "$ANDROID" = 1 ]; then
+# ---------------------------------------------------------------------------
+section "J. Android guest: CPU, RAM folder /run/filia-vb ($ARAM), RAM"
+cpu_v3
+# The Android templates and the snapshot every run restores are kept in RAM
+# (install-android.sh --activate copies them there). A tmpfs of its own, not
+# /dev/shm (its per-user quota broke a snapshot); mode 0711: the VM and helper
+# uids must pass through it, nothing can be listed. Mounted at every boot by a
+# systemd mount unit (empty after a boot: activate again, `install-android.sh
+# --activate` or `filia sandbox activate`). Only RAM actually used counts.
+if id "$FUSER" >/dev/null 2>&1; then FU=$(id -u "$FUSER"); FG=$(id -g "$FUSER"); else FU="<uid of $FUSER>"; FG="<gid of $FUSER>"; fi
+OPTS="size=$ARAM,mode=0711,uid=$FU,gid=$FG,nosuid,nodev"
+UNIT='/etc/systemd/system/run-filia\x2dvb.mount'
+if put "$UNIT" "[Unit]
+Description=FILia: RAM folder of the Android guest (setup-analysis-host.sh --android)
+Documentation=https://github.com/bevisalabs/FILia/blob/dev/docs/ANALYSIS-HOST.md
+
+[Mount]
+What=tmpfs
+Where=/run/filia-vb
+Type=tmpfs
+Options=$OPTS
+
+[Install]
+WantedBy=local-fs.target"; then
+  do_ systemctl daemon-reload
+  if findmnt -n /run/filia-vb >/dev/null 2>&1; then
+    # mounted already (templates in it): change size and owner in place, never unmount
+    do_ mount -o "remount,$OPTS" /run/filia-vb
+  fi
+fi
+systemctl is-enabled -q 'run-filia\x2dvb.mount' 2>/dev/null || do_ systemctl enable 'run-filia\x2dvb.mount'
+findmnt -n /run/filia-vb >/dev/null 2>&1 || do_ systemctl start 'run-filia\x2dvb.mount'
+findmnt -n /run/filia-vb >/dev/null 2>&1 && echo "now: $(findmnt -n -o FSTYPE,OPTIONS /run/filia-vb), $(stat -c '%a %U:%G' /run/filia-vb)"
+# RAM: the folder (at most $ARAM, what the templates and snapshot use) + one
+# Android VM (4 GiB guest + 0.75 GiB scope slack + helpers 4 x 0.25 GiB) +
+# the Linux sink (0.5 GiB) and one "open" VM (2.5 + 0.5 GiB) + 4 GiB host
+need=$(awk -v r="$ARAM" 'BEGIN { u = substr(r, length(r)); n = substr(r, 1, length(r) - 1) + 0
+  g = (u == "G") ? n : (u == "M") ? n / 1024 : n / 1048576; printf "%d", g + 4.75 + 1 + 0.5 + 3 + 4 + 0.99 }')
+tot=$(awk '/^MemTotal:/ { printf "%d", $2 / 1048576 + 0.5 }' /proc/meminfo)
+if [ "$tot" -ge "$need" ]; then echo "ok: RAM ${tot} GiB >= ${need} GiB (RAM folder $ARAM + one Android VM 5.75 + sink and one Linux VM 3.5 + host 4)"
+else echo "WARNING: RAM ${tot} GiB < ${need} GiB (RAM folder $ARAM + one Android VM 5.75 + sink and one Linux VM 3.5 + host 4): fewer parallel runs, or a smaller --android-ram"; fi
+# subordinate ids: Android VM slots 40.., helpers 1040.., sinks 65000/65001
+r=$(awk -F: -v u="$FUSER" '$1 == u {print $3; exit}' /etc/subuid 2>/dev/null)
+if [ -n "$r" ] && [ "$r" -gt 65001 ]; then echo "ok: /etc/subuid range of $FUSER covers the Android and sink slots ($r ids)"
+else echo "WARNING: /etc/subuid range of $FUSER: ${r:-none} ids; the Android and sink slots need more than 65001 (section B adds 65536)"; fi
+fi   # ANDROID
 fi   # ANALYSIS
 
 section "Next"
 [ "$APPLY" = 1 ] || echo "This was a dry run. Run again with --apply as root to make these changes."
 [ "$ANALYSIS" = 1 ] && echo "Then, as $FUSER (log in anew for the groups): crates/filia-sandbox/vm/host-check.sh; install an image bundle with install-image.sh"
-[ "$BUNDLE" = 1 ] && echo "Bundle an image: crates/filia-sandbox/vm/bundle-image.sh VERSION OUTDIR"
+[ "$ANALYSIS" = 1 ] && [ "$ANDROID" = 1 ] && echo "Android: host-check.sh --android; install the Android sub-bundle with android-spike/install-android.sh (it activates into /run/filia-vb; after each reboot: install-android.sh --activate DEST)"
+[ "$BUNDLE" = 1 ] && echo "Bundle the selection: crates/filia-sandbox/bundle.sh --guests linux$( [ "$ANDROID" = 1 ] && echo ,android) --out OUTDIR"
 exit 0

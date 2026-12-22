@@ -7,7 +7,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/mrwiora/FILia"
+repository = "https://github.com/bevisalabs/FILia"
 
 [workspace.dependencies]
 filia-core = { path = "crates/filia-core" }
