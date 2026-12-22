@@ -739,10 +739,7 @@ pub fn stop_live() -> usize {
     STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
     let pids: Vec<u32> = LIVE.lock().map(|l| l.clone()).unwrap_or_default();
     for p in &pids {
-        let _ = Command::new("kill")
-            .args(["-TERM", &p.to_string()])
-            .stderr(Stdio::null())
-            .status();
+        term(*p);
     }
     // the scripts' traps stop their VMs and remove their folders; then their sink is idle
     let t = Instant::now();
@@ -772,6 +769,14 @@ pub fn stop_live() -> usize {
     pids.len()
 }
 
+/// SIGTERM to a process (the shell's built-in `kill`: no `unsafe`, no procps needed).
+fn term(pid: u32) {
+    let _ = Command::new("/bin/sh")
+        .args(["-c", "kill -TERM \"$1\"", "filia-term", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// Runs `cmd` with its output in `log`, ended (TERM) after `limit`; the exit status.
 fn run_logged(mut cmd: Command, log: &Path, limit: Duration) -> io::Result<ExitStatus> {
     let out = fs::File::create(log)?;
@@ -794,10 +799,11 @@ fn run_logged(mut cmd: Command, log: &Path, limit: Duration) -> io::Result<ExitS
         }
         if !termed && t.elapsed() > limit {
             // the script's own limits failed: TERM, its trap stops the VM
-            let _ = Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status();
+            term(pid);
             termed = true;
+        } else if termed && t.elapsed() > limit + Duration::from_secs(60) {
+            // and its trap did not end it: KILL (its VMs get TERM from their pdeathsig)
+            let _ = child.kill();
         }
         std::thread::sleep(Duration::from_millis(200));
     };

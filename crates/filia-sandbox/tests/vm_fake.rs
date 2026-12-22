@@ -1,0 +1,263 @@
+//! The VM back end's plumbing without KVM: `filia_sandbox::vm::run_until` against stand-in
+//! scripts that record what they were given and answer with result files in the scripts'
+//! formats (run-one.sh RESULT_DIR, android-run.sh OUT). Checks the arguments (each its own,
+//! no shell), the environment (cleared, the documented names), the uid slots, the sinks
+//! (started, stopped), the Android path (one phone at a time, exit 3 = deviation) and the
+//! findings. Runs everywhere on Linux (needs `setpriv` from util-linux).
+//!
+//! The real scripts are tested end to end by tests/vm.rs on an analysis host.
+#![cfg(target_os = "linux")]
+
+use filia_sandbox::bundles::Installed;
+use filia_sandbox::vm::{self, VmOptions};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn script(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn have(cmd: &str) -> bool {
+    std::process::Command::new("sh")
+        .args(["-c", &format!("command -v {cmd} >/dev/null")])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Stand-ins for vm/run-one.sh, vm/sink-pool.sh and android-spike/android-run.sh; every call
+/// appends its arguments and environment to LOG.
+fn fake_scripts(root: &Path, log: &Path) {
+    let state = log.with_extension("sink");
+    let rec = format!(
+        r#"{{ printf 'CALL %s' "$(basename "$0")"; for a in "$@"; do printf ' [%s]' "$a"; done; echo
+  env | cut -d= -f1 | sort | tr '\n' ' ' | sed 's/^/NAMES /'; echo
+  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH)=' | sort | sed 's/^/ENV /'; }} >>{log}
+"#,
+        log = log.display()
+    );
+    script(
+        &root.join("vm/sink-pool.sh"),
+        &format!(
+            r#"{rec}
+S={state}-${{SINK_UIDSLOT:-65000}}.up
+case $1 in
+  status) [ -e "$S" ] ;;
+  start) : >"$S" ;;
+  stop-idle|stop) rm -f "$S" ;;
+esac
+"#,
+            state = state.display()
+        ),
+    );
+    script(
+        &root.join("vm/run-one.sh"),
+        &format!(
+            r#"{rec}
+[ -f "$1" ] || exit 2
+case $2 in
+  bsdtar) printf 'link up -> ../../../etc/passwd\n' >"$RESULT_DIR/new" ;;
+  *) : >"$RESULT_DIR/new" ;;
+esac
+cp "$RESULT_DIR/new" "$RESULT_DIR/items"
+printf 'complete 1\nqemu_rc 0\nprogram_exit 0\nwall 1.50\nbaseline yes\nknown 3\nsink shared\ntool %s\ntype %s\n' "$2" "$3" >"$RESULT_DIR/status"
+exit 0
+"#
+        ),
+    );
+    script(
+        &root.join("android-spike/android-run.sh"),
+        &format!(
+            r#"{rec}
+mkdir -p "$2"
+printf 'dns evil.example\n' >"$2/new"
+printf 'result thumbnail ok\n' >"$2/missing"
+: >"$2/background"; cp "$2/new" "$2/items"
+printf 'baseline yes\ntype jpg\nsnapshot 0123456789abcdef\nrun r1\nitems 1\nnew 1\nmissing 1\nbackground 0\nruns 4\n' >"$2/status"
+exit 3
+"#
+        ),
+    );
+}
+
+#[test]
+fn linux_and_android_runs_through_the_scripts() {
+    if !have("setpriv") {
+        eprintln!("no setpriv: skipped");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("scripts");
+    let log = t.path().join("calls.log");
+    fake_scripts(&root, &log);
+    let files = t.path().join("files");
+    fs::create_dir(&files).unwrap();
+    // a tar by content (two extractors), a JPEG the phone opens too; hostile names
+    let mut tar = vec![0u8; 1024];
+    tar[257..262].copy_from_slice(b"ustar");
+    let a = files.join("a; $(touch PWNED) `x`.tar");
+    fs::write(&a, &tar).unwrap();
+    let b = files.join("photo.JPG");
+    fs::write(&b, b"\xff\xd8\xff\xe0 not really").unwrap();
+    let data = t.path().join("data");
+    let opts = VmOptions {
+        scripts: root.clone(),
+        data: data.clone(),
+        linux: Installed {
+            guest: "linux",
+            version: "t1".into(),
+            dir: data.join("vm/t1"),
+            watermark: Some("off"),
+            active: true,
+        },
+        android: Some(Installed {
+            guest: "android",
+            version: "a1".into(),
+            dir: data.join("android/a1"),
+            watermark: None,
+            active: true,
+        }),
+        ram: t.path().join("ram"),
+        timeout: Duration::from_secs(30),
+        tools: Vec::new(),
+        parallel: 0,
+        mem_mib: Some(64 << 10),
+        baseline: None,
+        android_problem: None,
+    };
+    let done = std::sync::Mutex::new(Vec::new());
+    let out = vm::run_until(&[a.clone(), b.clone()], &opts, None, &|o| {
+        done.lock().unwrap().push(o.index)
+    });
+    assert_eq!(out.len(), 2);
+    assert_eq!(done.lock().unwrap().len(), 2);
+    let calls = fs::read_to_string(&log).unwrap();
+
+    // the tar: bsdtar and 7z, each in a slot of its own from 3000 on; the hostile name an
+    // argument of its own, no shell ran it
+    let ra = out.iter().find(|o| o.index == 0).unwrap();
+    let rep = ra.report.as_ref().unwrap();
+    let tools: Vec<&str> = rep.runs.iter().map(|r| r.tool.as_str()).collect();
+    assert!(
+        tools.contains(&"bsdtar") && tools.contains(&"7z"),
+        "{tools:?}"
+    );
+    assert!(
+        rep.findings.iter().any(|f| f.rule == "FM-103"),
+        "{:#?}",
+        rep.findings
+    );
+    assert!(
+        calls.contains(&format!("[{}] [bsdtar] [tar]", a.display())),
+        "{calls}"
+    );
+    assert!(!t.path().join("PWNED").exists() && !files.join("PWNED").exists());
+    for l in calls.lines().filter(|l| l.starts_with("ENV UIDSLOT=")) {
+        let n: u32 = l["ENV UIDSLOT=".len()..].parse().unwrap();
+        assert!((3000..=31999).contains(&n), "{l}");
+    }
+    assert!(calls.contains(&format!("ENV IMG={}", data.join("vm/t1").display())));
+    assert!(calls.contains(&format!(
+        "ENV BASELINE={}.baseline",
+        data.join("vm/t1").display()
+    )));
+    assert!(calls.contains("ENV PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"));
+    // the environment is cleared: cargo's own variables (CARGO_*, RUST_*) never reach a script
+    for l in calls.lines().filter(|l| l.starts_with("NAMES ")) {
+        assert!(!l.contains("CARGO") && !l.contains("RUST_"), "{l}");
+    }
+
+    // the JPEG: open in the Linux VM, and the phone (exit 3: a deviation), its sink in slot
+    // 65001 with the phone's mobile address, slot 40, the RAM folder and baselines passed
+    let rb = out.iter().find(|o| o.index == 1).unwrap();
+    let rep = rb.report.as_ref().unwrap();
+    let tools: Vec<&str> = rep.runs.iter().map(|r| r.tool.as_str()).collect();
+    assert_eq!(tools.len(), 2, "{tools:?}");
+    assert!(tools.contains(&"open") && tools.contains(&"android"));
+    let rules: Vec<(&str, &str)> = rep
+        .findings
+        .iter()
+        .map(|f| (f.rule.as_str(), f.tool.as_str()))
+        .collect();
+    assert!(rules.contains(&("FM-105", "android")), "{rules:?}");
+    assert!(rules.contains(&("FM-114", "android")), "{rules:?}");
+    assert!(calls.contains("CALL android-run.sh"));
+    for want in [
+        "ENV NET=sink",
+        "ENV MOBILE=1",
+        "ENV SLOT=40",
+        "ENV SINK_UIDSLOT=65001",
+        "ENV SINK_SAMPLE_IPS=192.168.144.2",
+    ] {
+        assert!(calls.contains(want), "{want}: {calls}");
+    }
+    assert!(calls.contains(&format!(
+        "ENV FILIA_ANDROID={}",
+        data.join("android/a1").display()
+    )));
+    assert!(calls.contains(&format!(
+        "ENV FILIA_ANDROID_VB={}",
+        t.path().join("ram").display()
+    )));
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with("ENV SINK_SOCK=") && l.ends_with("/sock/slot0.sock"))
+    );
+    // both sinks started for the batch and stopped (when idle) afterwards
+    assert_eq!(
+        calls.matches("CALL sink-pool.sh [start] [").count(),
+        2,
+        "{calls}"
+    );
+    assert_eq!(
+        calls.matches("CALL sink-pool.sh [stop-idle]").count(),
+        2,
+        "{calls}"
+    );
+    assert!(calls.contains("CALL sink-pool.sh [start] [1]"));
+}
+
+#[test]
+fn android_not_activated_is_a_finding_not_silence() {
+    if !have("setpriv") {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("scripts");
+    fake_scripts(&root, &t.path().join("calls.log"));
+    let f = t.path().join("clip.mp4");
+    fs::write(&f, b"....ftypisom").unwrap();
+    let data = t.path().join("data");
+    let opts = VmOptions {
+        scripts: root,
+        data: data.clone(),
+        linux: Installed {
+            guest: "linux",
+            version: "t1".into(),
+            dir: data.join("vm/t1"),
+            watermark: Some("off"),
+            active: true,
+        },
+        android: None,
+        ram: PathBuf::from("/nonexistent"),
+        timeout: Duration::from_secs(30),
+        tools: Vec::new(),
+        parallel: 1,
+        mem_mib: Some(8 << 10),
+        baseline: None,
+        android_problem: Some("not activated".into()),
+    };
+    let out = vm::run_until(std::slice::from_ref(&f), &opts, None, &|_| {});
+    let rep = out[0].report.as_ref().unwrap();
+    let f108 = rep
+        .findings
+        .iter()
+        .find(|x| x.rule == "FM-108" && x.tool == "android")
+        .expect("an FM-108 finding for the phone");
+    assert!(f108.detail.contains("not activated"));
+    assert_eq!(rep.runs.len(), 1, "only the Linux run");
+}

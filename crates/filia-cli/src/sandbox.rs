@@ -815,6 +815,7 @@ fn check_vm(s: &filia_config::Sandbox) -> Result<()> {
     };
     let ram = ram_folder();
     let android = s.guests.iter().any(|g| g == "android");
+    let mut android_host_ok = true;
     if let Some(d) = &scripts {
         match vm::host_check(d, android, &ram) {
             Ok(lines) => {
@@ -830,7 +831,16 @@ fn check_vm(s: &filia_config::Sandbox) -> Result<()> {
                         println!("  {:<5} {}", l.level, l.text);
                     }
                 }
-                ready &= fails == 0;
+                // the Android checks' failures keep only the phone from running
+                ready &= !lines
+                    .iter()
+                    .any(|l| l.level == "FAIL" && !l.text.starts_with("Android:"));
+                if lines
+                    .iter()
+                    .any(|l| l.level == "FAIL" && l.text.starts_with("Android:"))
+                {
+                    android_host_ok = false;
+                }
             }
             Err(e) => {
                 println!("Host:     host-check.sh did not run: {e}");
@@ -889,12 +899,15 @@ fn check_vm(s: &filia_config::Sandbox) -> Result<()> {
     }
     match vm_options(s) {
         Ok(o) if ready => {
+            let android_not = o.android_problem.clone().or_else(|| {
+                (android && !android_host_ok)
+                    .then(|| "the host fails the Android checks above".to_string())
+            });
             println!(
                 "Phase 5:  ready (the VM sandbox: {}{})",
                 safe(&o.describe()),
-                o.android_problem
-                    .as_ref()
-                    .map(|p| format!("; Android not: {}", safe(p)))
+                android_not
+                    .map(|p| format!("; Android not: {}", safe(&p)))
                     .unwrap_or_default()
             );
             Ok(())
