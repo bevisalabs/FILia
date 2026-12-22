@@ -9,7 +9,7 @@ Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`inspect.e
 in the scan configuration, `filia inspect`, `filia rules`, `filia bench`, Findings page in the web UI;
 since 0.2 every setting below is a key of the `[inspect]` table, see
 [ARCHITECTURE.md §6.5](ARCHITECTURE.md#65-scan-configuration-files--02)). The rule
-rules live in the repository [FILia-detect](https://github.com/mrwiora/FILia-detect), included as
+rules live in the repository [FILia-detect](https://github.com/bevisalabs/FILia-detect), included as
 the submodule `detect/` and built into the binary ([RULES.md](RULES.md)). The duplicate scan, rescans, the web UI and the
 byte comparison stay as they are. Sections 1–5 are the original evaluation; section 6 lists what
 was built and where it differs from the proposal.

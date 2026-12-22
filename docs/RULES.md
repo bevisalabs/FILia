@@ -1,7 +1,7 @@
 # Detection rules
 
 The rules of the inspection add-on (`inspect.enabled = true` in a scan, `filia inspect`) live in their own
-repository, [FILia-detect](https://github.com/mrwiora/FILia-detect), which FILia includes as
+repository, [FILia-detect](https://github.com/bevisalabs/FILia-detect), which FILia includes as
 the git submodule **`detect/`**. There you find:
 
 - the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos, videos, PDFs and
@@ -17,7 +17,7 @@ the git submodule **`detect/`**. There you find:
 rule files or rulesets need no change in FILia's code. Building needs the submodule:
 
 ```sh
-git clone --recurse-submodules https://github.com/mrwiora/FILia
+git clone --recurse-submodules https://github.com/bevisalabs/FILia
 # or, in an existing clone:
 git submodule update --init
 ```
@@ -31,7 +31,7 @@ unknown signal, region or type fails with a message pointing to `min_filia`.
 ruleset of the same name:
 
 ```sh
-git clone https://github.com/mrwiora/FILia-detect ~/filia-detect
+git clone https://github.com/bevisalabs/FILia-detect ~/filia-detect
 filia rules list --set 'inspect.rules=["~/filia-detect"]'     # "replaces the bundled filia-media@…"
 filia rules test ~/filia-detect --set 'inspect.rules=["~/filia-detect"]'   # run its test cases
 filia scan ~/Pictures --set inspect.enabled=true --set 'inspect.rules=["~/filia-detect"]' -o photos.filia
