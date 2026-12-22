@@ -81,10 +81,10 @@ enabled = false
 # poppler; ffmpeg, ImageMagick, ExifTool, djpeg for photos, videos, audio) in
 # throw-away VMs or containers, offline, and report what opening them tried
 # to change, start or connect to. Files extracted from archives are opened
-# too, archives inside them again (3 levels). Needs a container engine and the
-# image (`filia sandbox check`, `filia sandbox build`). When it cannot run,
-# the static result is still written, it says that the dynamic check did not
-# run, and the exit status is 1.
+# too, archives inside them again (3 levels). Needs the installed sub-bundles
+# (engine "vm") or a container engine and its image (`filia sandbox check`,
+# `filia sandbox build`). When it cannot run, the static result is still
+# written, it says that the dynamic check did not run, and the exit status is 1.
 enabled = {{sandbox}}                  # without a file: false
 # "suspicious": files with a static finding of at least min_severity, or of
 #               also_rules / also_signals (needs inspect.enabled = true);
@@ -101,17 +101,24 @@ also_rules = []                 # rule ids at any severity, e.g. ["FM-063", "FM-
 # PDF), everything about unpacking them, archives and PDFs not fully checked.
 also_signals = ["*:archive", "container:*", "unpack:*", "pdf:embedded-file", "pdf:uninspected"]
 max_time = {{max_time}}# time budget: no file starts after it, the rest is listed; 0 = no limit
-engine = "{{engine}}# "auto" (docker with Kata, else podman, else docker), "podman" or "docker"
+engine = "{{engine}}# "vm", or a container engine: "auto", "podman", "docker"
+# "vm": FILia's own KVM VMs, a fresh jailed QEMU per program run, with the
+# installed sub-bundles of `guests` (docs/ANALYSIS-HOST.md; no container engine,
+# no Docker on the analysis host). "auto": docker with Kata Containers, else
+# podman, else docker. The next four keys are for container engines only:
 # "auto": Kata Containers (a VM per run) if installed, else gVisor, else the
 # engine's default; "kata": Kata Containers or no run; or a runtime name such
 # as "runsc" (gVisor) or "runc".
 runtime = "{{runtime}}"
 allow_shared_kernel = false     # also run without a VM per run (gVisor or the host kernel)
+memory = "2g"                   # per run; "none" = the engine's default (vm: per program)
+disk = "20GiB"                  # writes per run before it is stopped; 0 = no limit
 tools = []                      # programs to use; [] = the usual ones per file type
 timeout = "5m"                  # per program run
-memory = "2g"                   # per run; "none" = the engine's default
-disk = "20GiB"                  # writes per run before it is stopped; 0 = no limit
-parallel = 0                    # runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB)
+# Runs at the same time; 0 = containers: min(CPUs / 2, memory / 3 GiB); vm: as
+# the free RAM (MemAvailable - 3 GiB) and CPUs allow, an Android run counted
+# with 6 GiB and 4 CPUs, a Linux run with 1.5 GiB (3 GiB for "open") and 1 CPU.
+parallel = 0
 # What the bundle step (`filia sandbox build`, online) prepares: one sub-bundle per guest kind
 # selected for analysis, built and installed by you. "linux": the Linux VM (and the sink every
 # network run uses); "android": a prepared stock Android phone (x86-64-v3 CPU; needs the Linux
@@ -120,6 +127,11 @@ guests = ["linux"]
 # The watermark detectors' runtime in the Linux guest: "off" (none), "onnx" (without PyTorch,
 # ONNX detectors only) or "full" (+1.5 GiB). Their models come from `filia models bundle`.
 watermark = "off"
+# engine "vm": the installed Linux sub-bundle (its version; "" = the newest), and a folder
+# with the sandbox scripts ("" = the ones built into this binary, written read-only to
+# ~/.local/share/filia/scripts/; a FILia source tree's crates/filia-sandbox for development).
+vm_version = ""
+vm_scripts = ""
 
 [serve]                         # the live page of `filia scan --serve`
 enabled = false                 # true: every scan serves it, as --serve does

@@ -4,12 +4,15 @@
 # for a sink to boot.
 #   sink-pool.sh start [SLOTS]   start it (default 4 slots), wait until ready
 #   sink-pool.sh stop            stop it and remove its folder
+#   sink-pool.sh stop-idle       the same, unless a run uses it now (then it is left running
+#                                until its maximum age; for a batch that started it, filia)
 #   sink-pool.sh status          alive?, slots, runs, age (exit 1 if not alive)
 #   sink-pool.sh maintain        recycle it when due, if no slot is in use
 #   sink-pool.sh send CMD...     send a command line to the sink (reset SLOT RUN)
 # Env: FILIA_SINK_DIR (its folder, default ${TMPDIR:-/tmp}/filia-sink-$USER;
 #      not under /run/user: the sink's uid must be able to reach it),
-#      SINK_UIDSLOT (its host uid slot, default 65000; empty: the caller's uid),
+#      SINK_UIDSLOT (its host uid slot, default 65000, the Linux runs' sink; 65001 for
+#      the Android runs' sink; empty: the caller's uid; vmlib.sh lists all slots),
 #      SINK_MAX_RUNS (500), SINK_MAX_AGE (s, 3600), VERSION/IMG as run-one.sh,
 #      SINK_SAMPLE_IPS (extra sample addresses per slot, comma list).
 #
@@ -158,8 +161,14 @@ maintain() {
 case ${1:-} in
   start) start "${2:-4}" ;;
   stop) stop_quiet ;;
+  stop-idle)
+    # runs hold "$STATE.lock" shared for their whole run (run-one.sh)
+    if ours; then
+      exec 9>"$STATE.lock"
+      if flock -x -n 9; then stop_quiet; else echo "in use by another run: left running (it ends at its maximum age)"; fi
+    fi ;;
   status) status ;;
   maintain) maintain ;;
   send) shift; send "$@" ;;
-  *) sed -n '2,9p' "$0"; exit 2 ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

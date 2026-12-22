@@ -12,7 +12,7 @@ only:** FILia never modifies, moves or deletes anything, and a scan never touche
 | **PDF** | active content: JavaScript, launch and submit actions, attached files, XFA forms |
 | **Archives** | every archive and compressed file is reported; optionally opened, and everything inside checked the same way |
 | **YARA** | rule sets you install yourself, run on every file and every file inside it |
-| **Sandbox** (Linux) | opens archives, PDFs and media with the real programs (unzip, 7-Zip, bsdtar, ffmpeg, ImageMagick, ExifTool, poppler, …) in throw-away containers or VMs without network, and reports files changed, programs started, network attempts and crashes |
+| **Sandbox** (Linux) | opens archives, PDFs and media with the real programs (unzip, 7-Zip, bsdtar, ffmpeg, ImageMagick, ExifTool, poppler, browsers, …) in a fresh, jailed KVM VM per program (network only into a fake sink VM), optionally on a stock Android phone too, and reports what harmless files of the type never cause: files changed, programs started, network use, crashes |
 | **Models** (optional, in training) | learned detectors for what rules cannot express, e.g. steganography in JPEGs; a model only adds findings, it never clears one |
 
 `filia check FILE` runs one file through every layer and shows one row per engine, comparable to
@@ -32,19 +32,74 @@ repositories as well: [FILia-detect](https://github.com/bevisalabs/FILia-detect)
 rules) and [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) (models and
 evaluation).
 
-## Status
+## Try it
 
-- **Built:** name and structure checks for JPEG, PNG, GIF, WebP, AVI, HEIC/AVIF/MP4/MOV/3GP,
-  TIFF (type detection also for Matroska, BMP, JPEG XL), PDF active content, archives (opened on
-  request), YARA with your own rule sets, the sandbox as phase 5 of a scan (containers; Kata
-  Containers for a VM per run), the single-file check (`filia check`, also by upload in the
-  browser), the result file with web UI and offline export, rescans, recurring scans, release
-  builds. Every setting lives in a [configuration file](#configuration-file).
-- **Prototype on an analysis host:** single-use, jailed KVM guests (Arch Linux) with an eBPF
-  sensor, an always-on network sink and a baseline of what each program normally does; the next
-  sandbox backend ([docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)).
-- **In progress:** the first model (M6, JPEG steganography) is being trained in
-  filia-detect-train; Android guests for the sandbox are planned.
+**Status: early and experimental: expect rough edges.** Solid: the name and structure checks,
+PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux, macOS and
+Windows). Prototype: the VM sandbox (tested on one nested-KVM development host). Experimental:
+the Android guest (integrated, **not yet run end to end**). Every level below is identification
+only: FILia changes none of your files and sends nothing anywhere.
+
+**1. Five minutes, any OS: your own files.** Download the binary for your system from the
+[releases](https://github.com/bevisalabs/FILia/releases) (or build it, see [Download](#download);
+the newest features are on `dev` until the next release), then:
+
+```sh
+filia check ~/Downloads/some-photo.jpg     # one file through every engine, one row each
+filia scan ~/Pictures --serve              # a folder: duplicates; the result opens in your browser
+filia config init && filia scan            # the full analysis profile (asks 4 questions)
+```
+
+**2. An afternoon, Linux with KVM: the VM sandbox.** On a spare machine or a VM with nested KVM
+(fine for experimenting with harmless or public test files; **real malware only on a dedicated
+bare-metal host**, docs/ANALYSIS-HOST.md section 1.1). About 30 GB of disk, 8 GB RAM, Docker on
+the machine that builds the guest images (about 10 minutes):
+
+```sh
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
+cargo build --release && sudo install -m755 target/release/filia /usr/local/bin/   # Rust + gcc
+sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" --role both --user "$USER"   # dry run: read it, then add --apply; log in anew
+filia config init --yes                       # ./filia.toml: the analysis profile, [sandbox] engine = "vm"
+filia sandbox build --source . --out ~/bundles  # online: builds the guest images (Docker)
+filia sandbox install ~/bundles/filia-sandbox-vm-0.2.0.tar
+filia sandbox baseline                        # what harmless files look like (15–30 min)
+filia sandbox check                           # host, image, baseline: "Phase 5: ready"
+filia sandbox open some.zip photo.jpg doc.pdf
+```
+
+(Run the `filia` commands in the folder with that `filia.toml`, or pass `-c` to it.)
+
+The analysis host itself can stay offline: release binary or source bundle, then install,
+baseline, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
+[docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)).
+
+**3. Experimental extras: help us test them.**
+* **Android guest**: a stock Android phone opens each file too. Needs an x86-64-v3 CPU (Intel
+  Haswell, AMD Zen or newer), 32 GB RAM, `setup-analysis-host.sh --android` and
+  `--set 'sandbox.guests=["linux","android"]'`; it has not run end to end through `filia` yet.
+  Reports of either outcome are very welcome.
+* **Models and watermark decoders**: third-party detectors you fetch yourself with
+  `filia models bundle` and install offline
+  ([below](#third-party-models-and-yara-rule-sets-optional),
+  [watermark quick start](docs/SANDBOX.md#quick-start-watermark-detectors)); FILia's own models
+  are still in training.
+
+## Tell us what FILia misses
+
+The most useful thing you can send us is what FILia got wrong or could not see: a hidden payload
+it missed, a false alarm on an ordinary file, a file it could not open or explain, a platform or
+app marker it does not know ([docs/PLATFORM-MARKERS.md](docs/PLATFORM-MARKERS.md),
+[docs/PLATFORM-TESTS.md](docs/PLATFORM-TESTS.md)), or a setup that failed on your distribution.
+Open an [issue](https://github.com/bevisalabs/FILia/issues/new/choose): there are forms for
+each. Feedback needs no CLA (only code contributions do, [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+**Keep it safe:** never attach personal photos or real malware to a public issue. Send the
+SHA-256, the finding ids and FILia's output instead (the terminal lines or an excerpt of
+`filia export --json`; **reports contain file names and paths: redact them**), a public link to
+a known sample, or a small file you made yourself that shows the same thing. Contributing real
+samples or scan data: [docs/CONTRIBUTING-DATA.md](docs/CONTRIBUTING-DATA.md). A security
+problem in FILia itself (a sandbox escape, a way to make a scan write or reach the network):
+report it privately, see [SECURITY.md](SECURITY.md).
 
 ## What FILia does not see yet
 
@@ -159,7 +214,7 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    1  duplicates only (fastest; the desktop duplicate finder)
    2  duplicates, and hidden content in photos, videos, PDFs and archives (archives not unpacked)
    3  duplicates, and hidden content in every file, archives unpacked
-   4  analysis machine: every file identified by content, archives unpacked, then archives, PDFs and media opened in a sandbox VM (Docker with Kata Containers) (recommended)
+   4  analysis machine: every file identified by content, archives unpacked, then archives, PDFs and media opened in single-use KVM VMs (the VM sandbox) (recommended)
    Choice [4]:
 3. Where should the result go? A name alone puts it next to the configuration file.
    File [filia-report.filia]:
@@ -168,7 +223,7 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    Live page [y/N]
 
 Wrote filia.toml.
-The sandbox (phase 5) is on: once on this machine, `filia sandbox check` shows whether it can run (Docker with Kata Containers) and `filia sandbox build` makes its image. …
+The sandbox (phase 5) is on, engine "vm": once on this machine install the VM sub-bundles (`filia sandbox install`, bundled online with `filia sandbox build`) and run `filia sandbox baseline`; `filia sandbox check` shows whether it can run. …
 Next: filia scan   (or filia scan --serve to follow it in the browser)
 ```
 
@@ -189,19 +244,18 @@ enabled = true
 enabled = true
 select = "in-scope"        # every archive, PDF and media file in scope; incomplete checks first
 max_time = "8h"            # what was not reached is listed in the result
-engine = "docker"
-runtime = "kata"           # Kata Containers, a VM per run; without it the sandbox does not run
-allow_shared_kernel = false
-parallel = 0               # min(CPUs / 2, memory / 3 GiB)
+engine = "vm"              # FILia's own KVM VMs (no Docker); or "docker"/"podman"
+guests = ["linux"]         # + "android" (x86-64-v3 CPU); install: filia sandbox install
+parallel = 0               # VMs at the same time; 0 = as RAM and CPUs allow
 [serve]
 enabled = false
 ```
 
 On a desktop, choose `1` (`--preset duplicates`: the duplicate finder, as without a file), `2`
 or `3`. Without a configuration file `filia scan` keeps the conservative built-in defaults
-(duplicates only). Preparing an analysis machine in one step (`filia kit` / `filia setup`:
-engine, Kata Containers, the image) is planned; today it is `filia sandbox check` and
-`filia sandbox build`.
+(duplicates only). Preparing an analysis machine: `setup-analysis-host.sh` (packages, user,
+KVM, hardening; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)), then `filia sandbox install`,
+`filia sandbox baseline` and `filia sandbox check` (see the sandbox section below).
 
 The suggested folders are the current folder, or, when it is the home folder, the picture and
 video folders there. It writes a short `filia.toml` with these answers; every other setting keeps
@@ -377,13 +431,25 @@ agree, and prints the recommended `[performance]` keys.
 
 The static checks never run the files. The sandbox (`filia-sandbox`, [docs/SANDBOX.md](docs/SANDBOX.md))
 opens files with the real programs (unzip, 7-Zip, bsdtar, unrar, poppler; ffmpeg, ImageMagick,
-ExifTool, djpeg for photos, videos and audio) in throw-away VMs or containers without network
-(docker or podman; Kata Containers for a VM per run), then the files it extracted the same way,
-and reports what opening them tried to change, start or connect to: files changed outside the
-target folder or in a fake home folder, links out of it, programs started, network attempts,
-crashes (findings FM-100 … FM-110, rule set `filia-sandbox`). In a scan it is phase 5, after the
-static scan, on a selection of the files. Linux only: on macOS and Windows FILia finds
-duplicates and runs the static checks, and the sandbox says it needs Linux.
+ExifTool, djpeg, headless browsers for photos, videos, audio and PDFs) and reports what opening
+them tried to change, start or connect to: files changed outside the target folder or in the
+home folder, links out of it, programs started, network use, crashes, kernel faults (findings
+FM-100 … FM-114, rule set `filia-sandbox`). In a scan it is phase 5, after the static scan, on a
+selection of the files. Linux only: on macOS and Windows FILia finds duplicates and runs the
+static checks, and the sandbox says it needs Linux.
+
+Two back ends, `[sandbox] engine`:
+
+* **`"vm"` (the analysis host; the `analysis` profile's choice):** a fresh, single-use KVM VM per
+  program run, QEMU jailed (a uid of its own, systemd scope, bubblewrap, seccomp), an eBPF sensor
+  in the guest, the network always on but only into a sink VM, the scratch disk read back from
+  outside, and a baseline per program and file type, so only what harmless files never cause
+  becomes a finding; with `guests = ["linux", "android"]` also a stock Android phone. No
+  container engine, **no Docker** on the analysis host. The scripts that drive the VMs are built
+  into `filia`; the guest images are sub-bundles you build online and install offline.
+* **`"auto"`, `"podman"`, `"docker"`:** a throw-away container per program run without network,
+  with Kata Containers (a VM per run) or gVisor if installed (`runtime`, `allow_shared_kernel`,
+  `memory`, `disk`).
 
 ```toml
 [sandbox]
@@ -397,15 +463,28 @@ max_time = "8h"              # time budget; files not reached are listed; 0 = no
 `"in-scope"` takes every archive, PDF and media file the inspection reads by content, those whose
 static check was incomplete (archive not opened, PDF not fully read) first, then the flagged ones.
 `"containers"` takes archives, compressed files and PDFs (by their first bytes), `"all"` every
-file. Identical copies and hardlinks are opened once. `engine`, `runtime` (`"auto"`: Kata
-Containers if there, else gVisor), `allow_shared_kernel`, `tools`, `timeout`, `memory`, `disk`
-and `parallel` set up the runs.
+file. Identical copies and hardlinks are opened once. `engine`, `guests`, `tools`, `timeout`,
+`parallel` (and for containers `runtime`, `allow_shared_kernel`, `memory`, `disk`) set up the runs.
 
-Once per analysis machine: `filia sandbox check` (engine, runtimes, image, and whether phase 5
-can run with your settings) and `filia sandbox build` (the image; the only step that needs the
-network). If the sandbox cannot run during a scan (no engine, no image, no VM runtime), the
-static result is still written, it says that the dynamic check did not run and why (the
-**Sandbox (phase 5)** card, `sandbox` in the JSON report), and the exit status is 1.
+Once per analysis host (engine `"vm"`; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) has the
+prerequisites and every step):
+
+```sh
+# online machine, in a clone of FILia: the sub-bundles of the selection (Docker or Podman there)
+filia sandbox build --source . --out ~/bundles        # filia-sandbox-vm-V.tar (+ android)
+# analysis host, offline
+sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" --role analysis   # dry run; then --apply
+filia sandbox install filia-sandbox-vm-V.tar          # checked, read-only
+filia sandbox baseline                                # what each program always does on harmless files
+filia sandbox check                                   # host, bundles, baselines, sink: phase 5 ready?
+filia sandbox activate                                # Android only, after every reboot
+```
+
+With containers: `filia sandbox check` (engine, runtimes, image) and `filia sandbox build` (the
+image; the only step that needs the network). If the sandbox cannot run during a scan (no
+sub-bundle, no engine, no image, no VM runtime), the static result is still written, it says that
+the dynamic check did not run and why (the **Sandbox (phase 5)** card, `sandbox` in the JSON
+report), and the exit status is 1.
 
 ```sh
 filia sandbox open suspicious.zip invoice.rar --fail-on high   # one-off, same [sandbox] settings
@@ -461,7 +540,7 @@ unpacking archives; `thorough` checks every file and unpacks archives.
 | `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
 | `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
 | `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
-| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `tools` (`[]`), `timeout` (`"5m"`), `memory` (`"2g"`), `disk` (`"20GiB"`), `parallel` (`0`) |
+| `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`; `"vm"` for the VM sandbox), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `memory` (`"2g"`), `disk` (`"20GiB"`), `tools` (`[]`), `timeout` (`"5m"`), `parallel` (`0`), `guests` (`["linux"]`), `watermark` (`"off"`), `vm_version` (`""`: the newest installed), `vm_scripts` (`""`: built in) |
 | `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser); the single-file check: `check_dir` (`""` = `filia-check` in the system's temporary folder), `check_keep` (`false`), `check_reserve` (`"1GiB"`) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
 
@@ -619,6 +698,9 @@ The tests generate realistic file trees in temporary directories
 | `filia-core/tests/scale.rs` (opt-in) | Throughput on a large generated tree with planted copies and truncations, then a rescan after 1 % of the files changed |
 | `filia-core/tests/generated_library.rs` | The realistic library and randomized trees checked against the oracle |
 | `filia-config/src/tests.rs` | Every key and its default, sizes and durations, errors with file, line, column and key, unknown keys with a suggestion or the table they belong in, errors worded for people, `version`, reserved tables, the `[sandbox]` and `[serve]` keys and their checks (engine, runtime, tools, rule patterns, memory, loopback only), the sandbox selection needing the inspection, path resolution, `--set`, precedence, hashes stable across key order and comments (with `[sandbox]`, without `[serve]`), the `config init` presets and the short file of its answers |
+| `filia-sandbox/src/vm.rs`, `scripts.rs` (unit) | The VM back end: item classes and the never-removed items (kept equal to `run-one.sh`), result files with and without a baseline, Android results (`android-items.py` on synthetic input, a recorded run), scheduling by RAM, CPUs and one phone at a time, host-check lines; the built-in scripts written read-only and refused when changed |
+| `filia-sandbox/tests/vm_fake.rs` | `vm::run_until` against stand-in scripts: one argument per value (a hostile name), the cleared environment, uid slots, both sinks started and stopped, the Android run's environment and exit 3, Android not activated as FM-108 |
+| `filia-sandbox/tests/vm.rs` (opt-in, `FILIA_VM_TESTS=1`, KVM) | Real VMs: fsprobe (FM-100, FM-103, FM-112), netprobe (FM-105), a hostile name (TESTING.md CV5) |
 | `filia-cli/src/phase5.rs` (unit) | The sandbox selection: suspicious by severity, signals and rules, containers by their first bytes, in-scope (incomplete checks first, by content with `scope = "content"`), all files, identical copies once, earlier sandbox findings ignored; without an engine nothing is opened and the selection is recorded as `not-run`; a runner's findings and rules join the result; files beyond `max_time` are `not-reached`; the sandbox ids are not used by the bundled rules |
 | `filia-web/src/live.rs` (unit) | The live state: phases, rates and ETA, findings counted with the most severe kept, the sandbox phase and the end states |
 | `filia-store/tests/store.rs` | `.filia` round trip is exact (incl. non-UTF-8 names), paged queries, filters and sorting, read-only access, foreign files rejected |

@@ -3,12 +3,12 @@
 The single test plan of the FILia project: FILia itself (parts A to I), its rules in
 FILia-detect (part J) and the models and evaluation corpus in filia-detect-train (part K), in the
 order to run them, with the exact commands and the expected results. Part A is what CI runs on
-every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no KVM, no Kata Containers,
-no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
+every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no bare-metal KVM, no x86-64-v3 CPU for
+Android, no Kata Containers, no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
 
 Related: [AGENTS.md](AGENTS.md) (rules for agents), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 (design and decisions), [docs/SANDBOX.md](docs/SANDBOX.md) (sandbox design; its last section
-lists the same Kata tests as part C here), [docs/ROADMAP.md](docs/ROADMAP.md) (open points of
+lists the same Kata tests as part C here; the VM sandbox is part CV), [docs/ROADMAP.md](docs/ROADMAP.md) (open points of
 all three repositories). The other two repositories keep no test plan of their own.
 
 ## 0. The test machine
@@ -82,7 +82,7 @@ Checks by hand in a real terminal (not covered by CI):
 | A13 | bare `$F`, and `$F scan` in a folder without `filia.toml` and without paths | helpful messages that say what to do, exit status not 0, no stack trace |
 | A14 | `./filia.toml` present: `$F scan` uses it; `$F scan --no-config ~/x` ignores it; `$F scan` with no file finds duplicates only | as described; `config show` names the source |
 | A15 | `$F scan -c lib.toml --rescan`, change `inspect.open_archives`, `time_limit`, `temp_limit`, `inspect.models` or `scope` in `lib.toml`, rescan again | the second rescan re-inspects every file instead of reusing findings (and says why); an unchanged setting reuses them |
-| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs), Linux VM *not available yet*, ClamAV and Android *planned*; "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
+| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
 | A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
 CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
@@ -101,7 +101,7 @@ CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort a
 | B7 | `$F sandbox build` inside `unshare -n` | fails with a clear message (it is one of the two commands allowed to need the network); every other `sandbox` command works offline (part C) |
 | B8 | `$F serve /tmp/s.filia --no-open` and `$F check FILE --serve` inside `unshare -n`, upload a file on the page | the upload, the live engines and the result work; devtools show only requests to 127.0.0.1; `curl -X POST` from another page or without the `X-Filia-Token` header, or with another `Origin`, gets 403 |
 
-## C. Sandbox on KVM with Kata Containers (never run yet)
+## C. Sandbox on KVM with Kata Containers (container back end; never run yet)
 
 Needs part 0 with Kata. The engine is Docker (Kata does not support Podman). Run the image build
 once with network, then cut the network of the analysis machine (host firewall: drop all outbound
@@ -132,6 +132,26 @@ traffic except what you need to administer it) before C3.
 | C21 | `$F scan … --set sandbox.enabled=true --set sandbox.runtime=kata` with the Kata shim moved off PATH (as in C6) | "the sandbox (phase 5) will not run" at the start; status `not-run`; exit status 1; the static result still written and complete |
 | C22 | Live page during phase 5: `$F scan … --set sandbox.enabled=true --serve` | the page shows the sandbox step with files done, rate and ETA, then the result with the Sandbox card |
 | C18 | Escaping: an archive whose member names contain `\e[31m`, a bidi override and a newline | the terminal shows `\u{…}` escapes, never raw control characters; the web page shows them as text |
+
+### CV. The VM sandbox through `filia` (`[sandbox] engine = "vm"`)
+
+On an analysis host prepared as in docs/ANALYSIS-HOST.md (setup, `filia sandbox install`, a
+baseline). `S='--set sandbox.engine=vm'`; a real disk for the work folders
+(`export TMPDIR=~/.cache/filia/tmp`). The hostile samples as in part C (C7), the benign ones from
+the baseline's `samples/` or made with `ffmpeg`.
+
+| # | Command | Expected |
+|---|---|---|
+| CV1 | `$F sandbox check $S` (`--set 'sandbox.guests=["linux","android"]'` on an Android host) | `Scripts:` the built-in copy in `~/.local/share/filia/scripts/VERSION-ID`; `Host:` host-check.sh's WARN/FAIL lines; the bundles, the baseline (program/type pairs), the sink; Android: activated, its baselines; `Phase 5: ready`, exit 0 (1 with a FAIL) |
+| CV2 | `$F sandbox install filia-sandbox-vm-V.tar $S` with `FILIA_HOME` set to an empty folder, then `$F sandbox baseline --repeat 1 $S` with two files in `$FILIA_HOME/vm/V.baseline/samples/`, then CV1 | installed read-only under `$FILIA_HOME/vm/V`; a baseline of the programs of those two types; nothing written under `~/.local/share/filia` |
+| CV3 | `$F sandbox open $S photo.jpg doc.pdf archive.zip evil.zip evil.tar` (benign files the baseline knows; a zip and a tar with links out of the folder) | the benign ones: nothing above info; evil.zip, evil.tar: FM-103 high (and FM-102 for refused writes through the link) on each extractor; the same items as `run-one.sh FILE TOOL TYPE` prints under "new this time" |
+| CV4 | A sample named `x; touch PWNED $(touch PWNED2) \`touch PWNED3\`.jpg` through CV3 | opened, no file `PWNED*` anywhere: the name is an argument, never shell text |
+| CV5 | `FILIA_VM_TESTS=1 FILIA_VM_VERSION=V cargo test -p filia-sandbox --test vm -- --test-threads=1` (build the test binary where a C compiler is, run it on the host) | 3 pass: fsprobe (FM-100 canary, FM-103 link, FM-112 /etc/shadow), netprobe (FM-105), the hostile name |
+| CV6 | Phase 5: `$F scan DIR -o r.filia --set inspect.enabled=true --set sandbox.enabled=true $S --set sandbox.select=all` | `Opened N of N files with the VM sandbox (linux V)…`; status done; findings from rule set `filia-sandbox@VERSION`; `$F sandbox run r.filia $S` replaces them |
+| CV7 | Interrupt: CV6 on a folder of PDFs, Ctrl-C (or `kill -TERM` the `filia` process) during the runs | "stopped N VM run(s)"; no `qemu-system-x86_64` of the user left (`pgrep -u $USER -f qemu-system`), no `filia-batch.*` or `filia-vm.*` folder left in `$TMPDIR`, the sink FILia started stopped (`sink-pool.sh status`: not running) |
+| CV8 | A caller's shell with `LIMITS=0 NET=0 HARDEN= KEEP=1 VIEW=usr` exported, then CV3 | the runs are the same (FILia passes none of them: every run has its systemd scope, network card, hardened kernel line), no kept work folders |
+| CV9 | Android (x86-64-v3 host, Android installed and activated): `$F sandbox open $S --set 'sandbox.guests=["linux","android"]' photo.jpg truncated.mp4` | each file also runs on the phone (tool `android`); the truncated MP4 gives FM-114 (`result thumbnail empty` new, `… ok` missing); a benign one only background; one phone at a time |
+| CV10 | `max_time`: CV6 with `--set sandbox.max_time=30s` on 20 PDFs | status `partial`; no run starts after 30 s; a file with some programs run has FM-108 for the rest |
 
 ## D. Real HDD-scale scans (300,000 files, 1 TB)
 

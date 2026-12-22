@@ -161,7 +161,7 @@ CF=$PWD/cf-filia SEASON=$PWD/seasoned/vb BT_OFF=1 LAUNCH_EXTRA="--userdata_forma
   --data_policy=always_create --blank_data_image_mb=4096 --enable_host_bluetooth=false \
   --enable_modem_simulator=false --secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock" \
   ./spike.sh season
-./vb-prepare.sh seasoned/vb                # raw disks + console in bootconfig, in /dev/shm/filia-vb
+./vb-prepare.sh seasoned/vb                # raw disks + console in bootconfig, in /run/filia-vb/spike
 export CF_HOST=$PWD/cf-filia               # sensors_simulator; QEMU with virtio-gpu (or the host package's:)
 export QEMU=$CF_HOST/bin/x86_64-linux-gnu/qemu/qemu-system-x86_64 QEMU_SHARE=$CF_HOST/usr/share/qemu/x86_64-linux-gnu
 NET=sink SINK_SOCK=<sink slot socket> SAMPLE=samples/sample.pdf ./own-qemu.sh start   # ~43 s
@@ -185,7 +185,7 @@ SNAP=1 NET=sink SINK_SOCK=... SAMPLE=samples/sample.pdf ./own-qemu.sh start     
 ```
 
 The phone variant (mobile + Wi-Fi): season with the modem on (`SEASON=seasoned/phone`, without
-`--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /dev/shm/filia-vb-phone`, then
+`--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /run/filia-vb/phone`, then
 `MOBILE=1 NET=sink` with a sink started with `SINK_SAMPLE_IPS=192.168.144.2` (under its own uid,
 the default; `SINK_UIDSLOT=` is no longer needed). The templates are hashed once; afterwards a
 stamp of their size, times and inode in `~/.local/state/filia/checked` skips the hashing until

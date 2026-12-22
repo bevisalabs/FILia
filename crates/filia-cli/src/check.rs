@@ -82,7 +82,7 @@ const OBSERVERS: [(&str, &str, &[&str], &str); 4] = [
         "network",
         "Network",
         &["FM-105"],
-        "no network use in the system-call trace (the sandbox has no network)",
+        "no network use (containers: none in the system-call trace; VMs: nothing at the sink)",
     ),
     (
         "files",
@@ -93,14 +93,14 @@ const OBSERVERS: [(&str, &str, &[&str], &str); 4] = [
     (
         "processes",
         "Programs and system calls",
-        &["FM-104", "FM-110"],
-        "no other program started, no system call only an escape needs",
+        &["FM-104", "FM-110", "FM-111", "FM-112"],
+        "no other program started, no system call only an escape needs, no guest kernel fault, no sensitive file read",
     ),
     (
         "trace",
         "Trace integrity",
-        &["FM-108"],
-        "a system-call trace came back from every run",
+        &["FM-108", "FM-113", "FM-114"],
+        "a trace came back from every run; nothing harmless files of the type never cause",
     ),
 ];
 
@@ -314,6 +314,13 @@ pub fn engines(
     let sb = "sandbox";
     let phase = report.sandbox.as_ref();
     let sb_found = of("sandbox");
+    // the VM sandbox (engine "vm") names itself in the phase's message
+    let vm = phase.is_some_and(|p| p.message.contains("the VM sandbox"));
+    let label = if vm {
+        "Sandbox · Linux VM"
+    } else {
+        "Sandbox · container"
+    };
     match (sandbox, phase) {
         (SandboxState::Off, _) => rows.push(
             EngineRow::new("sandbox", sb, "Sandbox · container", EngineState::Off)
@@ -349,13 +356,7 @@ pub fn engines(
                     Some(o) => format!("{o}: {}", p.message),
                 };
                 rows.push(with_findings(
-                    EngineRow::new(
-                        "sandbox",
-                        sb,
-                        "Sandbox · container",
-                        EngineState::NotChecked,
-                    )
-                    .note(why),
+                    EngineRow::new("sandbox", sb, label, EngineState::NotChecked).note(why),
                     &sb_found,
                 ));
             }
@@ -388,23 +389,31 @@ pub fn engines(
                         None => "ended without an exit status".into(),
                     }
                 };
-                if run.syscalls == 0 {
+                if vm {
+                    r.note.push_str(if run.tool == "android" {
+                        " · the phone, compared with harmless files of the type"
+                    } else {
+                        " · single-use VM, eBPF sensor, sink, baseline"
+                    });
+                } else if run.syscalls == 0 {
                     r.note.push_str(" · no system-call trace");
                 }
                 rows.push(r);
             }
         }
     }
-    rows.push(
-        EngineRow::new(
-            "sandbox-vm",
-            sb,
-            "Sandbox · Linux VM",
-            EngineState::NotAvailable,
-        )
-        .detail("one single-use VM per program, eBPF sensor")
-        .note("not available yet: the VM backend is not part of this build"),
-    );
+    if !vm {
+        rows.push(
+            EngineRow::new(
+                "sandbox-vm",
+                sb,
+                "Sandbox · Linux VM",
+                EngineState::NotAvailable,
+            )
+            .detail("one single-use VM per program, eBPF sensor")
+            .note("not used: [sandbox] engine = \"vm\" runs it (docs/SANDBOX.md)"),
+        );
+    }
     if *sandbox == SandboxState::Ran && phase.is_some_and(|p| p.ran()) {
         for (key, label, ids, quiet) in OBSERVERS {
             let mine: Vec<&Finding> = sb_found
@@ -431,17 +440,30 @@ pub fn engines(
             rows.push(with_findings(r, &mine));
         }
     }
-    rows.push(
-        EngineRow::new(
-            "android",
-            "planned",
-            "Sandbox · Android guest",
-            EngineState::Planned,
-        )
-        .note(
-            "stock Android opening the file in its own VM; nothing was run, so nothing is claimed",
-        ),
-    );
+    let android_ran = phase.is_some_and(|p| {
+        p.files
+            .iter()
+            .any(|f| f.file == file && f.runs.iter().any(|r| r.tool == "android"))
+    });
+    if !android_ran {
+        rows.push(
+            EngineRow::new(
+                "android",
+                "planned",
+                "Sandbox · Android guest",
+                if vm {
+                    EngineState::NotAvailable
+                } else {
+                    EngineState::Planned
+                },
+            )
+            .note(if vm {
+                "not run: Android not selected (sandbox.guests), not activated, or a type the phone does not open; nothing is claimed"
+            } else {
+                "stock Android opening the file in its own VM (engine \"vm\"); nothing was run, so nothing is claimed"
+            }),
+        );
+    }
     rows
 }
 

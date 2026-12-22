@@ -373,8 +373,10 @@ pub struct Sandbox {
     /// progress finish); the files not reached are listed. 0 = no limit.
     #[serde(deserialize_with = "de_max_time")]
     pub max_time: u64,
-    /// `"auto"` (docker when Kata Containers is installed, since Kata does not
-    /// support Podman; else podman if it answers, else docker), `"podman"`, `"docker"`.
+    /// `"vm"`: FILia's own KVM VMs (the VM sandbox of the analysis host: a jailed QEMU per run,
+    /// the installed sub-bundles of `guests`; no container engine). Or a container engine:
+    /// `"auto"` (docker when Kata Containers is installed, since Kata does not support Podman;
+    /// else podman if it answers, else docker), `"podman"`, `"docker"`.
     pub engine: String,
     /// OCI runtime: `"auto"` (Kata Containers if the engine has it, else
     /// gVisor, else the engine's default), or a name such as `"kata"`,
@@ -400,6 +402,22 @@ pub struct Sandbox {
     pub guests: Vec<String>,
     /// The watermark detectors' runtime the Linux sub-bundle carries.
     pub watermark: SandboxWatermark,
+    /// `engine = "vm"`: the installed Linux sub-bundle to use (its version); `""` = the newest
+    /// installed one. Counts in `config.sha256` (another image gives other results); left out
+    /// of the canonical form while empty, so older results keep their hash.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vm_version: String,
+    /// `engine = "vm"`: a folder with the sandbox scripts (`vm/`, `android-spike/`, as in
+    /// `crates/filia-sandbox` of FILia's source); `""` = the scripts built into this binary,
+    /// written once to a read-only folder `scripts/VERSION-ID` in FILia's data folder and
+    /// compared with the built-in copy before every use. Counts in `config.sha256` like
+    /// `vm_version`.
+    #[serde(skip_serializing_if = "is_no_path")]
+    pub vm_scripts: PathBuf,
+}
+
+fn is_no_path(p: &Path) -> bool {
+    p.as_os_str().is_empty()
 }
 
 impl Sandbox {
@@ -445,6 +463,8 @@ impl Default for Sandbox {
             parallel: 0,
             guests: vec!["linux".into()],
             watermark: SandboxWatermark::Off,
+            vm_version: String::new(),
+            vm_scripts: PathBuf::new(),
         }
     }
 }
@@ -596,6 +616,8 @@ pub const KEYS: &[&str] = &[
     "sandbox.parallel",
     "sandbox.guests",
     "sandbox.watermark",
+    "sandbox.vm_version",
+    "sandbox.vm_scripts",
     "serve",
     "serve.enabled",
     "serve.bind",
@@ -1012,10 +1034,21 @@ impl Config {
             }
         }
         let sb = &self.sandbox;
-        if !matches!(sb.engine.as_str(), "auto" | "podman" | "docker") {
+        if !matches!(sb.engine.as_str(), "vm" | "auto" | "podman" | "docker") {
             return Err(format!(
-                "sandbox.engine: {:?} is not an engine (use \"auto\", \"podman\" or \"docker\")",
+                "sandbox.engine: {:?} is not an engine (use \"vm\", \"auto\", \"podman\" or \"docker\")",
                 sb.engine
+            ));
+        }
+        if !sb.vm_version.is_empty()
+            && !sb
+                .vm_version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        {
+            return Err(format!(
+                "sandbox.vm_version: {:?} is not a version (letters, digits, \".\", \"_\", \"-\"; \"\" = the newest installed)",
+                sb.vm_version
             ));
         }
         let name = |s: &str| {
@@ -1093,6 +1126,9 @@ impl Config {
         }
         if !self.serve.check_dir.as_os_str().is_empty() {
             self.serve.check_dir = resolve_path(&self.serve.check_dir, base);
+        }
+        if !self.sandbox.vm_scripts.as_os_str().is_empty() {
+            self.sandbox.vm_scripts = resolve_path(&self.sandbox.vm_scripts, base);
         }
     }
 
@@ -1325,8 +1361,8 @@ pub enum Preset {
     /// For a dedicated analysis machine (the default of `filia config
     /// init`): every file identified by content, archives unpacked, YARA,
     /// then phase 5: every archive, PDF and media file in scope opened in
-    /// the sandbox (Docker with Kata Containers, a VM per run), within 8
-    /// hours.
+    /// the VM sandbox (`engine = "vm"`: FILia's own KVM VMs, a fresh VM per
+    /// run), within 8 hours.
     #[default]
     Analysis,
     /// Duplicates only (the built-in defaults, as without a file): the
@@ -1402,8 +1438,8 @@ impl Preset {
                 sandbox: true,
                 select: "in-scope",
                 max_time: 8 * 3600,
-                engine: "docker",
-                runtime: "kata",
+                engine: "vm",
+                runtime: "auto",
             },
         }
     }
@@ -1523,7 +1559,7 @@ pub fn starter(s: &Starter) -> String {
     t.push_str(&kv(
         "enabled",
         &p.sandbox.to_string(),
-        "needs a container engine and the image: filia sandbox check / build",
+        "needs the installed sub-bundles: filia sandbox check",
     ));
     if p.sandbox {
         t.push_str(&kv(
@@ -1539,22 +1575,17 @@ pub fn starter(s: &Starter) -> String {
         t.push_str(&kv(
             "engine",
             &format!("\"{}\"", p.engine),
-            "\"docker\" or \"podman\"",
+            "FILia's own KVM VMs (no Docker); or \"docker\"/\"podman\"",
         ));
         t.push_str(&kv(
-            "runtime",
-            &format!("\"{}\"", p.runtime),
-            "Kata Containers: a VM per run",
-        ));
-        t.push_str(&kv(
-            "allow_shared_kernel",
-            "false",
-            "true: also run without a VM per run (gVisor or the host kernel)",
+            "guests",
+            "[\"linux\"]",
+            "+ \"android\" (x86-64-v3 CPU); install: filia sandbox install",
         ));
         t.push_str(&kv(
             "parallel",
             "0",
-            "runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB)",
+            "VMs at the same time; 0 = as RAM and CPUs allow",
         ));
     }
     t.push_str("\n[serve]\n");

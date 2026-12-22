@@ -20,15 +20,21 @@
 //! Nothing here is used unless asked for (`filia sandbox open`), and only
 //! Linux containers are supported. With `--runtime runsc` the programs run on
 //! gVisor's user-space kernel instead of the host kernel.
+//!
+//! The analysis host's back end is [`vm`] (`[sandbox] engine = "vm"`): FILia's own KVM VMs,
+//! one fresh jailed QEMU per program run, from the installed sub-bundles; it drives the
+//! scripts of `vm/` and `android-spike/`, which the binary carries ([`scripts`]).
 #![cfg(target_os = "linux")]
 
 pub mod bundles;
 pub mod diff;
 pub mod links;
 pub mod pool;
+pub mod scripts;
 pub mod tar;
 pub mod tools;
 pub mod trace;
+pub mod vm;
 
 use filia_core::Severity;
 use serde::Serialize;
@@ -1553,7 +1559,7 @@ pub const RULES: &[(&str, &str, &str)] = &[
     (
         "FM-105",
         "Opening the file used the network",
-        "A program opened network sockets or tried to connect, although the sandbox has no network.",
+        "A program opened network sockets or tried to connect: in a container without a network, or in the VM sandbox, where every name and address answers in a sink VM and both ends of the wire are recorded (DNS names, TCP and UDP targets, ARP, ICMP, IPv6; on the phone: DNS, TCP and HTTP).",
     ),
     (
         "FM-106",
@@ -1578,7 +1584,27 @@ pub const RULES: &[(&str, &str, &str)] = &[
     (
         "FM-110",
         "A system call that only an escape attempt needs",
-        "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs.",
+        "ptrace, unshare, mount, bpf, memfd_create, io_uring_setup and similar calls, which no unpacker needs; in the VM sandbox also privileges gained, anonymous executable memory, and SELinux denials on the phone.",
+    ),
+    (
+        "FM-111",
+        "The guest kernel faulted",
+        "The VM's kernel oopsed, warned or panicked while the program opened the file (oops=panic ends the run): a failed kernel exploit, or data that reaches a kernel bug.",
+    ),
+    (
+        "FM-112",
+        "Opening the file read sensitive files",
+        "A program opened /etc/shadow, SSH keys, another process's memory or the VM sandbox's own sensor files: what malware reads, never a viewer.",
+    ),
+    (
+        "FM-113",
+        "Behaviour harmless files of the type never show",
+        "In the VM sandbox, the program did something that it never did on harmless files of the same type (the baseline), and that no other rule covers. As info: the run could not be compared, because no baseline was learned for the program and type.",
+    ),
+    (
+        "FM-114",
+        "The phone handled the file unlike harmless files of its type",
+        "In the Android guest, the file was read, scanned, thumbnailed, viewed or written differently from harmless files of its type (new readers, results or files), or what opening them always does did not happen (a parser that gave up).",
     ),
 ];
 

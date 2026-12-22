@@ -32,6 +32,16 @@
 #                      the installed image's folder + ".baseline". The report
 #                      shows only what is not in it.
 #   ITEMS_TO=FILE      also write the run's behaviour items there (baseline.sh)
+#   RESULT_DIR=DIR     also write the run's result for a program (FILia's VM
+#                      runner, `filia scan` phase 5 and `filia sandbox`) into
+#                      the existing folder DIR: "items" (every item), "new"
+#                      (what the baseline does not explain, the items no
+#                      baseline removes included; every item when there is no
+#                      baseline) and "status" (one "key value" per line:
+#                      complete 0|1, qemu_rc, program_exit (- if none), wall,
+#                      baseline yes|no, known, sink shared|own|none, tool,
+#                      type, mem, timeout). Written only when the run got that
+#                      far: a run that ends with exit 1 or 2 leaves none.
 #   OUTDIR=DIR         also unpack the results (the extraction folder) there
 #   SINK=shared|own    with NET=1: the shared sink of sink-pool.sh (default
 #                      when it runs), or a sink VM of this run's own (the
@@ -382,6 +392,16 @@ if [ -f "$BL" ]; then
   cat -v "$W/items.new" | sed 's/^/  /'
 else
   echo "== no baseline for $TOOL on $TYPE ($BL): all $(wc -l <"$W/items") items are shown above (baseline.sh)"
+fi
+if [ -n "${RESULT_DIR:-}" ]; then
+  if [ -f "$BL" ]; then cp "$W/items.new" "$RESULT_DIR/new"; known=$(grep -vE "$NEVER" "$W/items" | comm -12 - "$BL" | wc -l); bl=yes
+  else cp "$W/items" "$RESULT_DIR/new"; known=0; bl=no; fi
+  cp "$W/items" "$RESULT_DIR/items"
+  { echo "complete $complete"; echo "qemu_rc $RC"; echo "program_exit ${pe:--}"
+    echo "wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}")"; echo "baseline $bl"; echo "known $known"
+    echo "sink $( [ "$NET" = 1 ] && echo "$SINK" || echo none)"; echo "tool $TOOL"; echo "type $TYPE"
+    echo "mem $MEM"; echo "timeout $TIMEOUT"; } >"$RESULT_DIR/status.part"
+  mv "$RESULT_DIR/status.part" "$RESULT_DIR/status"
 fi
 [ -n "${DEBUG:-}" ] && { echo "== debug (serial, last 15 lines)"; tail -15 "$W/debug.log" | cat -v; }
 [ "${KEEP:-0}" = 1 ] && echo "kept: $W"

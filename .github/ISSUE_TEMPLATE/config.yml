@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem in FILia itself (sandbox escape, network or write during a scan)
+    url: https://github.com/bevisalabs/FILia/security/advisories/new
+    about: Report it privately, never in a public issue (SECURITY.md).
+  - name: Contributing samples or scan data
+    url: https://github.com/bevisalabs/FILia/blob/dev/docs/CONTRIBUTING-DATA.md
+    about: How to share real data safely (planned, opt-in, privacy-stripped).

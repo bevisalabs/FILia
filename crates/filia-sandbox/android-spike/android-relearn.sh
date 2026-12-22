@@ -37,7 +37,8 @@ SV=${SINK_VERSION:-$(ls -t "$DATA/vm" 2>/dev/null | while read -r v; do [ -f "$D
 SD=$(mktemp -d "${TMPDIR:-/tmp}/filia-sink-relearn.XXXXXX"); rmdir "$SD"
 export FILIA_SINK_DIR=$SD NET=sink MOBILE=1 SINK_SOCK=$SD/sock/slot0.sock
 trap '"$HERE/own-qemu.sh" stop >/dev/null 2>&1 || true; VERSION='"$SV"' "$VMDIR/sink-pool.sh" stop >/dev/null 2>&1 || true' EXIT
-VERSION=$SV SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
+# the sink of Android runs: uid slot 65001 (vmlib.sh)
+VERSION=$SV SINK_UIDSLOT=65001 SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
 
 rm -rf "${ROOT:?}/$snapid"
 echo "learning ${#files[@]} files x $N runs into $ROOT/$snapid"
