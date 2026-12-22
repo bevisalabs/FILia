@@ -356,6 +356,11 @@ Measured (host QEMU 11.1.4 with `-sandbox`, phone variant, nested): about 33 s p
 `+ result thumbnail empty`, `- result thumbnail ok`, `- file /data/media/N/Pictures/.thumbnails/N.jpg`.
 
 **RAM folder.** Templates and snapshots belong in a tmpfs of their own, not `/dev/shm` (its
-per-user quota broke a snapshot): `sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs /run/filia-vb`.
+per-user quota broke a snapshot): `/run/filia-vb`, 14 GiB, owned by FILia's user, mode 0711.
+`sudo ../vm/setup-analysis-host.sh --role analysis --android --user USER --apply` makes it a systemd
+mount unit (`run-filia\x2dvb.mount`), so it is there after every boot (empty: activate again,
+`install-android.sh --activate DEST`); `--android-ram SIZE` for another size; `host-check.sh
+--android` checks it. By hand, until the next boot:
+`sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs /run/filia-vb`.
 `mode=0711`: the VM and helper uids must be able to pass through the folders above `$VB`
 (nothing can be listed); `own-qemu.sh start` refuses a parent without it.

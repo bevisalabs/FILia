@@ -46,9 +46,9 @@ docker run --rm --runtime io.containerd.kata.v2 busybox uname -r   # prints the 
 Get the code (all three repositories next to each other):
 
 ```sh
-git clone --recurse-submodules -b dev https://github.com/mrwiora/FILia.git
-git clone https://github.com/mrwiora/FILia-detect.git
-git clone https://github.com/mrwiora/filia-detect-train.git
+git clone --recurse-submodules -b dev https://github.com/bevisalabs/FILia.git
+git clone https://github.com/bevisalabs/FILia-detect.git
+git clone https://github.com/bevisalabs/filia-detect-train.git
 cd FILia
 cargo build --release -p filia-cli
 F=$PWD/target/release/filia
@@ -253,7 +253,7 @@ sandbox rows of G and JB are Linux only.
 
 ## J. FILia-detect: the rules
 
-Run in a checkout of [FILia-detect](https://github.com/mrwiora/FILia-detect) next to FILia
+Run in a checkout of [FILia-detect](https://github.com/bevisalabs/FILia-detect) next to FILia
 (`F` as in part 0). Python 3.11 or newer, no packages. Parts JA run in its CI; JB and JC have not
 run yet.
 
@@ -290,12 +290,12 @@ from a real file, so that the rule fires on the file.
 
 ## K. filia-detect-train: features, models, evaluation corpus, AWS
 
-Run in a checkout of [filia-detect-train](https://github.com/mrwiora/filia-detect-train) next to
+Run in a checkout of [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) next to
 FILia, with Python 3.13 via [uv](https://docs.astral.sh/uv/):
 `uv sync --frozen --group cpu --group prep --group train --group export --group dev`. Run Python
 with `-I` when it reads downloaded data. KA and KB run anywhere in minutes. KC and KD are built
 and ran once at small scale (5,916 files); the full-scale runs are in
-[docs/EVALUATION.md §8](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
+[docs/EVALUATION.md §8](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
 of filia-detect-train (K1 to K7 there). KE and KF have not run.
 
 ### KA. Code checks (minutes, no data)
@@ -330,7 +330,7 @@ of filia-detect-train (K1 to K7 there). KE and KF have not run.
 Built in filia-detect-train: `corpus/` (sources with licences, `fetch.py`), `gen/` (seeded,
 harmless bad samples), `eval/matrix.py` (the matrix below) and `eval/engines.py` (ClamAV and
 sandbox results as extra engines). Commands and the first small-scale result:
-[docs/EVALUATION.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/EVALUATION.md);
+[docs/EVALUATION.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/EVALUATION.md);
 the full-scale runs are its §8. The text below is the original specification.
 
 This is the most important missing piece. Every component of FILia (static rules, bitstream
@@ -371,7 +371,7 @@ each model), cell = highest severity found.
 
 ### KE. CPU inference (per model release)
 
-Follow [docs/CPU-INFERENCE-TEST-PLAN.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/CPU-INFERENCE-TEST-PLAN.md) in filia-detect-train section 5: reference
+Follow [docs/CPU-INFERENCE-TEST-PLAN.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/CPU-INFERENCE-TEST-PLAN.md) in filia-detect-train section 5: reference
 benchmark, int8 variants, tile budget sweep, a false-alarm run on ≥ 10,000 clean phone photos,
 cross-platform runs and FILia's tract runtime against the frozen test vectors (scores to 1e-4).
 Expected: only a variant with every rule PASS goes into FILia; a slowdown > 10 % blocks a release.
@@ -379,7 +379,7 @@ Expected: only a variant with every rule PASS goes into FILia; a slowdown > 10 %
 ### KF. AWS GPU benchmark and training (costs money)
 
 Only with the owner's go-ahead and an AWS account prepared by the owner. Follow
-[docs/AGENT-TRAINING-INSTRUCTIONS.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/AGENT-TRAINING-INSTRUCTIONS.md) in filia-detect-train exactly; its rules
+[docs/AGENT-TRAINING-INSTRUCTIONS.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/AGENT-TRAINING-INSTRUCTIONS.md) in filia-detect-train exactly; its rules
 (no credentials in files, budget at most US$60 in total and US$15 per run, region eu-north-1,
 nothing left running) always apply.
 

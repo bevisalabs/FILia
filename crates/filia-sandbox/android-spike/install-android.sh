@@ -23,10 +23,10 @@ activate() {
   V=$(awk 'NR == 1 && $1 == "filia-sandbox-android" {print $2}' "$D/MANIFEST" 2>/dev/null)
   [ -n "$V" ] || { echo "not an installed Android sub-bundle: $D" >&2; exit 2; }
   "$HERE/cpu-check.sh"
-  qemu-system-x86_64 -device help 2>/dev/null | grep -q '"virtio-gpu-pci"' \
+  grep -q '"virtio-gpu-pci"' <<<"$(qemu-system-x86_64 -device help 2>/dev/null)" \
     || { echo "the host QEMU has no virtio-gpu-pci (Arch: qemu-hw-display-virtio-gpu-pci)" >&2; exit 1; }
   local R=${FILIA_ANDROID_VB:-/run/filia-vb}
-  [ -d "$R" ] && [ -O "$R" ] || { echo "no RAM folder $R of yours: sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs $R" >&2; exit 1; }
+  [ -d "$R" ] && [ -O "$R" ] || { echo "no RAM folder $R of yours: sudo crates/filia-sandbox/vm/setup-analysis-host.sh --android --user $(id -un) --apply (a tmpfs mounted at every boot); once by hand: sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs $R" >&2; exit 1; }
   local VB=$R/android-$V
   if [ -d "$VB" ]; then chmod -R u+w "$VB" 2>/dev/null || true; rm -rf "$VB"; fi
   mkdir -p "$VB"; chmod 0711 "$VB"

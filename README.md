@@ -28,8 +28,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the key deci
 sandbox and the analysis machine, [TESTING.md](TESTING.md) for every test,
 [docs/ROADMAP.md](docs/ROADMAP.md) for the open points, [docs/research/](docs/research/) for the
 background research, and [AGENTS.md](AGENTS.md) for AI agents. These cover the two sister
-repositories as well: [FILia-detect](https://github.com/mrwiora/FILia-detect) (the detection
-rules) and [filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models and
+repositories as well: [FILia-detect](https://github.com/bevisalabs/FILia-detect) (the detection
+rules) and [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) (models and
 evaluation).
 
 ## Status
@@ -111,7 +111,7 @@ AI watermarks, AI-generated-content detection.
 
 Release builds for Linux (x86_64, aarch64; static, any distribution), macOS (Apple silicon,
 Intel) and Windows (x86_64) are attached to each
-[GitHub release](https://github.com/mrwiora/FILia/releases), with `SHA256SUMS.txt`.
+[GitHub release](https://github.com/bevisalabs/FILia/releases), with `SHA256SUMS.txt`.
 One file, no installation: unpack and run `filia`.
 
 **Publishing** (`.github/workflows/release.yml`):
@@ -224,6 +224,12 @@ filia export photos.filia --html photos.html   # one offline page, opens without
 filia export photos.filia --json photos.json --pretty
 ```
 
+Building needs Rust (≥ `rust-version` in `Cargo.toml`) and a C toolchain (`gcc`: the linker,
+zstd, SQLite). For a machine without internet access (the analysis host), use the release binary,
+or pack the source with every crate on an online machine (`packaging/source-bundle.sh`) and build
+it there with `cargo build --release --offline --locked`:
+[docs/ANALYSIS-HOST.md section 5.1](docs/ANALYSIS-HOST.md#51-filia-itself-on-the-analysis-host).
+
 The command line takes only what changes from one run to the next: the folders (`PATHS`),
 `-o FILE` (`x.json` or `-` writes JSON instead of a `.filia` file), `--update`/`--rescan`,
 `--rehash`, `--serve`, `--force` and `-q`. Every other setting is a key of the configuration file;
@@ -301,7 +307,7 @@ filia rules test detect/                          # run the FILia-detect test ca
 content, not only photos, videos, PDFs and archives.
 
 The rules come from the separate repository
-[FILia-detect](https://github.com/mrwiora/FILia-detect) (submodule `detect/`) and are built into
+[FILia-detect](https://github.com/bevisalabs/FILia-detect) (submodule `detect/`) and are built into
 the binary. A newer checkout, or your own rule files, load with `inspect.rules = ["PATH", …]`;
 a checkout replaces the bundled ruleset of the same name. Details: [docs/RULES.md](docs/RULES.md).
 

@@ -972,7 +972,7 @@ reference material (rule format, training runbooks).
 
 ### 16.1 FILia-detect: the rules
 
-[FILia-detect](https://github.com/mrwiora/FILia-detect) holds the detection rules (TOML), their
+[FILia-detect](https://github.com/bevisalabs/FILia-detect) holds the detection rules (TOML), their
 test cases and the vocabulary. It contains no code that runs at scan time: FILia embeds every
 ruleset folder at build time (submodule `detect/`) and evaluates the rules with its own engine.
 
@@ -1006,7 +1006,7 @@ there (YARA sets come through the user's bundle; FM-080 reports their matches).
 
 ### 16.2 filia-detect-train: models and evaluation
 
-[filia-detect-train](https://github.com/mrwiora/filia-detect-train) prepares data, trains and
+[filia-detect-train](https://github.com/bevisalabs/filia-detect-train) prepares data, trains and
 **evaluates** the optional models, and owns the licence review of every entry of
 `crates/filia-models/models.toml`. Nothing there runs inside FILia.
 

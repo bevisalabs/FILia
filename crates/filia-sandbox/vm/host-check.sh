@@ -2,6 +2,19 @@
 # Checks an analysis host for the FILia VM sandbox (docs/ANALYSIS-HOST.md).
 # Prints one line per check: OK, WARN (works, weaker) or FAIL (fix first).
 # Runs as a normal user; reads only /proc, /sys and PATH.
+#   host-check.sh [--android]
+# --android adds the Android guest's checks (x86-64-v3, QEMU's virtio-gpu-pci, qemu-img, the RAM
+# folder FILIA_ANDROID_VB, default /run/filia-vb, RAM, subordinate ids); they also run on their
+# own when an Android sub-bundle is installed (${XDG_DATA_HOME:-~/.local/share}/filia/android/*).
+# Output contract (filia sandbox check parses it): every check line starts with "OK    ",
+# "WARN  " or "FAIL  "; exit status 1 on any FAIL, 0 otherwise.
+ANDROID=0
+case ${1:-} in
+  --android) ANDROID=1 ;;
+  '') for m in "${XDG_DATA_HOME:-$HOME/.local/share}"/filia/android/*/MANIFEST; do
+        [ -f "$m" ] && ANDROID=1 && break; done ;;
+  *) echo "usage: host-check.sh [--android]" >&2; exit 2 ;;
+esac
 fail=0
 ok()   { printf 'OK    %s\n' "$*"; }
 warn() { printf 'WARN  %s\n' "$*"; }
@@ -62,4 +75,42 @@ done
 lsmod 2>/dev/null | grep -q '^vhost_net' && warn "vhost_net loaded: not used by FILia, blacklist it" || ok "vhost_net not loaded"
 lsmod 2>/dev/null | grep -q '^vhost_vsock' && warn "vhost_vsock loaded: not used by FILia, blacklist it" || ok "vhost_vsock not loaded"
 [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = 1 ] && warn "ip_forward=1 (Docker sets it): a dedicated host should not route" || ok "ip_forward=0"
+if [ "$ANDROID" = 1 ]; then
+  # the Android guest (android-spike/install-android.sh, own-qemu.sh)
+  miss=""   # x86-64-v3, as android-spike/cpu-check.sh
+  for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do grep -qw "$f" /proc/cpuinfo || miss="$miss $f"; done
+  [ -z "$miss" ] && ok "Android: x86-64-v3 CPU" \
+    || bad "Android: this CPU is not x86-64-v3 (missing:$miss): Android guests need Intel Haswell+ or AMD Excavator/Zen+"
+  if have qemu-system-x86_64 && qemu-system-x86_64 -device help 2>/dev/null | grep -q '"virtio-gpu-pci"'; then
+    ok "Android: QEMU has virtio-gpu-pci"
+  else bad "Android: QEMU has no virtio-gpu-pci device (Arch: qemu-hw-display-virtio-gpu-pci; Debian: qemu-system-common; Fedora: qemu-device-display-virtio-gpu-pci)"; fi
+  have qemu-img && ok "Android: qemu-img: $(command -v qemu-img)" || bad "Android: qemu-img missing (per-run overlays)"
+  R=${FILIA_ANDROID_VB:-/run/filia-vb}
+  if [ ! -d "$R" ]; then
+    bad "Android: no RAM folder $R (setup-analysis-host.sh --android mounts it at every boot)"
+  else
+    [ "$(stat -f -c %T "$R")" = tmpfs ] && ok "Android: RAM folder $R is a tmpfs" \
+      || warn "Android: RAM folder $R is not a tmpfs: templates and snapshot are read from disk (slower restores)"
+    [ "$(stat -c %u "$R")" = "$(id -u)" ] && ok "Android: RAM folder $R is $(id -un)'s" || bad "Android: RAM folder $R is not $(id -un)'s (owner $(stat -c %U "$R"))"
+    m=$(stat -c %a "$R")
+    [ $(( 0$m & 01 )) = 1 ] && ok "Android: RAM folder mode $m (the VM and helper uids can pass through)" \
+      || bad "Android: RAM folder mode $m: the VM and helper uids must pass through it (0711)"
+    [ $(( 0$m & 022 )) = 0 ] || bad "Android: RAM folder mode $m: writable by others"
+    sz=$(df -k --output=size "$R" 2>/dev/null | tail -1 | tr -d ' ')
+    [ "${sz:-0}" -ge 13631488 ] && ok "Android: RAM folder size $((sz / 1048576)) GiB" \
+      || warn "Android: RAM folder size $(( ${sz:-0} / 1048576 )) GiB: the templates and the snapshot need about 14 GiB"
+    # the folders above it: searchable by the VM uids (own-qemu.sh refuses otherwise)
+    p=$R; while p=$(dirname "$p"); [ "$p" != / ]; do
+      [ $(( 0$(stat -c %a "$p") & 01 )) = 1 ] || bad "Android: $p is not searchable by others (chmod o+x)"
+    done
+  fi
+  tot=$(awk '/^MemTotal:/ { printf "%d", $2 / 1048576 + 0.5 }' /proc/meminfo)
+  # RAM folder (14) + one Android VM (4 GiB guest + 0.75 slack + 1 helpers) + sink and one Linux VM (3.5) + host (4)
+  [ "$tot" -ge 28 ] && ok "Android: RAM ${tot} GiB (>= 28: RAM folder 14 + one Android VM 5.75 + sink and a Linux VM 3.5 + host 4)" \
+    || warn "Android: RAM ${tot} GiB < 28 (RAM folder 14 + one Android VM 5.75 + sink and a Linux VM 3.5 + host 4): fewer parallel runs"
+  have setfacl && ok "Android: setfacl" || bad "Android: setfacl missing (acl)"
+  r=$(awk -F: -v u="$(id -un)" -v i="$(id -u)" '$1==u||$1==i {print $3; exit}' /etc/subuid 2>/dev/null)
+  [ "${r:-0}" -gt 65001 ] && ok "Android: subordinate uid range covers the slots (VM 40.., helpers 1040.., sinks 65000/65001)" \
+    || bad "Android: subordinate uid range of $(id -un) has ${r:-no} ids: more than 65001 needed (setup-analysis-host.sh adds 65536)"
+fi
 exit $fail
