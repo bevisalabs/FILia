@@ -69,7 +69,10 @@ forwarding on).
 
 `crates/filia-sandbox/vm/setup-analysis-host.sh` prepares either role on Arch, Debian/Ubuntu or
 Fedora. It is idempotent, shows what it would change unless given `--apply`, and needs root
-only with `--apply`:
+only with `--apply`. On an analysis host without a clone of the source it comes with the
+`filia` binary (section 5.1): `sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" …`
+(the folder `filia sandbox scripts` prints is written read-only by FILia's user; read the script
+before running it as root):
 
 ```sh
 sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role analysis                    # dry run: what would change
@@ -106,6 +109,8 @@ run the check (section 4).
 ## 4. Check
 
 ```sh
+filia sandbox check --set sandbox.engine=vm       # runs host-check.sh (with --android when selected),
+                                                  # and shows bundles, baselines, sink, Android
 crates/filia-sandbox/vm/host-check.sh              # the Linux VM sandbox
 crates/filia-sandbox/vm/host-check.sh --android    # also the Android guest
 ```
@@ -152,12 +157,15 @@ sink: those plus netfilter): a guest that gains root finds nothing else to load.
 checks that every kept module still resolves. The bundle host needs Docker Hub
 (`archlinux:base`) and `archive.archlinux.org`.
 
-Move the file to the analysis host (removable media or a one-way transfer) and:
+(`filia sandbox build --source . --out DIR` in a clone runs `bundle.sh` for the selection of
+`[sandbox] guests` and `watermark`, which calls this recipe.) Move the file to the analysis host
+(removable media or a one-way transfer) and:
 
 ```sh
 sha256sum filia-sandbox-vm-0.1.tar                       # the same hash as on the bundle host
-crates/filia-sandbox/vm/install-image.sh filia-sandbox-vm-0.1.tar
+filia sandbox install filia-sandbox-vm-0.1.tar           # or crates/filia-sandbox/vm/install-image.sh …
 # installed 0.1: ~/.local/share/filia/vm/0.1   (read-only; chmod -R u+w before removing it)
+filia sandbox baseline                                   # section 6.1, once per image
 ```
 
 `install-image.sh` refuses a bundle with other member names, checks every hash, never
@@ -197,6 +205,13 @@ Toolchain: Rust at least the `rust-version` of `Cargo.toml` (1.95; Arch's `rust`
 On Arch: `pacman -S --needed rust gcc make pkgconf` (or `base-devel`), installed while the host
 is still online or from a local package cache. Tested on 22 Dec 2026: the tarball built in an Arch
 container with exactly these packages, no network (`--network none`) and an empty `CARGO_HOME`.
+
+**The sandbox scripts come with the binary** (since 22 Dec 2026): `filia` carries `vm/` and
+`android-spike/` and writes them read-only to `~/.local/share/filia/scripts/VERSION-ID` on first
+use, compared with its built-in copy before every use (`filia sandbox scripts` prints the folder).
+With the binary and the bundles the analysis host needs no clone of the source; the whole flow
+(setup, install, baseline, check, scan, activate) is in [SANDBOX.md](SANDBOX.md), "The VM
+sandbox: engine vm".
 
 ## 6. A run
 
