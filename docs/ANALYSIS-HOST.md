@@ -7,7 +7,10 @@ eBPF sensor inside, every write read back from the scratch disk, the network alw
 a sink VM, and a baseline that leaves only what is new.
 The reasons and the target architecture are in the research report [Secure KVM file
 detonation sandbox](research/Secure%20KVM%20file%20detonation%20sandbox.md) (decision pending in ARCHITECTURE.md section 0). The prototype is the
-shell scripts in `crates/filia-sandbox/vm/`; the Rust backend follows once the setup is settled.
+shell scripts in `crates/filia-sandbox/vm/` (and `android-spike/` for the phone); since 22 Dec 2026
+`filia` drives them itself (`[sandbox] engine = "vm"`: `filia scan` phase 5, `filia sandbox
+open|run|check|install|activate|baseline`, docs/SANDBOX.md), and carries them in its binary. Their
+port to Rust (section 9) follows once the setup is settled.
 The image is built on an online bundle host and installed on the offline analysis host (section 2).
 
 This page is the single list of what an analysis host needs, so that the setup can be repeated
@@ -339,6 +342,71 @@ Test programs in the image (not analysis tools): `netprobe` (phones home, sweeps
 cron and `/etc/shadow`), `mkbenign` (the baseline's files). `fsprobe` is seen completely by
 both the sensor and the scratch disk.
 
+### 6.2 Scripts: environment, paths, uid slots and exit codes
+
+The one place for what the scripts of `vm/` and `android-spike/` share (22 Dec 2026). `filia`
+(`[sandbox] engine = "vm"`, ARCHITECTURE 6.7) drives them with exactly these names; it clears
+every other variable, so the diagnostic switches below never reach a run started by `filia`.
+The scripts come with the binary: `filia sandbox scripts` prints their folder
+(`~/.local/share/filia/scripts/VERSION-ID`, read-only, compared with the built-in copy before
+every use).
+
+| Variable | Used by | Meaning, default |
+|---|---|---|
+| `VERSION`, `IMG` | `vmlib.sh` (run-one, sink-pool, baseline) | the installed Linux image: `IMG` = `${XDG_DATA_HOME:-~/.local/share}/filia/vm/$VERSION`, `VERSION` default `dev`; `filia` sets `IMG` |
+| `TMPDIR` | all | work folders (run folders, sink pools); a real disk, not a tmpfs (section 1) |
+| `FILIA_SINK_DIR` | run-one, sink-pool, android-run | a sink pool's folder: `$TMPDIR/filia-sink-$USER` for Linux runs; Android runs `$TMPDIR/filia-sink-android-UID` (`filia`) or a `mktemp` folder (activation, relearning) |
+| `SINK_UIDSLOT` | sink-pool | the sink's uid slot: 65000 (Linux runs), 65001 (Android runs) |
+| `UIDSLOT` | run-one | the sample VM's uid slot (below); `SINK=own` gives its own sink slot + 32768 |
+| `SLOT`, `HSLOT` | own-qemu (android-run) | the phone's uid slot (40) and its helpers' (SLOT + 1000) |
+| `FILIA_ANDROID` | own-qemu, android-run, android-relearn | an installed Android sub-bundle (`~/.local/share/filia/android/V`) |
+| `FILIA_ANDROID_VB` | install-android, android-env, own-qemu, `filia` | the RAM folder, default `/run/filia-vb` (made at boot by `setup-analysis-host.sh --android`); the templates: `VB` = `$FILIA_ANDROID_VB/android-V` with `FILIA_ANDROID`, else `$FILIA_ANDROID_VB/spike` (was `/dev/shm/filia-vb`) |
+| `SINK_VERSION` | install-android, android-relearn | the Linux sub-bundle whose sink the phone uses (default the newest installed) |
+| `BASELINE` | run-one, baseline | the Linux baseline, default `$IMG.baseline` |
+| `ANDROID_BASELINE`, `ANDROID_SAMPLES` | android-run, android-relearn, install-android | `~/.local/share/filia/android-baseline`, `~/.local/share/filia/android-samples` |
+| `RESULT_DIR` | run-one | the run's result for programs: `items`, `new`, `status` (`filia` reads them) |
+| (OUT argument) | android-run | the same for a phone run: `items`, `new`, `missing`, `background`, `status` |
+| `TIMEOUT`, `MEM` | run-one | the guest's time limit (300 s; 900 for `watermark`), memory (1024 MiB; 2560 for `open`, `watermark`) |
+| `FILIA_IMG_CHECKED`, `FILIA_IMG_RECHECK` | vmlib (all) | skip / force the templates' hashing (the ownership check always runs) |
+| `LIMITS=0`, `NET=0`, `VIEW=usr`, `TRACE=strace`, `HARDEN`, `DBG_INIT`, `DEBUG`, `KEEP` | run-one, vmlib | **diagnosing only**, weaken or change a run; `filia` never passes them |
+
+**Paths** (all the caller's; templates read-only): `~/.local/share/filia/vm/V` (Linux image),
+`vm/V.baseline` (its baseline), `android/V` (Android sub-bundle), `android-baseline/SNAPSHOT/TYPE`,
+`android-samples/` (the researcher's benign files), `scripts/VERSION-ID` (the scripts of a
+`filia` binary), `models/`; `~/.local/state/filia/checked` (template stamps);
+`/run/filia-vb/android-V` (templates and snapshot in RAM); `$TMPDIR/filia-batch.*` (a `filia` batch), `$TMPDIR/filia-vm.*` (a run of `run-one.sh`),
+`$TMPDIR/filia-sink-*` (sink pools).
+
+**Uid slots** (slot *n* is host uid subordinate base + *n* − 1; the range must hold 65536):
+
+| Slots | Who |
+|---|---|
+| 10–99 | Android VMs (`own-qemu.sh SLOT`, default and `filia`: 40); 99: `baseline.sh`'s `mkbenign` |
+| 100–999 | `baseline.sh`'s runs (100 + 2*n*, wrapping) |
+| 1010–1099 | Android helpers (`HSLOT` = SLOT + 1000) |
+| 3000–31999 | Linux sample VMs of `filia` and `scheduler.py` (`--slot-base 3000`, checked) |
+| *s* + 32768 | the own sink of a Linux run in slot *s* |
+| 65000 | the shared sink of Linux runs |
+| 65001 | the sink of Android runs (activation, relearning, `filia`) |
+
+Fixed on 22 Dec 2026: the Android activation and relearning started their sink in slot 65000,
+the same host uid as a running Linux sink; `baseline.sh` wrapped its slots at 60000, into the
+own-sink and Linux ranges (now 100–999, clear of the Android helpers); the phone's templates defaulted to `/dev/shm/filia-vb` in
+`own-qemu.sh`, `android-run.sh` and `vb-prepare.sh` but to `/run/filia-vb` everywhere else.
+
+**Exit codes:**
+
+| Script | 0 | 1 | 2 | other |
+|---|---|---|---|---|
+| `run-one.sh` | the run happened (what it found is in the report and `RESULT_DIR`, even an incomplete run) | the infrastructure failed (sink did not come up, slot did not reset) | usage or setup (TOOL/TYPE, no image, template check, no VM uid for `/dev/kvm`) | 129, 130, 143: ended by HUP, INT, TERM |
+| `android-run.sh` | no deviation | the phone did not start or run | usage or setup | 3: something deviates, or no baseline |
+| `sink-pool.sh` | done; `status`: running | the sink did not come up; `status`: not running | usage or setup | |
+| `install-image.sh`, `install-android.sh` | installed (and activated) | bad contents or hashes, already installed, not activated (CPU, RAM folder, phone not online) | a name that is not a bundle's | |
+| `baseline.sh`, `android-baseline.sh`, `android-relearn.sh` | done (single failed runs are reported, not fatal) | | usage or setup | |
+| `host-check.sh` | no `FAIL` | a `FAIL` | | |
+| `setup-analysis-host.sh` | done (dry run or applied) | | usage, `--apply` without root | |
+| `bundle.sh` and the recipes | bundle written | a step failed | usage | |
+
 ## 7. Network runs: a sink VM, both ends of the wire
 
 **The network is always on** (owner, 17 Dec 2026): every sample VM gets one network card, so
@@ -593,6 +661,15 @@ For the Rust backend and sensor v2:
 | the guest clock comes from the emulated RTC | set it from the host on the kernel command line, then `rtc=off` |
 | Android guests (stock AOSP first) | after the Linux sandbox: plan in `docs/research/Android integration plan.md`; spike kit in `crates/filia-sandbox/android-spike/` (needs a Haswell-or-newer CPU, see section 10) |
 | Windows guests | later; q35 + OVMF and libguestfs (research report, step 12) |
+
+Open after the integration into `filia` (22 Dec 2026): the Android path through `filia`
+(`android-run.sh` driven by `filia_sandbox::vm`) has not run end to end (tested with unit tests,
+`android-items.py` on synthetic input and a recorded result; the development host has no
+x86-64-v3 CPU); one Android run at a time (one run folder and sink slot per host: parallel phones
+need `RUN`, `SLOT` and a sink slot per run, and `android-items.py`'s `s0` tag made a parameter);
+the baseline's noise on `open` (Chromium's profile: a few random names per run, now FM-109 info
+when they stay in `/tmp`; learning with `REPEAT` 3+ and more samples reduces the rest); the
+scripts' Rust port (B1–B13 above) and a native pcap/debugfs reader in Rust.
 
 ## 10. State on 18 Dec 2026, and continuing on a new machine
 

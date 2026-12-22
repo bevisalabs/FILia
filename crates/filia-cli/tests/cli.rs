@@ -840,8 +840,7 @@ fn config_init_writes_the_documented_example() {
         "sandbox.enabled=true",
         "sandbox.select=in-scope",
         "sandbox.max_time=8h",
-        "sandbox.engine=docker",
-        "sandbox.runtime=kata",
+        "sandbox.engine=vm",
     ] {
         args.extend(["--set", set]);
     }

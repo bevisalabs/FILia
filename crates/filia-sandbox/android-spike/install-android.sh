@@ -39,7 +39,8 @@ activate() {
   local SD; SD=$(mktemp -d "${TMPDIR:-/tmp}/filia-sink-activate.XXXXXX"); rmdir "$SD"
   export FILIA_SINK_DIR=$SD
   trap 'VB='"$VB"' FILIA_ANDROID='"$D"' "$HERE/own-qemu.sh" stop >/dev/null 2>&1 || true; VERSION='"$SV"' "$VMDIR/sink-pool.sh" stop >/dev/null 2>&1 || true' EXIT
-  VERSION=$SV SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
+  # the sink of Android runs: uid slot 65001, never the Linux runs' shared sink (65000, vmlib.sh)
+  VERSION=$SV SINK_UIDSLOT=65001 SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
   export FILIA_ANDROID=$D VB NET=sink MOBILE=1 SINK_SOCK=$SD/sock/slot0.sock
   MEM_SLACK=4864 "$HERE/own-qemu.sh" start | grep -v warning
   "$HERE/own-qemu.sh" deliver >/dev/null

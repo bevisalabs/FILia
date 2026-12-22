@@ -35,7 +35,8 @@
 # writable, QMP socket included (S1). The machine also carried devices the phone never uses (S4):
 # see "the machine" in start().
 #
-# Env: VB (templates in RAM, default /dev/shm/filia-vb), RUN (default $VB/run), CPUS (4), MEM
+# Env: VB (templates in RAM, default $FILIA_ANDROID_VB/spike, FILIA_ANDROID_VB default /run/filia-vb;
+#      with FILIA_ANDROID: $FILIA_ANDROID_VB/android-<version>), RUN (default $VB/run), CPUS (4), MEM
 #      (4096), NET (dead | sink: Wi-Fi card on a hub with SINK_SOCK and tools/dhcp1.py), SLOT (40),
 #      QEMU (default the host's; needs virtio-gpu-pci, Arch: qemu-hw-display-virtio-gpu-pci),
 #      QEMU_SHARE (firmware dir of another QEMU), CF_HOST (Cuttlefish host package: the sensors
@@ -47,7 +48,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
 . "$HERE/tools/android-env.sh"   # FILIA_ANDROID: VB, CF_HOST, HELPER_DEX of an installed bundle
-VB="${VB:-/dev/shm/filia-vb}"; RUN="${RUN:-$VB/run}"; W="$RUN/vm"; H="$W/h"
+VB="${VB:-${FILIA_ANDROID_VB:-/run/filia-vb}/spike}"; RUN="${RUN:-$VB/run}"; W="$RUN/vm"; H="$W/h"
 # The device set of the machine below. A snapshot restores only into the machine it was taken
 # from: "snapshot" records this number and the QEMU version, "SNAP=1 start" compares them.
 DEVSET=2

@@ -14,8 +14,10 @@ design, and the training plan.
 1. **Continue the VM sandbox on a newer machine** (state and steps: ANALYSIS-HOST.md section
    10): set up the host, bundle and baseline, then the Android spike (Phase A; the first test
    host's CPU was too old for Android), then the Rust backend that replaces the prototype's
-   scripts. The Kata/Docker plan is superseded by jailed single-use KVM guests (decision to be
-   recorded in ARCHITECTURE section 0). The other tests that could not run yet stay: the offline
+   scripts. The Kata/Docker plan is superseded by jailed single-use KVM guests. Since 22 Dec
+   2026 `filia` drives the scripts itself (`[sandbox] engine = "vm"`, the analysis profile's
+   engine; ARCHITECTURE 0.2 and 6.7): next, the Android path through `filia` end to end on an
+   x86-64-v3 host (TESTING.md CV9), parallel phones, and the scripts' Rust port. The other tests that could not run yet stay: the offline
    proof, HDD-scale scans, static checks on real files (TESTING.md parts B, D, E).
 2. **Build the evaluation corpus and the detection matrix** (TESTING.md part KD; script
    `eval/matrix.py` in filia-detect-train). It decides every later step: which components stay
@@ -74,7 +76,7 @@ design, and the training plan.
 | Missing signals | `/JBIG2Decode`, `/ObjStm`, `/URI`, `/AcroForm`; ZIP parser disagreements (duplicate names, central directory differs from local headers); total expansion over all members; ISO, CAB, VHD and other containers |
 | YARA severity | FM-080 is always medium; let a rule set's metadata map to a severity |
 | Name rules out of scope | `injection` and `secrets` are outside media plus PDF; candidates for an optional ruleset |
-| Sandbox rules | FM-100…119 must be defined here (signals in the vocabulary, rules, tests), not only in Rust |
+| Sandbox rules | FM-100…119 must be defined here (signals in the vocabulary, rules, tests), not only in Rust; FM-111…114 (VM sandbox: guest kernel fault, sensitive files read, behaviour the baseline does not know, the phone's deviations) were added on 22 Dec 2026 |
 | Platform markers | `platforms/markers.toml` is data only; rules come after FILia emits the signals (PLATFORM-MARKERS.md section 7) and the rule format has a privacy / information kind |
 
 ### filia-detect-train

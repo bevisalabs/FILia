@@ -133,6 +133,26 @@ traffic except what you need to administer it) before C3.
 | C22 | Live page during phase 5: `$F scan … --set sandbox.enabled=true --serve` | the page shows the sandbox step with files done, rate and ETA, then the result with the Sandbox card |
 | C18 | Escaping: an archive whose member names contain `\e[31m`, a bidi override and a newline | the terminal shows `\u{…}` escapes, never raw control characters; the web page shows them as text |
 
+### CV. The VM sandbox through `filia` (`[sandbox] engine = "vm"`)
+
+On an analysis host prepared as in docs/ANALYSIS-HOST.md (setup, `filia sandbox install`, a
+baseline). `S='--set sandbox.engine=vm'`; a real disk for the work folders
+(`export TMPDIR=~/.cache/filia/tmp`). The hostile samples as in part C (C7), the benign ones from
+the baseline's `samples/` or made with `ffmpeg`.
+
+| # | Command | Expected |
+|---|---|---|
+| CV1 | `$F sandbox check $S` (`--set 'sandbox.guests=["linux","android"]'` on an Android host) | `Scripts:` the built-in copy in `~/.local/share/filia/scripts/VERSION-ID`; `Host:` host-check.sh's WARN/FAIL lines; the bundles, the baseline (program/type pairs), the sink; Android: activated, its baselines; `Phase 5: ready`, exit 0 (1 with a FAIL) |
+| CV2 | `$F sandbox install filia-sandbox-vm-V.tar $S` with `FILIA_HOME` set to an empty folder, then `$F sandbox baseline --repeat 1 $S` with two files in `$FILIA_HOME/vm/V.baseline/samples/`, then CV1 | installed read-only under `$FILIA_HOME/vm/V`; a baseline of the programs of those two types; nothing written under `~/.local/share/filia` |
+| CV3 | `$F sandbox open $S photo.jpg doc.pdf archive.zip evil.zip evil.tar` (benign files the baseline knows; a zip and a tar with links out of the folder) | the benign ones: nothing above info; evil.zip, evil.tar: FM-103 high (and FM-102 for refused writes through the link) on each extractor; the same items as `run-one.sh FILE TOOL TYPE` prints under "new this time" |
+| CV4 | A sample named `x; touch PWNED $(touch PWNED2) \`touch PWNED3\`.jpg` through CV3 | opened, no file `PWNED*` anywhere: the name is an argument, never shell text |
+| CV5 | `FILIA_VM_TESTS=1 FILIA_VM_VERSION=V cargo test -p filia-sandbox --test vm -- --test-threads=1` (build the test binary where a C compiler is, run it on the host) | 3 pass: fsprobe (FM-100 canary, FM-103 link, FM-112 /etc/shadow), netprobe (FM-105), the hostile name |
+| CV6 | Phase 5: `$F scan DIR -o r.filia --set inspect.enabled=true --set sandbox.enabled=true $S --set sandbox.select=all` | `Opened N of N files with the VM sandbox (linux V)…`; status done; findings from rule set `filia-sandbox@VERSION`; `$F sandbox run r.filia $S` replaces them |
+| CV7 | Interrupt: CV6 on a folder of PDFs, Ctrl-C (or `kill -TERM` the `filia` process) during the runs | "stopped N VM run(s)"; no `qemu-system-x86_64` of the user left (`pgrep -u $USER -f qemu-system`), no `filia-batch.*` or `filia-vm.*` folder left in `$TMPDIR`, the sink FILia started stopped (`sink-pool.sh status`: not running) |
+| CV8 | A caller's shell with `LIMITS=0 NET=0 HARDEN= KEEP=1 VIEW=usr` exported, then CV3 | the runs are the same (FILia passes none of them: every run has its systemd scope, network card, hardened kernel line), no kept work folders |
+| CV9 | Android (x86-64-v3 host, Android installed and activated): `$F sandbox open $S --set 'sandbox.guests=["linux","android"]' photo.jpg truncated.mp4` | each file also runs on the phone (tool `android`); the truncated MP4 gives FM-114 (`result thumbnail empty` new, `… ok` missing); a benign one only background; one phone at a time |
+| CV10 | `max_time`: CV6 with `--set sandbox.max_time=30s` on 20 PDFs | status `partial`; no run starts after 30 s; a file with some programs run has FM-108 for the rest |
+
 ## D. Real HDD-scale scans (300,000 files, 1 TB)
 
 Use a real library on an HDD (photos, videos, PDFs, archives), mounted **read-only**. Drop the

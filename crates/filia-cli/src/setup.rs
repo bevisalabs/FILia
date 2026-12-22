@@ -116,7 +116,7 @@ const CHOICES: &[(&str, &str, Preset)] = &[
     (
         "4",
         "analysis machine: every file identified by content, archives unpacked, then archives, PDFs \
-         and media opened in a sandbox VM (Docker with Kata Containers) (recommended)",
+         and media opened in single-use KVM VMs (the VM sandbox) (recommended)",
         Preset::Analysis,
     ),
 ];
