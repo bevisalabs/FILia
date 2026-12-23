@@ -512,3 +512,106 @@ pub fn m4a(title: &[u8]) -> Vec<u8> {
     let moov = bx(b"moov", &[bx(b"mvhd", &[0; 100]), udta].concat());
     [ftyp, moov, bx(b"mdat", &[0x21; 64])].concat()
 }
+
+// --- generators for the positives of the audio checks (no Windows tools,
+// AGENTS rule 12): every hidden-data case comes from this code ---------------
+
+/// Replaces the lowest bit of the first `share` (0–1) of `samples` with the
+/// bits of `message` (repeated), as LSB tools (S-Tools, WavSteg, stegpy,
+/// SilentEye) do with sequential embedding.
+pub fn lsb_embed16(samples: &mut [i16], message: &[u8], share: f64) {
+    let n = ((samples.len() as f64) * share.clamp(0.0, 1.0)) as usize;
+    if message.is_empty() {
+        return;
+    }
+    for (i, s) in samples.iter_mut().take(n).enumerate() {
+        let byte = message[(i / 8) % message.len()];
+        let bit = (byte >> (7 - i % 8)) & 1;
+        *s = (*s & !1) | i16::from(bit);
+    }
+}
+
+/// An MP3 whose header private bit carries `message`, one bit per frame
+/// (as tamp3r does).
+pub fn mp3_private_message(message: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for i in 0..message.len() * 8 {
+        let bit = (message[i / 8] >> (7 - i % 8)) & 1 == 1;
+        v.extend(mp3_frame(bit, 0x55));
+    }
+    v
+}
+
+/// A music-like signal in -1..1: a few tones with vibrato and band-limited
+/// noise (nothing above about 16 kHz), `frames` mono frames.
+pub fn music(frames: usize, rate: u32, seed: u64) -> Vec<f32> {
+    let mut r = Rng::new(seed);
+    let mut out = Vec::with_capacity(frames);
+    let mut lp = 0.0f64;
+    let a = (-2.0 * std::f64::consts::PI * 6000.0 / f64::from(rate)).exp();
+    for i in 0..frames {
+        let t = i as f64 / f64::from(rate);
+        let vib = 1.0 + 0.003 * (2.0 * std::f64::consts::PI * 5.0 * t).sin();
+        let env = 0.6 + 0.4 * (2.0 * std::f64::consts::PI * 0.5 * t).sin().abs();
+        let tones = 0.20 * (2.0 * std::f64::consts::PI * 220.0 * vib * t).sin()
+            + 0.10 * (2.0 * std::f64::consts::PI * 660.0 * vib * t).sin()
+            + 0.05 * (2.0 * std::f64::consts::PI * 1320.0 * vib * t).sin();
+        let white = (r.next_u64() % 20_001) as f64 / 10_000.0 - 1.0;
+        lp = a * lp + (1.0 - a) * white;
+        out.push((env * tones + 0.15 * lp) as f32);
+    }
+    out
+}
+
+/// Adds a near-ultrasonic FSK beacon (two tones `f0`/`f1`, one symbol per
+/// `symbol_ms`, symbols from `seed`) at amplitude `level` to `x`.
+pub fn add_fsk_beacon(
+    x: &mut [f32],
+    rate: u32,
+    f0: f64,
+    f1: f64,
+    symbol_ms: f64,
+    level: f32,
+    seed: u64,
+) {
+    let mut r = Rng::new(seed);
+    let per = ((symbol_ms / 1000.0) * f64::from(rate)) as usize;
+    let mut f = f0;
+    let mut phase = 0.0f64;
+    for (i, s) in x.iter_mut().enumerate() {
+        if per > 0 && i % per == 0 {
+            f = if r.chance(0.5) { f0 } else { f1 };
+        }
+        phase += 2.0 * std::f64::consts::PI * f / f64::from(rate);
+        *s += level * phase.sin() as f32;
+    }
+}
+
+/// Echo hiding: each segment of `segment` frames gets an echo of `alpha`
+/// after `d0` or `d1` frames, by the bits of `message`.
+pub fn echo_hide(
+    x: &[f32],
+    d0: usize,
+    d1: usize,
+    alpha: f32,
+    segment: usize,
+    message: &[u8],
+) -> Vec<f32> {
+    let mut out = x.to_vec();
+    for i in 0..x.len() {
+        let seg = i / segment.max(1);
+        let bit = (message[(seg / 8) % message.len().max(1)] >> (7 - seg % 8)) & 1;
+        let d = if bit == 1 { d1 } else { d0 };
+        if i >= d {
+            out[i] += alpha * x[i - d];
+        }
+    }
+    out
+}
+
+/// Samples in -1..1 as 16-bit integers.
+pub fn to_i16(x: &[f32]) -> Vec<i16> {
+    x.iter()
+        .map(|&v| (v.clamp(-1.0, 1.0) * 32_000.0).round() as i16)
+        .collect()
+}
