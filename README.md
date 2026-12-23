@@ -35,8 +35,8 @@ evaluation).
 ## Try it
 
 **Status: early and experimental: expect rough edges.** Solid: the name and structure checks,
-PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux, macOS and
-Windows). Prototype: the VM sandbox (tested on one nested-KVM development host). Experimental:
+PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux and Windows,
+macOS on demand). Prototype: the VM sandbox (tested on one nested-KVM development host). Experimental:
 the Android guest (integrated; run end to end once, on a nested x86-64-v3 test host). Every level below is identification
 only: FILia changes none of your files and sends nothing anywhere.
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-config", "crates/filia-inspect", "crates/filia-models", "crates/filia-cli", "crates/filia-testkit", "crates/filia-sandbox", "crates/filia-sensor"]
+members = ["crates/filia-core", "crates/filia-store", "crates/filia-web", "crates/filia-config", "crates/filia-inspect", "crates/filia-models", "crates/filia-cli", "crates/filia-testkit", "crates/filia-sandbox", "crates/filia-sensor", "crates/filia-audio"]
 
 [workspace.package]
 version = "0.2.0"

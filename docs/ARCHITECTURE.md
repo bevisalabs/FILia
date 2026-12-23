@@ -42,7 +42,7 @@ section wins and the other one is out of date. The test plan for all of it is
 
 | Area | Decision |
 |---|---|
-| Scope | Duplicate files and folders; anomaly inspection of **media plus PDF** (photos, videos, PDFs with active content), and archives as containers of those. **Office** documents are out of scope. **Audio** is in scope for the pixel/sample stage (owner, 18 Dec 2026; see *Pixel stage: audio* below) |
+| Scope | Duplicate files and folders; anomaly inspection of **media plus PDF** (photos, videos, PDFs with active content), and archives as containers of those. **Office** documents are out of scope. **Audio** is media: checked by default by the static stage (owner, 23 Dec 2026; see *Audio: static checks* below) and by the pixel/sample stage (owner, 18 Dec 2026; see *Pixel stage: audio* below) |
 | Platforms | **Linux is required.** Duplicate finding and the static scan (inspection stages 1–3, rules, serve, export) also run on **macOS and Windows**, best effort. The **sandbox** (phase 5, `filia sandbox`) and the future Windows-VM analysis it will drive are **Linux-only** (owner, 17 Dec 2026), which keeps what must be programmed, reviewed and tested for macOS and Windows small; there the sandbox commands say that they need Linux |
 | Where it runs | Inspection with the sandbox runs on a **dedicated analysis machine** (at least 2 modern multi-core CPUs, 32 GB RAM, KVM), never on the machine whose files are checked; files are copied in, results leave as text |
 | Configuration | Every setting lives in one **TOML configuration** (`version = 1`; unknown keys are errors; `filia config init`, `-c`, `./filia.toml`, `--set`); the CLI keeps only per-run options. Precedence: defaults < file < `--set` < `PATHS` and `-o`. Each result stores its resolved configuration and hashes, and `serve` shows them (section 6.5). **`scan` without a configuration finds duplicates only; `config init` defaults to the analysis profile** (inspection on) |
@@ -71,6 +71,7 @@ section wins and the other one is out of date. The test plan for all of it is
 | Pixel stage: clean copy and kept FRAW | Allowed as exceptions to "identification only", both off by default: the **host** writes a clean re-encoded copy from validated FRAW into FILia's own output folder, never into a scanned tree and never replacing the original; FRAW is kept as training data only on **explicit user opt-in** (owner, 18 Dec 2026; AGENTS rule 7) |
 | Watermark findings | **Neutral information** while only the presence of a watermark is known; once a payload is decoded it is **rated by what it reveals**, and it goes into the **privacy section** when it can identify the sender or the recipient. FILia never resolves a payload or a soft binding at a vendor (owner, 18 Dec 2026) |
 | Pixel stage: audio | **Audio is in scope now**: AudioSeal and the audio tracks of videos, through the same stage (owner, 18 Dec 2026; AGENTS rule 8) |
+| Audio: static checks | **Owner decisions of 23 Dec 2026** on `reports/Hidden audio signatures static checks.md`: (1) the host may **count bytes and bit planes of uncompressed WAV/AIFF sample data** (FM-140…143: Base64 share, DeepSound header, high-byte entropy, low-bit planes); this is counting like the entropy profile, **no decoder**, and FLAC/MP3 samples stay in the sandbox; (2) audio rules are the category `audio`, **FM-140…159** in `filia-media`, signals `audio:*`; (3) audio files are **checked by default** (`inspect.scope = "media"` and the class `Audio` in stage 1: WAV/RF64, AIFF, MP3/MP2, ADTS AAC, M4A, FLAC, Ogg Opus/Vorbis/FLAC/Speex walked; AMR, CAF, APE, AU, ASF recognised, coverage `partial` until walked); (4) DeepSound positives under Wine were approved, then **withdrawn the same day** by rule 12 (no Windows tools in the toolchain): positives of every kind come from **our own Rust generators**, including an own implementation of the DeepSound format; (5) **stegseek** as a sandbox tool for **detection only**, no extraction; (6) **static first**, the sandbox audio path (beacons, LSB statistics, watermark decoders) later. Thresholds of FM-140/142/143 are provisional until measured on ≥ 30,000 clean files (`cargo run -p filia-inspect --example audio-stats`) |
 | Non-commercial and unclear weights | Allowed as **optional entries the user fetches** through `filia models bundle` (licence shown and accepted by the user, never shipped), each **marked** non-commercial or unclear in the manifest, and **listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md)**: kept out of a paid or hosted service until replaced or licensed, never kept out of testing or integration (owner, 18 and 23 Dec 2026) |
 | Vulnerable test image | A **test-only** sandbox image with an old vulnerable libwebp may be built to see a real exploit trigger, **only for public proof-of-concept files**, run only in the sandbox, never the default image and never used for scans (owner, 18 Dec 2026) |
 | Platform tests and contributed data | FILia does not make the platform test uploads itself: a contributed test list ([PLATFORM-TESTS.md](PLATFORM-TESTS.md)); results and training data come back through an opt-in, anonymous contribution path ([CONTRIBUTING-DATA.md](CONTRIBUTING-DATA.md), planned) (owner, 18 Dec 2026) |
@@ -161,6 +162,7 @@ filia/
 │   │   ├── model.rs           #   FileEntry, DupGroup, Variant, FolderPair        [M1]
 │   │   └── progress.rs        #   progress events (no UI dependency)              [M1]
 │   ├── filia-testkit/         # realistic test data generators + byte-wise oracle [M1]
+│   ├── filia-audio/           # decoded-sample analysis for the sandbox (LSB, beacons, echo, spectrogram, DeepSound format); not linked into `filia` [0.2]
 │   ├── filia-store/           # SQLite result file                                 [M2]
 │   │   ├── schema.rs          #   DDL + schema version
 │   │   ├── write.rs           #   ScanReport -> .filia (temp file + rename)
@@ -883,7 +885,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
   compares bytes directly; randomized trees around the 50 KiB boundary; store round-trip and
   query tests; web security tests; CLI end-to-end tests; Playwright tests that run the same
   UI checks against `filia serve` and the exported HTML; an opt-in scale test.
-* CI: fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows; a UI job runs
+* CI: fmt, clippy (`-D warnings`) and tests on Linux and Windows (macOS when started by hand:
+  the hosted macOS runners were often not assigned, 23 Dec 2026); a UI job runs
   svelte-check, rebuilds the bundle, checks the committed copy is current, and runs Playwright.
   Planned: cargo-deny.
 * **Releases** (`.github/workflows/release.yml`): pushing a tag `vX.Y.Z` checks that it
@@ -925,7 +928,7 @@ Out of scope for now: deleting, moving or linking files.
 
 1. **No size pre-filter.** Every file's prefix is hashed. Truncated copies are identified by full comparison (stage 2).
 2. **No file actions.** FILia is identification only.
-3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on all three); the sandbox is Linux-only.
+3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on Linux and Windows, macOS by hand); the sandbox is Linux-only.
 4. **Scale:** about 300k files and 1 TB, reading at full speed with no throttling.
 5. **Rescan after changes** must be possible in the most efficient way (section 6.1). Unchanged
    files are reused without reading. Moved files are recognized by inode, or by size + mtime +
@@ -1008,7 +1011,7 @@ stage 3  rule engine  ◄──────────── embedded at build 
 
 | Ruleset | Prefix | Categories (ranges) |
 |---|---|---|
-| `filia-media` | FM | disguised 001–009, appended 010–019, structure 020–029, embedded 030–039, code 040–049, filenames 050–059, containers 060–069, pdf 070–079, yara 080–089, bitstream 090–099, sandbox 100–119 |
+| `filia-media` | FM | disguised 001–009, appended 010–019, structure 020–029, embedded 030–039, code 040–049, filenames 050–059, containers 060–069, pdf 070–079, yara 080–089, bitstream 090–099, sandbox 100–119, (pixels and watermarks 120–139, planned), audio 140–159 |
 | `filia-names` | FN | shell 001–019, options 020–029, unicode 030–049, extensions 050–069, platform 070–089, tools 090–109, injection 110–129, secrets 130–139 |
 
 Severities: `info`, `low`, `medium`, `high`; high only for what a normal file never has and is a

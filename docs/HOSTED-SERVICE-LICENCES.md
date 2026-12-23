@@ -105,7 +105,7 @@ CDLA-Permissive-2.0); the UI's npm packages and Svelte (MIT); Adobe TrustMark de
 code and weights); invisible-watermark (MIT); Meta Video Seal, PixelSeal, ChunkySeal, AudioSeal
 (MIT, code and weights); `wam_mit.pth` (MIT); WavMark (MIT); IDEAW (Apache-2.0); Aletheia (MIT);
 conseal and jpeglib (MPL-2.0, file-level copyleft: fine unless we modify their files); sealwatch
-and symphonia (MPL-2.0); jsteg (MIT); the sandbox's Python stack (torch BSD-3-Clause,
+and symphonia, symphonia-opus (MPL-2.0; `crates/filia-audio`, sandbox only); jsteg (MIT); the sandbox's Python stack (torch BSD-3-Clause,
 onnxruntime MIT, OpenCV Apache-2.0, numpy, Pillow, PyWavelets); training stack (timm code
 Apache-2.0, lightgbm MIT, scikit-learn BSD, boto3 Apache-2.0); libarchive, libjpeg-turbo, libjxl,
 Chromium (BSD), Firefox (MPL-2.0), ImageMagick (ImageMagick licence), libavif; Open Images

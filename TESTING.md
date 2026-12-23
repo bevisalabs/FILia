@@ -67,11 +67,13 @@ Keep hostile samples out of the repositories, in password-protected archives
 | A3 | `cargo test --all` | all pass; 1 ignored (the opt-in `scale` test). About 285 tests at the time of writing; a lower count than the last report means tests were lost |
 | A4 | `FILIA_FUZZ_SEEDS=300 cargo test --release -p filia-core --test generated_library randomized` | passes (randomized trees around the 50 KiB boundary against the byte-wise oracle) |
 | A5 | `FILIA_FUZZ_ROUNDS=2000 cargo test --release -p filia-inspect --test stages` | passes (damaged archives and PDFs never panic, never hang past the time limit) |
-| A6 | `$F rules test detect/` | every FILia-detect test case passes with the real engine (332/332 or more) |
+| A6 | `$F rules test detect/` | every FILia-detect test case passes with the real engine (348/348 or more) |
 | A7 | `cd ui && npm ci --ignore-scripts && npm run check && npm run build && git diff --exit-code -- dist/index.html` | type check clean; the committed bundle is current |
 | A8 | `cargo build -p filia-cli && cd ui && npx playwright install chromium && npx playwright test` | all pass (about 55, a few skipped; `e2e/check.spec.ts` uploads a file through **Check a file** and checks every engine row) |
 | A9 | the `systemd-analyze verify` step of `.github/workflows/ci.yml` | no errors |
 | A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F sandbox build`) | 6 pass on runc (CI job `sandbox`) |
+| A18 | `cargo test -p filia-inspect --test audio` | 16 or more pass: generated clean WAV, AIFF, MP3, AAC, FLAC, Ogg Opus and M4A raise nothing; every hidden-data variant (Base64 samples, DeepSound header, noise, LSB-only, filler, unknown chunks, second streams, gaps between frames, header bits, appended data) gets its rule; 9,000 mutated audio files never panic or hang |
+| A19 | `cargo test -p filia-audio` | 15 or more pass: DeepSound-format round trips in all modes (encrypted: key check only), chi-square and RS on LSB embedding, FSK beacon, infrasound, echo hiding, PNG; `tests/positives.rs`: every file of `filia-audio-gen` gets its rule or analysis result, clean files nothing |
 
 Checks by hand in a real terminal (not covered by CI):
 
@@ -85,8 +87,10 @@ Checks by hand in a real terminal (not covered by CI):
 | A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
 | A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
-CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
-(no sandbox); a failure there is still a bug, but it does not block the Linux release.
+CI runs A1–A3 on Linux and Windows on every PR and push; macOS only when CI is started by hand
+(Actions → CI → Run workflow), because GitHub's hosted macOS runners were often not assigned at
+all (23 Dec 2026). Run it by hand before a release. macOS and Windows are best effort and
+scan-only (no sandbox); a failure there is still a bug, but it does not block the Linux release.
 
 ## B. Offline proof (rule 1, nothing may leave the machine)
 
@@ -246,7 +250,7 @@ sandbox rows of G and JB are Linux only.
 
 | # | Command | Expected |
 |---|---|---|
-| I1 | CI A1–A3 on macOS and Windows | pass (the `filia-sandbox` tests do not run there) |
+| I1 | CI A1–A3 on Windows (every run) and macOS (CI started by hand) | pass (the `filia-sandbox` tests do not run there) |
 | I2 | `filia scan`, `inspect`, `serve`, `export` on a real folder on each | work; same duplicates and static findings as on Linux for the same files |
 | I4 | Windows: `filia serve r.filia` while `filia scan -c lib.toml --rescan` replaces `r.filia` | `serve` reads a private copy of the result, so the rescan can replace it; the page shows the new result within about 1 s |
 | I3 | `filia sandbox check` and `filia scan … --set sandbox.enabled=true` on each | a clear message that the sandbox needs Linux; the scan still finishes and records phase 5 as not available, never a crash |
@@ -277,6 +281,7 @@ from a real file, so that the rule fires on the file.
 | JB1 | One real sample per rule: `$F inspect /srv/filia-samples/per-rule --set inspect.rules='["'$PWD'"]' --set inspect.open_archives=true --json > b1.jsonl` (samples named `<rule-id>-*.ext`) | every sample produces its rule id. Record the rules without a sample |
 | JB2 | Evasion set (padding past 64 MiB, other zlib windows and filters, `#xx` and split keywords, encrypted and damaged variants, wrong extensions, the payload inside a zip inside a tar) | every file still has a finding of at least medium (the attack rule, or a "not inspected" rule). A file with no finding or only info is a bug: record it |
 | JB3 | Clean files: 10,000 or more real camera, phone and editor photos and videos, real PDFs and archives (the clean corpus of part KD) | false alarms at medium or more ≤ 10 per 100,000 files; list every rule that fired with the files |
+| JB6 | Clean audio (≥ 30,000 files: LibriSpeech, MUSAN, Common Voice, FMA, own recordings, voice notes; see reports "Hidden audio signatures static checks" §7): `cargo run --release -p filia-inspect --example audio-stats -- /srv/filia-corpus/clean-audio > audio-stats.tsv` | per-rule hit counts on stderr; FM-140…148 and FM-153 at 0 hits before they stay above info; the columns of the TSV fix the provisional thresholds of FM-140, FM-142 and FM-143 (`formats::pcm::Thresholds`) |
 | JB4 | Bitstream rules FM-090…092 on clean files from real cameras and phones (not only Pillow, ImageMagick, ffmpeg output) | no hits; any hit is a false alarm to record with the camera model |
 | JB5 | Sandbox rules FM-100…119 (with FILia's sandbox, part C above) | each rule fires on the hostile sample of its signal; ids and severities in the result match FILia-detect |
 

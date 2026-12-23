@@ -34,6 +34,36 @@ fn text_box(t: &[u8], path: &str) -> bool {
                 ))
 }
 
+/// Box types found at the top level of MP4, MOV, HEIC and their relatives.
+fn top_level(t: &[u8]) -> bool {
+    matches!(
+        t,
+        b"ftyp"
+            | b"moov"
+            | b"mdat"
+            | b"free"
+            | b"skip"
+            | b"wide"
+            | b"uuid"
+            | b"meta"
+            | b"moof"
+            | b"mfra"
+            | b"styp"
+            | b"sidx"
+            | b"ssix"
+            | b"pdin"
+            | b"prft"
+            | b"emsg"
+            | b"pnot"
+            | b"PICT"
+            | b"junk"
+            | b"idat"
+            | b"iloc"
+            | b"jumb"
+            | b"mett"
+    )
+}
+
 fn container(t: &[u8]) -> bool {
     matches!(
         t,
@@ -117,6 +147,12 @@ fn boxes_in(
             return Ok(None);
         }
         if pos + size > end {
+            // at the top level, a "box" of a type no file starts with that
+            // runs past the end is data appended to the file (e.g. a script
+            // whose first bytes read as a size and a printable type)
+            if depth == 0 && !top_level(t) {
+                return Ok(Some(pos));
+            }
             let last_top = depth == 0;
             a.signal(
                 if last_top { "truncated" } else { "bounds" },
