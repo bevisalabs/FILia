@@ -884,7 +884,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
   compares bytes directly; randomized trees around the 50 KiB boundary; store round-trip and
   query tests; web security tests; CLI end-to-end tests; Playwright tests that run the same
   UI checks against `filia serve` and the exported HTML; an opt-in scale test.
-* CI: fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows; a UI job runs
+* CI: fmt, clippy (`-D warnings`) and tests on Linux and Windows (macOS when started by hand:
+  the hosted macOS runners were often not assigned, 23 Dec 2026); a UI job runs
   svelte-check, rebuilds the bundle, checks the committed copy is current, and runs Playwright.
   Planned: cargo-deny.
 * **Releases** (`.github/workflows/release.yml`): pushing a tag `vX.Y.Z` checks that it
@@ -926,7 +927,7 @@ Out of scope for now: deleting, moving or linking files.
 
 1. **No size pre-filter.** Every file's prefix is hashed. Truncated copies are identified by full comparison (stage 2).
 2. **No file actions.** FILia is identification only.
-3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on all three); the sandbox is Linux-only.
+3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on Linux and Windows, macOS by hand); the sandbox is Linux-only.
 4. **Scale:** about 300k files and 1 TB, reading at full speed with no throttling.
 5. **Rescan after changes** must be possible in the most efficient way (section 6.1). Unchanged
    files are reused without reading. Moved files are recognized by inode, or by size + mtime +

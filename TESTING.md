@@ -86,8 +86,10 @@ Checks by hand in a real terminal (not covered by CI):
 | A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
 | A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
-CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
-(no sandbox); a failure there is still a bug, but it does not block the Linux release.
+CI runs A1–A3 on Linux and Windows on every PR and push; macOS only when CI is started by hand
+(Actions → CI → Run workflow), because GitHub's hosted macOS runners were often not assigned at
+all (23 Dec 2026). Run it by hand before a release. macOS and Windows are best effort and
+scan-only (no sandbox); a failure there is still a bug, but it does not block the Linux release.
 
 ## B. Offline proof (rule 1, nothing may leave the machine)
 
@@ -247,7 +249,7 @@ sandbox rows of G and JB are Linux only.
 
 | # | Command | Expected |
 |---|---|---|
-| I1 | CI A1–A3 on macOS and Windows | pass (the `filia-sandbox` tests do not run there) |
+| I1 | CI A1–A3 on Windows (every run) and macOS (CI started by hand) | pass (the `filia-sandbox` tests do not run there) |
 | I2 | `filia scan`, `inspect`, `serve`, `export` on a real folder on each | work; same duplicates and static findings as on Linux for the same files |
 | I4 | Windows: `filia serve r.filia` while `filia scan -c lib.toml --rescan` replaces `r.filia` | `serve` reads a private copy of the result, so the rescan can replace it; the page shows the new result within about 1 s |
 | I3 | `filia sandbox check` and `filia scan … --set sandbox.enabled=true` on each | a clear message that the sandbox needs Linux; the scan still finishes and records phase 5 as not available, never a crash |
