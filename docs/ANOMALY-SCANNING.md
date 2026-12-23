@@ -360,11 +360,47 @@ malformed test WAVs (FM-023 cut off ×3, FM-090 inconsistent `fmt` ×1, all corr
 stego WAVs raise nothing, as expected: steghide changes samples only (stegseek in the sandbox,
 owner decision 5).
 
+**Sample stage and test data: `crates/filia-audio`** (owner, 23 Dec 2026: "implement the Rust
+toolsets"; no Windows tools, AGENTS rule 12). Decoding samples is allowed only in the sandbox
+(ARCHITECTURE §0.2), so this is a library plus two programs that the `filia` binary does not link:
+
+- `filia-audio-analyze FILE [--png OUT] [--extract-to DIR]` decodes with symphonia 0.6
+  (+ symphonia-opus) and prints JSON: per channel **LSB statistics** (Westfeld–Pfitzmann
+  chi-square, also on the first 10 %, and Fridrich's RS rate estimate; marked informative only on
+  quiet material, mean step < 16, where the lowest bit matters), **DeepSound** header and file
+  table, **beacons** (whether the file can carry one: sample rate and measured bandwidth;
+  narrowband carriers 17.5–22 kHz ≥ 12 dB over the background on both sides for ≥ 50 ms; FSK when
+  ≥ 2 tones alternate ≥ 6 times; the 19 kHz pilot left out), **infrasound** (> 50 % of the energy
+  below 20 Hz), **echo hiding** (averaged real cepstrum, peak in 0.5–3 ms ≥ 8 standard
+  deviations; lags of 30–34 samples left out, a codec artifact of MP3 and Vorbis files) and a
+  **spectrogram PNG**. It never guesses a password; `--extract-to` writes only unencrypted payloads
+  in FILia's DeepSound-format layout. All thresholds provisional, all results information or
+  model features (AGENTS rule 3). Wiring it into the sandbox images is the next step.
+- **DeepSound format, own implementation** (`deepsound.rs`). *Verified*: the 26-byte header
+  (`DSCF`, mode 2/4/8, encryption flag, `SHA-1(password zero-padded to 32)`) in the low nibbles of
+  16-bit samples, and the 8/4/2 bits per sample of the three modes, as john's `deepsound2john.py`
+  reads them; john's script reads our generated files correctly (offset, mode, and the exact
+  `$dynamic_1529$` hash). *Reverse-engineered: nothing; unknown*: DeepSound's own file table and
+  AES scheme. FILia writes and reads its **own** payload layout (`FDS1`, file table, SHA-256; a
+  SHA-256 keystream stands in for AES), so on a real DeepSound file the analyser reports the
+  header and "layout unknown".
+- `filia-audio-gen DIR` writes every positive (and matching clean) file from FILia's own code,
+  with `manifest.tsv`: DeepSound format (3 modes, encrypted), LSB replacement in 16-bit (100 %,
+  50 %) and 24-bit-padded PCM, Base64 and noise samples, filler in JUNK, FLAC PADDING, ID3 and
+  OpusTags, two Ogg streams, data between MP3 frames, tamp3r-style private-bit messages, an FSK
+  beacon at 18.5/19.5 kHz and a 1 ms echo. The generators live in `filia-testkit::audio`.
+
+Measured 23 Dec 2026: every generated positive is found (`crates/filia-audio/tests/positives.rs`).
+On the clean files of the run below (105 audio-named files, 83 decodable by symphonia): 0
+DeepSound, 0 FSK, 0 infrasound, 0 echo, 0 LSB; 2 narrowband carriers above 17.5 kHz in two
+synthetic freedesktop sounds (`complete.oga` 20.8 kHz, `alarm-clock-elapsed.oga` 17.9 kHz), which
+is what the fact means: tonal content in the beacon band. symphonia does not read RF64,
+big-endian (RIFX) WAV or MP2, and refuses WAVs whose data runs past the RIFF size; the
+analyser reports those as not decodable.
+
 **Not done in this slice** (the plan's A2–A4 rest): MP3 side info, ancillary data and the
 LAME/Xing tag (FM-149, FM-150), MP3 and ADTS CRC-16, the bandwidth facts and MP3Stego features
 for `filia features`, M4A/ALAC/APAC/E-AC-3 codec configurations (FM-151, FM-152), iTunes privacy
 atoms (`apID`, `ownr`), `METADATA_BLOCK_PICTURE` decoded from Vorbis comments, Matroska audio
 (waits for the EBML walk), walks of AMR/CAF/APE/AU/ASF (coverage `partial` with a reason until
-then), cargo-fuzz targets (a 9,000-file mutation test covers the walks for now), and positives of
-the DeepSound format from our own Rust generator (no Windows tools, AGENTS rule 12; FM-141 is
-tested on the header layout for now).
+then), cargo-fuzz targets (a 9,000-file mutation test covers the walks for now), the sandbox wiring of `filia-audio-analyze`.

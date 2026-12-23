@@ -161,6 +161,7 @@ filia/
 │   │   ├── model.rs           #   FileEntry, DupGroup, Variant, FolderPair        [M1]
 │   │   └── progress.rs        #   progress events (no UI dependency)              [M1]
 │   ├── filia-testkit/         # realistic test data generators + byte-wise oracle [M1]
+│   ├── filia-audio/           # decoded-sample analysis for the sandbox (LSB, beacons, echo, spectrogram, DeepSound format); not linked into `filia` [0.2]
 │   ├── filia-store/           # SQLite result file                                 [M2]
 │   │   ├── schema.rs          #   DDL + schema version
 │   │   ├── write.rs           #   ScanReport -> .filia (temp file + rename)
