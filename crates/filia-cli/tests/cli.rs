@@ -1814,3 +1814,114 @@ fn check_refuses_folders_and_a_work_folder_in_a_scanned_tree() {
         String::from_utf8_lossy(&o.stderr)
     );
 }
+
+/// Audio is checked by default (owner, 23 Dec 2026): `filia inspect` and
+/// `filia check` on a small generated set of clean and hidden-data files.
+#[test]
+fn audio_files_are_checked_by_default() {
+    use filia_testkit::audio::*;
+    let t = Tree::new();
+    t.write("clean/tone.wav", &wav_clean(1.0));
+    t.write("clean/song.mp3", &mp3_clean(30));
+    t.write("clean/song.flac", &flac_clean(3));
+    t.write("clean/voice.opus", &ogg_clean());
+    t.write("clean/song.m4a", &m4a(b"Song"));
+    let payload: Vec<u8> = (0..9000u32).map(|i| (i * 7 + 3) as u8 ^ 0x5A).collect();
+    t.write(
+        "bad/ringtone.wav",
+        &wav_with_data(1, 44_100, 16, &base64(&payload)),
+    );
+    t.write(
+        "bad/appended.mp3",
+        &[mp3_clean(10), b"<?php system($_GET['c']); ?>".to_vec()].concat(),
+    );
+    t.write(
+        "bad/padding.flac",
+        &flac_with(
+            2,
+            &[],
+            &(0..400u32)
+                .map(|i| (i * 131 % 251) as u8)
+                .collect::<Vec<_>>(),
+        ),
+    );
+    let mut lsb = Vec::new();
+    for (i, s) in tone16(70_000, 1, 44_100, 2).iter().enumerate() {
+        let b = s.to_le_bytes();
+        lsb.extend_from_slice(&[(i * 7 / 3 % 2) as u8, b[0], b[1]]);
+    }
+    t.write("bad/lsb.wav", &wav_with_data(1, 44_100, 24, &lsb));
+    let a = opus_stream(1, 3, &opus_tags("TITLE=a", &[]));
+    let b = opus_stream(2, 3, &opus_tags("TITLE=b", &[]));
+    let mut pages = vec![a[0].clone(), b[0].clone()];
+    pages.extend(a[1..].iter().cloned());
+    pages.extend(b[1..].iter().cloned());
+    t.write("bad/two.ogg", &pages.concat());
+
+    let o = filia()
+        .arg("inspect")
+        .arg(t.root())
+        .arg("--json")
+        .output()
+        .unwrap();
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for l in String::from_utf8_lossy(&o.stdout).lines() {
+        let v: Value = serde_json::from_str(l).unwrap();
+        let p = v["path"].as_str().unwrap().replace('\\', "/");
+        let name = p.rsplit("/").take(2).collect::<Vec<_>>();
+        let key = format!("{}/{}", name[1], name[0]);
+        assert_eq!(v["coverage"]["level"], "full", "{l}");
+        let ids = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["rule"].as_str().unwrap().to_string())
+            .collect();
+        found.insert(key, ids);
+    }
+    for f in [
+        "tone.wav",
+        "song.mp3",
+        "song.flac",
+        "voice.opus",
+        "song.m4a",
+    ] {
+        // files without findings are not listed
+        assert!(
+            found
+                .get(&format!("clean/{f}"))
+                .is_none_or(|v| v.is_empty()),
+            "{f}: {found:?}"
+        );
+    }
+    let has = |f: &str, id: &str| {
+        found
+            .get(&format!("bad/{f}"))
+            .is_some_and(|v| v.iter().any(|x| x == id))
+    };
+    assert!(has("ringtone.wav", "FM-140"), "{found:?}");
+    assert!(has("appended.mp3", "FM-011"), "{found:?}");
+    assert!(has("padding.flac", "FM-144"), "{found:?}");
+    assert!(has("lsb.wav", "FM-143"), "{found:?}");
+    assert!(has("two.ogg", "FM-146"), "{found:?}");
+
+    // the single-file check: the samples count in the bitstream row
+    let o = filia()
+        .args(["check", "--no-config", "--json", "--no-sandbox"])
+        .arg(t.path("bad/ringtone.wav"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let c = &r["check"];
+    assert_eq!(c["content"], "wav");
+    assert_eq!(c["verdict"], "high");
+    let row = c["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == "bitstream")
+        .unwrap()
+        .clone();
+    assert_eq!(row["state"], "findings", "{row}");
+}

@@ -4,6 +4,7 @@
 //!
 //! Everything is seeded, so a failing test is reproducible.
 
+pub mod audio;
 pub mod content;
 pub mod library;
 pub mod oracle;
