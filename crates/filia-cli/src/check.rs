@@ -60,8 +60,9 @@ const STATIC: [(&str, &str); 6] = [
     ("clamav", "ClamAV"),
 ];
 
-/// Content types whose coded data the bitstream checks decode (FM-090…092).
-const BITSTREAM_TYPES: &[&str] = &["jpeg", "png", "mp4", "mov", "3gp"];
+/// Content types whose coded data the bitstream checks decode (FM-090…092)
+/// or whose samples they count (FM-140…143).
+const BITSTREAM_TYPES: &[&str] = &["jpeg", "png", "mp4", "mov", "3gp", "wav", "rf64", "aiff"];
 
 /// Which engine a rule belongs to.
 pub fn engine_of(rule: &str) -> &'static str {
@@ -70,7 +71,7 @@ pub fn engine_of(rule: &str) -> &'static str {
     }
     match rule.strip_prefix("FM-").and_then(|n| n.parse::<u32>().ok()) {
         Some(80..=89) => "yara",
-        Some(90..=99) => "bitstream",
+        Some(90..=99 | 140..=143) => "bitstream",
         Some(100..=119) => "sandbox",
         _ => "structure",
     }
@@ -259,7 +260,7 @@ pub fn engines(
     r.version = version_of(rules, "bitstream");
     r.note = match r.state {
         EngineState::NotApplicable => format!(
-            "not for this type ({}): JPEG, PNG and MP4/MOV video only",
+            "not for this type ({}): JPEG, PNG, MP4/MOV video and WAV/AIFF samples only",
             content.as_deref().unwrap_or("unknown")
         ),
         EngineState::NotChecked => format!("not checked: {reasons}"),
@@ -998,6 +999,8 @@ mod tests {
         assert_eq!(engine_of("FM-012"), "structure");
         assert_eq!(engine_of("FM-080"), "yara");
         assert_eq!(engine_of("FM-091"), "bitstream");
+        assert_eq!(engine_of("FM-140"), "bitstream");
+        assert_eq!(engine_of("FM-147"), "structure");
         assert_eq!(engine_of("FM-103"), "sandbox");
         assert_eq!(engine_of("FM-024"), "structure");
     }
