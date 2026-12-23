@@ -36,6 +36,7 @@ section wins and the other one is out of date. The test plan for all of it is
 | **Never skip compressed formats** | Every archive and compressed file gets its own container warning. A check that could not look inside is a finding of at least medium, never silence. The sandbox (phase 5) opens what FILia's own code cannot |
 | **Identification only** | FILia never modifies, moves or deletes scanned files; it writes only its own result file. Two exceptions, off by default (owner, 18 Dec 2026): a clean re-encoded copy written by the host from validated FRAW into FILia's own output folder (never into a scanned tree), and FRAW kept as training data on explicit user opt-in |
 | **Licences never block** | Any third-party tool, library, model, weight file or dataset may be tested, evaluated and integrated whatever its licence; nothing is refused, deferred or rewritten "clean room" because of a licence. The licence is recorded where the component is used, and a component that is a problem for a hosted or paid service is listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) with what to do before such a service (owner, 23 Dec 2026; AGENTS rule 11). Not shipping third-party models, rule sets and binaries stays a rule of its own |
+| **No Windows tools in the toolchain** | Owner, 23 Dec 2026: no Windows-only program, not even under Wine or in a Windows VM, is used to build, test, generate test data, analyse, train or run CI in FILia, FILia-detect or filia-detect-train. What such a tool would produce (e.g. DeepSound, OpenPuff or Xiao positives) is written in our own code instead. A Windows **guest** in the sandbox (an analysis target that shows how Windows programs react to a file, section 0.2 *Later*) is not a toolchain tool and needs its own owner decision (AGENTS rule 12) |
 
 ### 0.2 Decisions
 
@@ -81,7 +82,7 @@ section wins and the other one is out of date. The test plan for all of it is
 The benefit of the sandbox, the bitstream checks, YARA and every model over the static rules has
 not been measured on real samples. The evaluation corpus (TESTING.md part G, filia-detect-train)
 decides what stays. The VM sandbox has run on a nested test host only (TESTING.md part CV);
-the Android guest has not run end to end through `filia`; Kata Containers, its VM cache and
+the Android guest has run end to end through `filia` once, on that host (23 Dec 2026); Kata Containers, its VM cache and
 HDD-scale scans have not run yet (TESTING.md parts C, D and E).
 
 **Android guests, Phase A (18 Dec 2026): go for Phase B (owner, 18 Dec 2026).** Stock AOSP
@@ -884,7 +885,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
   compares bytes directly; randomized trees around the 50 KiB boundary; store round-trip and
   query tests; web security tests; CLI end-to-end tests; Playwright tests that run the same
   UI checks against `filia serve` and the exported HTML; an opt-in scale test.
-* CI: fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows; a UI job runs
+* CI: fmt, clippy (`-D warnings`) and tests on Linux and Windows (macOS when started by hand:
+  the hosted macOS runners were often not assigned, 23 Dec 2026); a UI job runs
   svelte-check, rebuilds the bundle, checks the committed copy is current, and runs Playwright.
   Planned: cargo-deny.
 * **Releases** (`.github/workflows/release.yml`): pushing a tag `vX.Y.Z` checks that it
@@ -926,7 +928,7 @@ Out of scope for now: deleting, moving or linking files.
 
 1. **No size pre-filter.** Every file's prefix is hashed. Truncated copies are identified by full comparison (stage 2).
 2. **No file actions.** FILia is identification only.
-3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on all three); the sandbox is Linux-only.
+3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on Linux and Windows, macOS by hand); the sandbox is Linux-only.
 4. **Scale:** about 300k files and 1 TB, reading at full speed with no throttling.
 5. **Rescan after changes** must be possible in the most efficient way (section 6.1). Unchanged
    files are reused without reading. Moved files are recognized by inode, or by size + mtime +

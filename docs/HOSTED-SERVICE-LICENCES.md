@@ -93,7 +93,6 @@ detect-train PR #21, or stegseek in the sandbox).
 | stegseek | audio proposal (B2: steghide in WAV/AU), JPEG research report R6 | planned, optional sandbox tool | GPL-2.0 | GPL | separate program in the guest | low |
 | MP3Stego 1.1.19 | audio proposal, test-data generator | planned | **no licence file**; ISO dist10 reference code | no permission granted | test data only; never in a service | high (only if used in a service) |
 | SilentEye 0.4.1 | audio proposal, generator | planned | GPL-3.0 | GPL | test data only | low |
-| DeepSound 2.x, OpenPuff, Xiao (under Wine) | audio proposal, generator (owner decision 4) | planned | closed freeware *[EULA terms unverified]* | proprietary EULAs may forbid commercial use or automation | test data only; read the EULAs | medium |
 | SoniControl | audio proposal (method reference) | not used (method only) | GPL-3.0 plus the proprietary Superpowered SDK | proprietary dependency | not used | – |
 | tf_audio_steganalysis, bolin-chen CNN, stego-toolkit | audio proposal (research reference) | not used | GPL-3.0 / none | GPL or no licence | not used | – |
 

@@ -29,13 +29,15 @@ fn have(cmd: &str) -> bool {
 }
 
 /// Stand-ins for vm/run-one.sh, vm/sink-pool.sh and android-spike/android-run.sh; every call
-/// appends its arguments and environment to LOG.
+/// appends its arguments and environment to LOG, as one record under a lock (parallel runs
+/// interleaved their lines and the checks below failed at random, CI on dev 23 Dec 2026).
 fn fake_scripts(root: &Path, log: &Path) {
     let state = log.with_extension("sink");
     let rec = format!(
         r#"{{ printf 'CALL %s' "$(basename "$0")"; for a in "$@"; do printf ' [%s]' "$a"; done; echo
   env | cut -d= -f1 | sort | tr '\n' ' ' | sed 's/^/NAMES /'; echo
-  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH)=' | sort | sed 's/^/ENV /'; }} >>{log}
+  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
+flock "{log}.lock" sh -c 'cat "$1" >>"$2"' rec "{log}.$$" "{log}"; rm -f "{log}.$$"
 "#,
         log = log.display()
     );

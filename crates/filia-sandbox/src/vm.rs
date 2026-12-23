@@ -429,7 +429,10 @@ fn what(c: &Class) -> &'static str {
         "FM-111" => "made the guest kernel fault",
         "FM-112" => "opened sensitive files",
         "FM-113" => "did what it never does on harmless files of this type",
-        "FM-114" => "was handled by the phone unlike harmless files of its type",
+        "FM-114" if c.signal == "sandbox:android-missing" => {
+            "was not handled as harmless files of its type always are"
+        }
+        "FM-114" => "was handled unlike harmless files of its type",
         _ => "did something",
     }
 }
@@ -437,6 +440,7 @@ fn what(c: &Class) -> &'static str {
 /// Findings from items: one per class, evidence the items (20 at most).
 pub fn findings_of(
     tool: &str,
+    subject: &str,
     items: &[String],
     classify: &dyn Fn(&str) -> Class,
     prefix: &str,
@@ -452,7 +456,7 @@ pub fn findings_of(
             severity: c.severity,
             tool: tool.into(),
             detail: format!(
-                "{prefix}{tool} {}: {} item(s), e.g. {}",
+                "{prefix}{subject} {}: {} item(s), e.g. {}",
                 what(&c),
                 v.len(),
                 crate::safe(&v[0])
@@ -524,7 +528,7 @@ pub fn linux_result(
         tool_baseline(baselines, tool)
     };
     let mut findings = if baseline {
-        findings_of(tool, &new, &linux_class, "in the VM, ")
+        findings_of(tool, tool, &new, &linux_class, "in the VM, ")
     } else if !other.is_empty() {
         // no baseline for this type: what the program does on harmless files of any type
         let rest: Vec<String> = new
@@ -532,7 +536,7 @@ pub fn linux_result(
             .filter(|i| never(i) || !other.contains(*i))
             .cloned()
             .collect();
-        let mut f = findings_of(tool, &rest, &linux_class, "in the VM, ");
+        let mut f = findings_of(tool, tool, &rest, &linux_class, "in the VM, ");
         f.push(note(
             tool,
             "FM-113",
@@ -550,7 +554,7 @@ pub fn linux_result(
         // without any baseline of the program every item is shown, also what it always does:
         // only the items no baseline removes make findings, the rest is a note
         let hard: Vec<String> = new.iter().filter(|i| never(i)).cloned().collect();
-        let mut f = findings_of(tool, &hard, &linux_class, "in the VM, ");
+        let mut f = findings_of(tool, tool, &hard, &linux_class, "in the VM, ");
         f.push(note(
             tool,
             "FM-113",
@@ -633,12 +637,14 @@ pub fn android_result(dir: &Path, seconds: f64, deviated: bool) -> io::Result<(R
     if baseline {
         findings.extend(findings_of(
             tool,
+            "the file",
             &new,
             &|i| android_class(i, false),
             "on the phone, ",
         ));
         findings.extend(findings_of(
             tool,
+            "the file",
             &missing,
             &|i| android_class(i, true),
             "on the phone, ",
@@ -647,6 +653,7 @@ pub fn android_result(dir: &Path, seconds: f64, deviated: bool) -> io::Result<(R
         let hard: Vec<String> = new.iter().filter(|i| android_never(i)).cloned().collect();
         findings.extend(findings_of(
             tool,
+            "the file",
             &hard,
             &|i| android_class(i, false),
             "on the phone, ",
@@ -1533,6 +1540,7 @@ mod tests {
     fn items_become_findings() {
         let f = findings_of(
             "bsdtar",
+            "bsdtar",
             &lines(&[
                 "link up -> ../../../etc/passwd",
                 "net-dns example.com",
@@ -1707,6 +1715,19 @@ mod tests {
             rules.contains(&"FM-105") && rules.contains(&"FM-104") && rules.contains(&"FM-114"),
             "{rules:?}"
         );
+        // the file is the subject on the phone (not the tool name "android"), and a missing item
+        // says what did not happen (seen in the first end-to-end run, 22 Dec 2026)
+        let miss = f
+            .iter()
+            .find(|x| x.signal == "sandbox:android-missing")
+            .unwrap();
+        assert!(
+            miss.detail
+                .starts_with("on the phone, the file was not handled as harmless files"),
+            "{}",
+            miss.detail
+        );
+        assert!(f.iter().all(|x| !x.detail.contains("android was")), "{f:?}");
         write(d, "status", "baseline no\ntype heic\n");
         write(d, "new", "dns a\ncrash mediaserver\n");
         let (_, f) = android_result(d, 30.0, true).unwrap();
