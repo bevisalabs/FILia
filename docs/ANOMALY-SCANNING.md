@@ -116,7 +116,7 @@ Rust engine; rules run in its own limits (timeouts per file).
 | Part | State |
 |---|---|
 | Opt-in add-on | nothing runs unless `inspect.enabled = true` (scan) or `filia inspect` is used |
-| Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; type detection for further formats incl. Matroska, BMP, JPEG XL |
+| Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; since 0.2 audio: WAV/RF64/AIFF, MP3/MP2, AAC, M4A, FLAC, Ogg (section 10); type detection for further formats incl. Matroska, BMP, JPEG XL |
 | Legitimate trailers | Google/Samsung motion photos, Samsung `SEFT`, zero padding |
 | Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `inspect.rules = ["PATH"]` loads a newer checkout or own rules |
 | Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
@@ -299,3 +299,72 @@ listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md), not left out
 (`.yar`, or a ZIP of them) compiled by yara-x at start and run on every file and every file
 inside it (scanned from disk when it is one, otherwise in memory); each matching rule is
 FM-080 (medium), naming the rule and the rule set. Magika (stage 1) will come the same way.
+
+## 10. Audio: static checks (0.2)
+
+Plan and research: `reports/Hidden audio signatures static checks.md` (owner's research folder);
+the owner's decisions of 23 Dec 2026 are recorded in [ARCHITECTURE.md](ARCHITECTURE.md) §0.2
+(*Audio: static checks*). This is the first slice of that plan: everything that can be checked
+from the structure and from raw bytes, on the host, without a decoder. Beacons, watermarks and
+LSB statistics on decoded samples belong to the sandbox (PIXEL-STAGE) and come later.
+
+**Stage 1.** A new class `Audio`. Types: `wav` (RIFF/WAVE), `rf64` (RF64/BW64), `aiff` (AIFF,
+AIFC), `mp3` (an ID3v2 tag, or three MPEG audio frame headers in a row, also after zero
+padding), `adts` (AAC), `m4a` (ftyp `M4A `/`M4B `/`M4P `), `flac` (also behind ID3v2), `ogg`;
+recognised only: `amr` (before the `#!` script test), `caf`, `ape`, `au`, `asf`. Audio
+extensions (`wav bwf rf64 aif aiff aifc flac mp3 mp2 m4a m4b aac ogg oga opus spx amr awb caf
+ape au snd wma mka weba`) are in scope by default, each with the types real tools write under
+it, so the existing rules apply: disguised formats (FM-001…007), data after the end (FM-010…013,
+also `trailing:audio`), code and files in tags (FM-030/031, FM-040…049).
+
+**Walks** (`crates/filia-inspect/src/formats/`):
+
+| Format | Module | What is checked |
+|---|---|---|
+| WAV, RF64, AIFF | `wav.rs`, `pcm.rs` | every chunk against its container (a missing pad byte and a RIFF size set too small by its writer are tolerated, unset streaming sizes are FM-023), `fmt `/`COMM` against themselves (FM-090), a second format or data chunk and bytes that belong to no chunk (FM-146), chunk ids against an allow-list of recorders, DAWs and broadcast tools (FM-145), `JUNK`/`PAD `/`FLLR` content (FM-144/153), `LIST INFO`, `bext`, `iXML`, `axml`, `_PMX` and AIFF text chunks as metadata, `id3 ` chunks walked; the sample data counted once in 1 MiB windows |
+| MP3, MP2, AAC (ADTS) | `mpeg_audio.rs`, `id3.rs`, `audio.rs` | ID3v2 tags (2.2–2.4: synchsafe sizes, unsynchronisation, extended header, the iTunes size bug) with text frames as metadata, `APIC`/`GEOB` payloads checked as files, `PRIV` owners, unknown frame ids, padding; ID3v1, APEv2 (pictures checked as files), Lyrics3 v1/v2 and appended ID3v2 at the end; the frame chain by header lengths: gaps (FM-147), data after the last frame (FM-010…013), header bits (FM-148), reserved bitrate or sample rate (FM-090), a cut last frame (FM-023) |
+| FLAC | `flac.rs` | metadata blocks: STREAMINFO (FM-090), PADDING (FM-144/153), APPLICATION ids against the IANA registry and reserved block types (FM-145), Vorbis comments as metadata, PICTURE payloads checked as files; then every frame walked to its end (header CRC-8, subframes and Rice-coded residual by length only, CRC-16): gaps (FM-147), damaged frames (FM-022), data after the end |
+| Ogg | `ogg.rs` | every page (pattern, version, CRC-32 → FM-022, segment table), logical streams and their codecs (Opus, Vorbis, FLAC, Speex, Theora, Skeleton, …): two audio streams at once, or audio and an unknown stream (FM-146), chained streams (FM-154, info), OpusTags and Vorbis comments as metadata, OpusTags padding with an even first byte (FM-144/153), an OpusHead no encoder writes (FM-090), bytes between pages (FM-147) and after the last page |
+| M4A | `bmff.rs` | the MP4 box walk, iTunes `ilst` text as metadata |
+
+**Raw PCM bytes** (owner decision 1): the `data`/`SSND` chunk of integer PCM is counted, never
+decoded. Thresholds are **provisional** (`formats::pcm::Thresholds`) until measured on a clean
+corpus:
+
+| Rule | Signal | Provisional condition |
+|---|---|---|
+| FM-140 high | `audio:data-base64` | ≥ 99.9 % of ≥ 4 KiB of sample data in `[A-Za-z0-9+/=\r\n]` (any codec in a WAV/AIFF) |
+| FM-141 medium | `audio:deepsound` | a 104-byte window whose low nibbles of every second byte give `DSCF`, mode 2/4/8, encryption 0/1 |
+| FM-142 low | `audio:data-noise` | entropy of the high bytes of 16–32-bit samples ≥ 7.98 bits/byte over ≥ 1 MiB |
+| FM-143 medium | `audio:lsb-plane` | 24/32-bit: bits 1–7 of the low byte zero in ≥ 99.9 % of ≥ 65,536 samples while bit 0 is set in 20–80 % of them; or ≥ 1 s of samples that are only 0 and +1 with 20–80 % of +1 |
+
+The other new rules: FM-144 (medium) filler with > 64 bytes of entropy > 6 bits/byte, FM-153 (low)
+other non-zero filler, FM-145 (low) unknown blocks, FM-146 (medium) second stream, FM-147
+(medium) > 1 KiB of non-zero data between frames or pages, or any gap that starts like a file,
+FM-148 (medium) private/copyright/original bit changing more than twice, or reserved emphasis,
+FM-154 (info) chained Ogg. FM-149…152 are reserved for the next slice (MP3 ancillary data, LAME
+CRC, risky codecs, exploit configurations). `filia check` shows FM-140…143 in the *bitstream* row
+(with WAV/AIFF as its types), the rest in *structure*.
+
+**Calibration.** `cargo run --release -p filia-inspect --example audio-stats -- FOLDER > stats.tsv`
+prints, per audio file, the numbers the thresholds decide on and the rules that fired, and the
+hit count per rule (TESTING.md JB6). Gate: 0 hits on ≥ 30,000 clean files before a rule stays
+above info.
+
+**Measured so far (23 Dec 2026, false-alarm sanity, small).** 22 files written by ffmpeg 9.1,
+LAME 4.0 and flac 1.5 (WAV 16/24-bit/float, RF64, AIFF, MP3 CBR/VBR/22 kHz mono, MP2, FLAC,
+Opus, Vorbis, FLAC-in-Ogg, M4A, ADTS, white and pink noise) and 72 audio files found on the
+development machine (freedesktop and Windows-98 system sounds, Home Assistant, Android SDK, scipy
+and steghide test data): **0 hits of FM-140…154**. The only hits were on scipy's deliberately
+malformed test WAVs (FM-023 cut off ×3, FM-090 inconsistent `fmt` ×1, all correct). steghide's
+stego WAVs raise nothing, as expected: steghide changes samples only (stegseek in the sandbox,
+owner decision 5).
+
+**Not done in this slice** (the plan's A2–A4 rest): MP3 side info, ancillary data and the
+LAME/Xing tag (FM-149, FM-150), MP3 and ADTS CRC-16, the bandwidth facts and MP3Stego features
+for `filia features`, M4A/ALAC/APAC/E-AC-3 codec configurations (FM-151, FM-152), iTunes privacy
+atoms (`apID`, `ownr`), `METADATA_BLOCK_PICTURE` decoded from Vorbis comments, Matroska audio
+(waits for the EBML walk), walks of AMR/CAF/APE/AU/ASF (coverage `partial` with a reason until
+then), cargo-fuzz targets (a 9,000-file mutation test covers the walks for now), and positives of
+the DeepSound format from our own Rust generator (no Windows tools, AGENTS rule 12; FM-141 is
+tested on the header layout for now).
