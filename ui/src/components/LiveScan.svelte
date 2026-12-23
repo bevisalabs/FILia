@@ -145,7 +145,7 @@
     <section data-testid="live-duplicates">
       <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-zinc-500">Duplicates found</h2>
       {#if s.duplicates}
-        {@const d = s.duplicates}
+        {const d = $derived(s.duplicates)}
         <div class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
           <p class="px-4 py-3 text-sm" data-testid="live-duplicates-summary">
             <strong class="tabular-nums">{num(d.full_groups)}</strong> identical groups · <strong class="tabular-nums">{bytes(d.reclaimable_bytes)}</strong> reclaimable ·

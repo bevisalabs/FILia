@@ -115,7 +115,7 @@
     <div bind:this={scroller} class="neon-scroll flex min-w-0 flex-[999_1_560px] flex-col gap-3 overflow-y-auto pr-1.5"
       style="height: max(480px, calc(100vh - 300px))" tabindex="0" role="region" aria-label={label} data-testid="set-scroll">
       {#each folders as f (f.folder.id)}
-        {@const hit = f.files.some((t) => lit(t))}
+        {const hit = $derived(f.files.some((t) => lit(t)))}
         <section class="flex flex-none flex-col gap-2.5 rounded-xl border p-4" style="background:var(--n-panel); border-color:{hit ? 'var(--n-line2)' : 'var(--n-line)'}" data-testid="set-folder">
           <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <div class="min-w-0 font-mono text-sm text-[var(--n-strong)]">{rel(f.folder.path)}</div>
@@ -124,7 +124,7 @@
           {@render header?.(f)}
           <div class="grid gap-1.5" style="grid-template-columns: repeat(auto-fill, minmax(34px, 1fr))">
             {#each f.files as t (t.id)}
-              {@const l = look(t)}
+              {const l = $derived(look(t))}
               <button class="relative aspect-square min-h-[34px] overflow-hidden rounded-[5px] p-0 font-mono text-[11px] font-semibold" style={l.style}
                 onclick={() => pick(t)} aria-pressed={selKey === t.key} aria-label={tileLabel(t)} title={tileLabel(t)} data-key={t.key}>
                 {#if l.fill}<span class="absolute inset-x-0 bottom-0" style="height:{l.fill}%; background:var(--t-trunc)"></span>{/if}
