@@ -23,7 +23,13 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 [ "$(uname -s)" = Linux ] && ok "Linux $(uname -r)" || bad "not Linux: the sandbox is Linux-only"
 [ "$(uname -m)" = x86_64 ] && ok "x86_64" || warn "$(uname -m): only x86_64 is tested"
+# the kvm line of /etc/subgid (USER:<kvm gid>:1): the VM uids then hold group kvm themselves
+# (vmlib.sh), so the caller needs no access to /dev/kvm (and is better not in group kvm)
+kg=$(getent group kvm | cut -d: -f3)
+kvmline=0; [ -n "$kg" ] && awk -F: -v u="$(id -un)" -v i="$(id -u)" -v g="$kg" '($1==u||$1==i) && $2==g {f=1} END {exit !f}' /etc/subgid 2>/dev/null && kvmline=1
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ok "/dev/kvm usable by this process"
+elif [ -e /dev/kvm ] && [ $kvmline = 1 ] && [ "$(stat -c %G /dev/kvm)" = kvm ] && [ "$(stat -c %a /dev/kvm | cut -c2)" = 6 ]; then
+  ok "/dev/kvm $(stat -c %a /dev/kvm) group kvm: only the VM uids open it (kvm line in /etc/subgid); $(id -un) cannot, as intended"
 elif [ -e /dev/kvm ] && id -Gn | tr ' ' '\n' | grep -qx kvm; then bad "/dev/kvm not usable although in group kvm"
 elif [ -e /dev/kvm ] && getent group kvm | cut -d: -f4 | tr ',' '\n' | grep -qx "$(id -un)"; then bad "/dev/kvm: $(id -un) was added to group kvm, but this session started before: log in anew"
 else bad "/dev/kvm missing or not usable (firmware VT-x/AMD-V, kvm module, group kvm)"; fi
@@ -37,7 +43,11 @@ for m in kvm_intel kvm_amd; do
   [ -r "$f" ] && case $(cat "$f") in Y|1) warn "$m nested=on: guests could start their own VMs (set $m.nested=0)";; *) ok "$m nested=off";; esac
 done
 extra=$(id -Gn | tr ' ' '\n' | grep -vxE "$(id -gn)|kvm" | tr '\n' ' ')
-[ -z "$extra" ] && ok "user $(id -un): groups $(id -Gn)" || warn "user $(id -un) is also in: $extra- every QEMU inherits them; run FILia as a user in group kvm only"
+if [ -z "$extra" ]; then ok "user $(id -un): groups $(id -Gn)"
+elif [ $kvmline = 1 ]; then
+  # the VM processes drop them (vmlib.sh: --groups=kvm); FILia itself and its parsers still hold them
+  warn "user $(id -un) is also in: $extra- the VMs do not inherit them (kvm line), but FILia itself runs with them; run it as a user without them"
+else warn "user $(id -un) is also in: $extra- every QEMU inherits them; add the kvm line to /etc/subgid (setup-analysis-host.sh), or run FILia as a user in group kvm only"; fi
 for t in qemu-system-x86_64 bwrap mkfs.ext4 sha256sum timeout tar python3 unshare setpriv newuidmap newgidmap tcpdump setfacl debugfs; do
   have "$t" && ok "$t: $(command -v "$t")" || bad "$t missing"
 done
@@ -46,8 +56,7 @@ have bwrap && ok "bubblewrap $(bwrap --version | cut -d' ' -f2)"
 v=$(mkfs.ext4 -V 2>&1 | head -1 | sed -n 's/^mke2fs \([0-9.]*\).*/\1/p')
 [ -n "$v" ] && [ "$(printf '%s\n1.47.1\n' "$v" | sort -V | head -1)" = 1.47.1 ] && ok "e2fsprogs $v (can also bundle images)" || ok "e2fsprogs ${v:-?} (enough here; bundling an image needs >= 1.47.1)"
 systemd-run --user --scope --quiet true 2>/dev/null && ok "systemd user scopes (memory, task and CPU caps per VM)" || warn "no systemd user scope: VMs run without memory/task/CPU caps (LIMITS=0)"
-kg=$(getent group kvm | cut -d: -f3)
-if [ -n "$kg" ] && awk -F: -v u="$(id -un)" -v i="$(id -u)" -v g="$kg" '($1==u||$1==i) && $2==g {f=1} END {exit !f}' /etc/subgid 2>/dev/null; then
+if [ $kvmline = 1 ]; then
   ok "/etc/subgid maps group kvm ($kg): VM processes hold only kvm, none of the caller's groups"
 elif [ "$(stat -c %a /dev/kvm 2>/dev/null | cut -c3)" = 6 ]; then
   ok "/etc/subgid has no kvm line, but /dev/kvm is open to all: VM processes hold no group at all (vmlib.sh)"

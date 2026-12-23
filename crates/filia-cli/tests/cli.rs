@@ -1814,3 +1814,29 @@ fn check_refuses_folders_and_a_work_folder_in_a_scanned_tree() {
         String::from_utf8_lossy(&o.stderr)
     );
 }
+
+/// `filia sandbox baseline --android` without a folder (the documented default folder) gets
+/// past the argument parser: it was refused with "a value is required" (22 Dec 2026). Here it
+/// stops at the missing sub-bundles of an empty data folder, as it should.
+#[test]
+fn sandbox_baseline_android_takes_no_folder() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [&["--android"][..], &["--android", "."][..]] {
+        let o = filia()
+            .env("FILIA_HOME", home.path())
+            .args([
+                "sandbox",
+                "baseline",
+                "--no-config",
+                "--set",
+                "sandbox.engine=\"vm\"",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        let e = stderr(&o);
+        assert!(!o.status.success());
+        assert!(!e.contains("a value is required"), "{e}");
+        assert!(!e.contains("unexpected argument"), "{e}");
+    }
+}
