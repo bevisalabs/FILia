@@ -81,7 +81,7 @@ section wins and the other one is out of date. The test plan for all of it is
 The benefit of the sandbox, the bitstream checks, YARA and every model over the static rules has
 not been measured on real samples. The evaluation corpus (TESTING.md part G, filia-detect-train)
 decides what stays. The VM sandbox has run on a nested test host only (TESTING.md part CV);
-the Android guest has not run end to end through `filia`; Kata Containers, its VM cache and
+the Android guest has run end to end through `filia` once, on that host (23 Dec 2026); Kata Containers, its VM cache and
 HDD-scale scans have not run yet (TESTING.md parts C, D and E).
 
 **Android guests, Phase A (18 Dec 2026): go for Phase B (owner, 18 Dec 2026).** Stock AOSP

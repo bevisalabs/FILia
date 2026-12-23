@@ -362,7 +362,7 @@ start() {
   fi
   # boot completed = sys.boot_completed over the console (no Cuttlefish kernel-log monitor)
   i=0
-  until [ "$(timeout 10 "$0" sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n ')" = 1 ]; do
+  until [ "$(CON_TIMEOUT=8 timeout 10 "$0" sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n ')" = 1 ]; do
     kill -0 "$(cat "$RUN/qemu.pid")" 2>/dev/null || { echo "QEMU exited:" >&2; cat -v "$W/qemu.out" >&2; exit 1; }
     i=$((i + 1)); [ $i -gt $((BOOT_TIMEOUT / 2)) ] && { echo "boot timeout" >&2; exit 1; }
     sleep 2
@@ -387,7 +387,11 @@ start() {
 sh_() {
   # the console parser reads guest output: jailed like the other helpers when a jail is set up
   local j=(); [ "$JAIL" = 1 ] && [ -f "$RUN/deny.bpf" ] && j=(helper)
-  "${j[@]}" python3 -I - "$H/console.sock" "$*" <<'PY'
+  # CON_TIMEOUT: the client's own deadline (s). It must be its own: a timeout around "$0" sh ends
+  # only the calling shell, the jailed client (its helper chain) lived on with the console and the
+  # caller's pipe, and the boot poll waited 10 min for a command sent before the console shell
+  # was up (first end-to-end run through filia, 22 Dec 2026)
+  "${j[@]}" python3 -I - "$H/console.sock" "$*" "${CON_TIMEOUT:-600}" <<'PY'
 import re, socket, sys, time, uuid
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(1)
 tag = uuid.uuid4().hex[:8]
@@ -404,7 +408,8 @@ s.sendall(f"\necho B{tag}E; su 0 sh -c '{env}{cmd}' 2>&1; r=$?; echo; echo E{tag
 # every read). A command that prints more is cut and reported, never silently.
 LIMIT = 16 << 20
 buf = b""; t = time.time(); end = None; txt = ""
-while time.time() - t < 600:
+limit = float(sys.argv[3]) if len(sys.argv) > 3 else 600
+while time.time() - t < limit:
     try:
         d = s.recv(65536)
     except socket.timeout:
