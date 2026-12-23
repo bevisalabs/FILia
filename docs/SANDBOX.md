@@ -448,7 +448,8 @@ SHA-256 checked on 18 Dec 2026):
 Not in this step: PixelSeal and ChunkySeal (MIT, but they need the `videoseal` package and
 1.2 GiB checkpoints), Watermark Anything (needs its repository code, torchvision and timm; the
 `wam_coco.pth` weights are CC-BY-NC), AudioSeal (audio later), InvisMark (its checkpoint is
-behind a OneDrive folder link, no licence stated, no direct download: not added). No
+behind a OneDrive folder link, no direct download: not added; its missing weights licence would
+only put it on [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md)). No
 `steganalysis` or `yara-rules` entry is listed yet; the type menu shows only types with entries.
 
 **The commands**, from nothing to a result:
@@ -565,7 +566,7 @@ files): build the image with `docker build` from `vm/` as `bundle-image.sh` does
 * `strace` can be noticed by malware. A host-side monitor (gVisor's own syscall log, or eBPF with
   Tetragon/Tracee, both need root) is the stronger option.
 * Media files: ImageMagick, ffmpeg/ffprobe, ExifTool and djpeg are in (above). Still open:
-  gdk-pixbuf and Ghostscript (AGPL: licence check first), recorded reads with read canaries (file
+  gdk-pixbuf and Ghostscript (AGPL: listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md)), recorded reads with read canaries (file
   disclosure is the main media attack), and a baseline of normal reads and programs per tool
   (measured on files the static checks found clean). Running every media file, also clean ones,
   is `select = "all"`; worth it once VMs are in place.
