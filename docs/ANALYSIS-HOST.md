@@ -11,8 +11,8 @@ reviewed shell scripts in `crates/filia-sandbox/vm/` (and `android-spike/` for t
 `filia` carries them in its binary and drives them (`filia scan` phase 5, `filia sandbox
 build|install|activate|baseline|check|open|run|scripts`). Their port to Rust (section 9) follows.
 The guest images are built on an online bundle host and installed on the offline analysis host
-(section 2). The Android guest is integrated but **has not run end to end through `filia`**
-(it needs an x86-64-v3 CPU; help testing it is welcome).
+(section 2). The Android guest is integrated and has run end to end through `filia` once, on a nested
+x86-64-v3 development host (23 Dec 2026; it needs an x86-64-v3 CPU; more hosts are welcome).
 
 This page is the single list of what an analysis host needs, so that the setup can be repeated
 on any machine.
@@ -726,9 +726,8 @@ For the Rust backend and sensor v2:
 | Windows guests | later; q35 + OVMF and libguestfs (research report, step 12) |
 
 Open after the integration into `filia` (22 Dec 2026): the Android path through `filia`
-(`android-run.sh` driven by `filia_sandbox::vm`) has not run end to end (tested with unit tests,
-`android-items.py` on synthetic input and a recorded result; the development host has no
-x86-64-v3 CPU); one Android run at a time (one run folder and sink slot per host: parallel phones
+(`android-run.sh` driven by `filia_sandbox::vm`) ran end to end on 23 Dec 2026 (nested
+x86-64-v3 host; report section 19 of docs/research/Android Phase A spike 2026-12-18.md); one Android run at a time (one run folder and sink slot per host: parallel phones
 need `RUN`, `SLOT` and a sink slot per run, and `android-items.py`'s `s0` tag made a parameter);
 the baseline's noise on `open` (Chromium's profile: a few random names per run, now FM-109 info
 when they stay in `/tmp`; learning with `REPEAT` 3+ and more samples reduces the rest); the

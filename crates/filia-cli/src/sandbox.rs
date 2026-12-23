@@ -99,8 +99,10 @@ struct BaselineArgs {
     repeat: u32,
     /// The phone's baselines, from the benign files in DIR (default
     /// ~/.local/share/filia/android-samples), for the activated snapshot.
-    #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = "")]
-    android: Option<PathBuf>,
+    /// (`--android` alone: the default folder; an empty default_missing_value was refused by
+    /// the path parser, "a value is required", 22 Dec 2026.)
+    #[arg(long, value_name = "DIR", num_args = 0..=1)]
+    android: Option<Option<PathBuf>>,
 }
 
 #[derive(clap::Args)]
@@ -747,10 +749,9 @@ fn baseline(a: BaselineArgs) -> Result<()> {
     let repeat = a.repeat.max(1).to_string();
     if let Some(samples) = &a.android {
         let android = newest_android(&data, None)?;
-        let samples = if samples.as_os_str().is_empty() {
-            data.join("android-samples")
-        } else {
-            std::path::absolute(samples)?
+        let samples = match samples {
+            None => data.join("android-samples"),
+            Some(d) => std::path::absolute(d)?,
         };
         let ram = ram_folder();
         let bl = data.join("android-baseline");

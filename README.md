@@ -37,7 +37,7 @@ evaluation).
 **Status: early and experimental: expect rough edges.** Solid: the name and structure checks,
 PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux, macOS and
 Windows). Prototype: the VM sandbox (tested on one nested-KVM development host). Experimental:
-the Android guest (integrated, **not yet run end to end**). Every level below is identification
+the Android guest (integrated; run end to end once, on a nested x86-64-v3 test host). Every level below is identification
 only: FILia changes none of your files and sends nothing anywhere.
 
 **1. Five minutes, any OS: your own files.** Download the binary for your system from the
@@ -76,7 +76,7 @@ baseline, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
 **3. Experimental extras: help us test them.**
 * **Android guest**: a stock Android phone opens each file too. Needs an x86-64-v3 CPU (Intel
   Haswell, AMD Zen or newer), 32 GB RAM, `setup-analysis-host.sh --android` and
-  `--set 'sandbox.guests=["linux","android"]'`; it has not run end to end through `filia` yet.
+  `--set 'sandbox.guests=["linux","android"]'`; it has run end to end through `filia` on one nested test host (23 Dec 2026).
   Reports of either outcome are very welcome.
 * **Models and watermark decoders**: third-party detectors you fetch yourself with
   `filia models bundle` and install offline

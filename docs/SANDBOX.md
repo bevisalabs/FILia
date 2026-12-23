@@ -95,8 +95,9 @@ With `engine = "vm"`:
   containers' only. A custom command (`open -- COMMAND`) needs a container engine.
 
 **Tested** on 22 Dec 2026 on the nested development host (Linux path end to end: see the PR and
-TESTING.md part CV). The Android path is tested with unit tests and recorded result files only:
-it has not run end to end through `filia` (the development host's CPU is not x86-64-v3).
+TESTING.md part CV). The Android path ran end to end through `filia` on 23 Dec 2026 (nested x86-64-v3 host:
+build, install, activate, both baselines, check, open, scan with phase 5; report section 19 of
+docs/research/Android Phase A spike 2026-12-18.md).
 
 ## The container back end
 

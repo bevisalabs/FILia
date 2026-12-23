@@ -7,10 +7,14 @@ set -u
 cd /sandbox/out || exit 1
 mkdir -p b && cd b
 ff() { ffmpeg -nostdin -v error -y "$@"; }
-ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -pix_fmt yuv420p video.mp4
-ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 video.mkv
-ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -c:v libvpx-vp9 video.webm
-ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -c:v mpeg4 video.avi
+# videos with sound, as real ones have: a viewer playing one tries the audio servers (JACK,
+# PulseAudio) and Chromium starts its audio process; without sound in the baseline that was
+# FM-102/FM-105/FM-110 on every benign video with sound (first run through filia, 22 Dec 2026)
+A="-f lavfi -i sine=frequency=440:duration=1"
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 $A -pix_fmt yuv420p -shortest video.mp4
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 $A -shortest video.mkv
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 $A -c:v libvpx-vp9 -c:a libopus -shortest video.webm
+ff -f lavfi -i testsrc=duration=1:size=320x240:rate=10 $A -c:v mpeg4 -shortest video.avi
 ff -f lavfi -i sine=frequency=440:duration=1 audio.mp3
 ff -f lavfi -i sine=frequency=440:duration=1 audio.wav
 ff -f lavfi -i sine=frequency=440:duration=1 audio.flac
