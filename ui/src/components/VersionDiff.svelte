@@ -169,8 +169,8 @@
     {#if mapError}<Loading error={mapError} />{/if}
     <div class="space-y-2.5">
       {#each [ref, ...others] as o (o.v.idx)}
-        {@const isRef = o === ref}
-        {@const map = maps[o.v.idx]}
+        {const isRef = $derived(o === ref)}
+        {const map = $derived(maps[o.v.idx])}
         <div class="rounded-xl border p-3.5" style="background:var(--n-panel);border-color:{sel?.idx === o.v.idx ? 'var(--n-line2)' : 'var(--n-line)'}" data-testid="version-row">
           <div class="flex flex-wrap justify-between gap-2 text-sm">
             <span class="font-mono text-[var(--n-strong)]"><span class="text-[var(--n-dim)]">Version {o.v.idx + 1} · </span>{rel(o.file.path)}</span>
@@ -188,7 +188,7 @@
                 {:else if isRef}
                   <span class="h-8 w-8 rounded-[5px]" style={TILE[t.kind]}></span>
                 {:else}
-                  {@const on = sel?.idx === o.v.idx && Math.floor((hex?.diff ?? sel.from) / block) === t.i}
+                  {const on = $derived(sel?.idx === o.v.idx && Math.floor((hex?.diff ?? sel.from) / block) === t.i)}
                   <button class="relative h-8 w-8 overflow-hidden rounded-[5px] p-0 font-mono text-[10px]"
                     style="{TILE[t.kind]};{on ? 'box-shadow:0 0 0 2px var(--n-accent),0 0 14px var(--t-glow)' : ''}"
                     onclick={() => open(o, t.i * block)} aria-label="Version {o.v.idx + 1}, block {t.i} at {hx(t.i * block)}: {WORD[t.kind as Kind]}"
@@ -238,12 +238,12 @@
                 <div class="grid min-w-[1180px] gap-x-4 rounded px-2 py-0.5" style="{COLS};{r.diff ? 'background:var(--t-other-bg)' : ''}" data-testid="hex-row">
                   <span class="text-[var(--n-dim)]">{r.off.toString(16).padStart(8, "0")}</span>
                   {#each [r.a, r.b] as side, s (s)}
-                    <span class="flex gap-x-1.5" class:pl-6={s === 1}>
+                    <span class={["flex gap-x-1.5", { "pl-6": s === 1 }]}>
                       {#each side as byte, k (k)}
                         <span class="rounded-sm px-px" style={r.d[k] ? "background:var(--t-other-line);color:var(--n-bg)" : byte === null ? "opacity:.35" : ""}>{byte ?? "··"}</span>
                       {/each}
                     </span>
-                    <span class="whitespace-pre" data-testid="hex-ascii">{#each side as byte, k (k)}{@const t = ascii(byte)}<span style={r.d[k] && byte !== null ? "background:var(--t-other-line);color:var(--n-bg)" : t.printable ? "color:var(--n-strong)" : "color:var(--n-dim)"}>{t.ch}</span>{/each}</span>
+                    <span class="whitespace-pre" data-testid="hex-ascii">{#each side as byte, k (k)}{const t = $derived(ascii(byte))}<span style={r.d[k] && byte !== null ? "background:var(--t-other-line);color:var(--n-bg)" : t.printable ? "color:var(--n-strong)" : "color:var(--n-dim)"}>{t.ch}</span>{/each}</span>
                   {/each}
                 </div>
               {/if}

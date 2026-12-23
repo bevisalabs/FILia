@@ -137,7 +137,7 @@
         </thead>
         <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800">
           {#each items as f (f.id)}
-            {@const canShow = source.mode === "server" && (f.has_evidence || f.offset !== null)}
+            {const canShow = $derived(source.mode === "server" && (f.has_evidence || f.offset !== null))}
             <tr data-testid="finding" data-rule={f.rule} data-severity={f.severity}>
               <td class="px-4 py-2 align-top text-xs font-semibold uppercase text-zinc-700 dark:text-zinc-300"><span aria-hidden="true" style="color:{SEV[f.severity].color}">{SEV[f.severity].icon}</span> {SEV[f.severity].label}</td>
               <td class="max-w-0 px-4 py-2">

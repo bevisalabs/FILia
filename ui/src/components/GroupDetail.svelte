@@ -67,7 +67,7 @@
   {:else if !data}
     <Loading {error} />
   {:else}
-    {@const g = data.detail.group}
+    {const g = $derived(data.detail.group)}
     <div class="flex flex-wrap items-center gap-3">
       <h1 class="text-2xl font-bold text-zinc-900 dark:text-zinc-50">{g.kind === "partial" ? "Partial match" : g.kind === "full" ? "Identical files" : "Hardlinks"}</h1>
       <KindBadge kind={g.kind} />
@@ -101,7 +101,7 @@
             </div>
             <ul class="mt-2 space-y-0.5">
               {#each v.files as fid (fid)}
-                {@const f = byId.get(fid)}
+                {const f = $derived(byId.get(fid))}
                 {#if f}<li class="truncate font-mono text-xs text-zinc-700 dark:text-zinc-300" title={f.path}>{relative(f.path, overview.roots)}</li>{/if}
               {/each}
             </ul>
