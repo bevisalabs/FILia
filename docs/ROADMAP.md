@@ -55,7 +55,7 @@ design, and the training plan.
 | `--verify` | Byte-wise check of full MD5 matches (MD5 collisions can be built on purpose) |
 | Exports | `export --csv`, `filia verify report.filia`, `filia models verify` |
 | Extras | Recursive folder trees, more hashers, similar-image stage |
-| Licence follow-ups | `THIRD-PARTY-NOTICES` in release archives; a "Source" link in the web page for AGPL section 13; legal review of `CLA.md` before outside contributions are merged |
+| Licence follow-ups | `THIRD-PARTY-NOTICES` in release archives; a "Source" link in the web page for AGPL section 13; legal review of `CLA.md` before outside contributions are merged; before a hosted or paid service, work through every row of [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) (keep it current with every new component) |
 | systemd unit | Add `PrivateNetwork=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `MemoryMax=`, `TasksMax=`, `PrivateTmp=yes` |
 | macOS and Windows | Scan only (decision); the sandbox commands must fail with a clear message there (TESTING.md I3) |
 | Sandbox guest distributions | The VM sandbox's guests are Arch Linux, pinned to an Arch Linux Archive date. A Debian recipe is produced **only on request** (owner, 18 Dec 2026); Android (stock AOSP): Phase A done 18 Dec 2026 (go); Phase B is the **Android sub-bundle** that prepares a pinned Cuttlefish prebuilt (encryption off proven, no AOSP source build); plan in `docs/research/Android integration plan.md` |
@@ -85,9 +85,9 @@ design, and the training plan.
 | Release gates | Scripts report recall at 1e-3; the gate is 1e-4. Splits are random rows (only M6 groups by source). No time split, no rules-alone baseline column |
 | `gen/` and `eval/matrix.py` | Not written yet |
 | Steganography and AWS | M6 has the only complete pipeline although the plan ranks it last; steganography is optional and off by default. Compare Aletheia with M6 before more GPU spend |
-| Weights licence | Default build on permissive and generated data only; "full builds" on NC/ND data are never published (decide after comparing both) |
+| Weights licence | Default build (the one for a hosted or paid service) on permissive and generated data; "full builds" on NC/ND data may be trained, tested and integrated, and are listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) (whether to publish them: decide after comparing both) |
 | Data sources | Kaggle ALASKA2 rules unread; VirusShare and VirusTotal need an access request |
-| Model manifest | Licence review of each candidate before it enters FILia's `models.toml` |
+| Model manifest | Record source, SHA-256, licence and `licence_class` of each candidate in FILia's `models.toml`; restrictive ones go into [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md), they are not kept out |
 | Where data lives | Local disk or one S3 bucket in the training region (proposal in AWS-TRAINING.md), and who runs the GPU jobs |
 
 ## 3. Questions for the owner

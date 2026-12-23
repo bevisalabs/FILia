@@ -118,8 +118,8 @@ files only, never the default image, never for scans).
 | Hostile pixel values against numpy, OpenCV, PyTorch | Single-use analysis guest without a network card; fixed types and ranges; one process per tool |
 | Hostile model files (pickle, ONNX path traversal, custom operators) | No model is loaded on the host; ONNX and safetensors preferred; pickles only in the guest; hashes pinned to the vendor's file; no custom operators |
 | Resource exhaustion (pixel bombs, endless video) | Streaming decode; guards on time, memory, disk and host temp space, each a finding; declared-pixels-to-size ratio reported |
-| Supply chain of the tools | Archive date and base image pinned; PyPI and GitHub sources pinned by SHA-256; licence review per entry; image built by the user |
-| Licence traps | Non-commercial and unlicensed entries only user-fetched, marked, excluded from paid or hosted services |
+| Supply chain of the tools | Archive date and base image pinned; PyPI and GitHub sources pinned by SHA-256; licence recorded per entry; image built by the user |
+| Licence traps | Non-commercial and unlicensed entries only user-fetched and marked; listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) and kept out of a paid or hosted service, never out of testing (AGENTS rule 11) |
 | Privacy | Nothing leaves the machine; FRAW deleted after the run unless kept on opt-in; a payload can itself be personal data, so it is shown locally, marked private, and can be left out of an export |
 
 **Phase Q accepts one gap**: decoding and analysis share one guest, so a decoder exploit could also

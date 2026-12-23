@@ -35,6 +35,7 @@ section wins and the other one is out of date. The test plan for all of it is
 | **No size limits** | No file is skipped or cut because of its size. Checks stream through the whole file; guards are time per file, memory per structure and temporary disk per file, and a guard that stops a check is a finding |
 | **Never skip compressed formats** | Every archive and compressed file gets its own container warning. A check that could not look inside is a finding of at least medium, never silence. The sandbox (phase 5) opens what FILia's own code cannot |
 | **Identification only** | FILia never modifies, moves or deletes scanned files; it writes only its own result file. Two exceptions, off by default (owner, 18 Dec 2026): a clean re-encoded copy written by the host from validated FRAW into FILia's own output folder (never into a scanned tree), and FRAW kept as training data on explicit user opt-in |
+| **Licences never block** | Any third-party tool, library, model, weight file or dataset may be tested, evaluated and integrated whatever its licence; nothing is refused, deferred or rewritten "clean room" because of a licence. The licence is recorded where the component is used, and a component that is a problem for a hosted or paid service is listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) with what to do before such a service (owner, 23 Dec 2026; AGENTS rule 11). Not shipping third-party models, rule sets and binaries stays a rule of its own |
 
 ### 0.2 Decisions
 
@@ -69,7 +70,7 @@ section wins and the other one is out of date. The test plan for all of it is
 | Pixel stage: clean copy and kept FRAW | Allowed as exceptions to "identification only", both off by default: the **host** writes a clean re-encoded copy from validated FRAW into FILia's own output folder, never into a scanned tree and never replacing the original; FRAW is kept as training data only on **explicit user opt-in** (owner, 18 Dec 2026; AGENTS rule 7) |
 | Watermark findings | **Neutral information** while only the presence of a watermark is known; once a payload is decoded it is **rated by what it reveals**, and it goes into the **privacy section** when it can identify the sender or the recipient. FILia never resolves a payload or a soft binding at a vendor (owner, 18 Dec 2026) |
 | Pixel stage: audio | **Audio is in scope now**: AudioSeal and the audio tracks of videos, through the same stage (owner, 18 Dec 2026; AGENTS rule 8) |
-| Non-commercial and unclear weights | Allowed only as **optional entries the user fetches** through `filia models bundle` (licence shown and accepted by the user, never shipped), each **marked** non-commercial or unclear in the manifest and **excluded from any paid or hosted service** until cleared (owner, 18 Dec 2026) |
+| Non-commercial and unclear weights | Allowed as **optional entries the user fetches** through `filia models bundle` (licence shown and accepted by the user, never shipped), each **marked** non-commercial or unclear in the manifest, and **listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md)**: kept out of a paid or hosted service until replaced or licensed, never kept out of testing or integration (owner, 18 and 23 Dec 2026) |
 | Vulnerable test image | A **test-only** sandbox image with an old vulnerable libwebp may be built to see a real exploit trigger, **only for public proof-of-concept files**, run only in the sandbox, never the default image and never used for scans (owner, 18 Dec 2026) |
 | Platform tests and contributed data | FILia does not make the platform test uploads itself: a contributed test list ([PLATFORM-TESTS.md](PLATFORM-TESTS.md)); results and training data come back through an opt-in, anonymous contribution path ([CONTRIBUTING-DATA.md](CONTRIBUTING-DATA.md), planned) (owner, 18 Dec 2026) |
 | Training | Models are trained and evaluated in **filia-detect-train** on features from `filia features` (the same Rust code FILia runs), against the rules-alone baseline |
@@ -963,7 +964,12 @@ is free to run and license the code under other terms.
 * **Not distributed, so not affected:** the sandbox image is built by the user from Ubuntu
   packages (`unrar` is non-free, Ghostscript is AGPL; neither is shipped by FILia), and
   third-party models and YARA rule sets come only through the user's own bundle. Models trained
-  on non-commercial data are never published by the project (filia-detect-train, PLAN.md).
+  on non-commercial data are not part of the default build (filia-detect-train, PLAN.md).
+* **Components that are a problem for a hosted or paid service** (non-commercial or unlicensed
+  weights and data, AGPL and GPL programs, unRAR, codec patents, the Android prebuilts, …) are
+  listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) with what has to happen
+  before such a service. A licence never blocks testing or integrating a component (section 0.1,
+  owner 23 Dec 2026).
 
 ---
 
@@ -1011,8 +1017,8 @@ there (YARA sets come through the user's bundle; FM-080 reports their matches).
 ### 16.2 filia-detect-train: models and evaluation
 
 [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) prepares data, trains and
-**evaluates** the optional models, and owns the licence review of every entry of
-`crates/filia-models/models.toml`. Nothing there runs inside FILia.
+**evaluates** the optional models, and records source, SHA-256 and licence of every entry of
+`crates/filia-models/models.toml` (a record, not a gate: section 0.1, "Licences never block"). Nothing there runs inside FILia.
 
 ```
 data manifests (URL, SHA-256, licence) + generators

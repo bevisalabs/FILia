@@ -294,7 +294,8 @@ access: it shows each entry's licence and records the acceptance, downloads from
 source only, checks the pinned SHA-256 and writes a tar. `filia models install` on the scanning
 machine checks every file again and records what it installed (`installed.toml`); scans only use
 files that still match it. The list is `crates/filia-models/models.toml`, compiled in, and is
-maintained with the licence review in FILia-detect-train. Role `yara-rules`: YARA rule sets
+maintained in FILia-detect-train, which records each entry's licence (restrictive ones are
+listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md), not left out). Role `yara-rules`: YARA rule sets
 (`.yar`, or a ZIP of them) compiled by yara-x at start and run on every file and every file
 inside it (scanned from disk when it is one, otherwise in memory); each matching rule is
 FM-080 (medium), naming the rule and the rule set. Magika (stage 1) will come the same way.

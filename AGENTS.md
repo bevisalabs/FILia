@@ -73,6 +73,14 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    attacker-controlled string (file names, archive member names, metadata, sandbox output)
    goes through the escaping helper (`visible()`) before it reaches a terminal; the UI never
    uses `{@html}`.
+11. **Licences never block testing or integrating** (owner, 23 Dec 2026). Any third-party tool,
+   library, model, weight file or dataset may be tested, evaluated and integrated, whatever its
+   licence (GPL, AGPL, non-commercial, unlicensed, proprietary freeware). Do not refuse, defer or
+   rewrite ("clean room") work because of a licence. Instead, record the licence where the
+   component is used (manifest, recipe, model card) and, if it is a problem for a hosted or paid
+   service, add a row to [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md) in the
+   same change. This rule governs FILia-detect and filia-detect-train too. Rule 2 (never ship
+   third-party models, rule sets or binaries) still applies.
 
 ## Build
 
@@ -140,9 +148,11 @@ Re-run only what failed while you fix it. Run the full suite again before you co
 ## Licence
 
 AGPL-3.0-or-later ([LICENSE](LICENSE)); the owner plans dual licensing and a hosted service
-(ARCHITECTURE section 15). New dependencies must be compatible with the AGPL **and** with a
-proprietary licence: permissive only (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 at most), no GPL
-or AGPL crates or npm runtime packages. Outside contributions need the [CLA](CLA.md).
+(ARCHITECTURE section 15). Prefer permissive dependencies (MIT, Apache-2.0, BSD, ISC, Zlib,
+MPL-2.0), because they keep dual licensing simple. A GPL, AGPL or otherwise restricted crate,
+npm package, tool or model may still be tested and integrated (rule 11); list it in
+[docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md) with what has to happen
+before a hosted or paid service. Outside contributions need the [CLA](CLA.md).
 
 ## What not to do
 
@@ -150,8 +160,9 @@ or AGPL crates or npm runtime packages. Outside contributions need the [CLA](CLA
   path a scan, the web page or the export uses. Do not make a test depend on the internet
   (the `models` tests use a local HTTP server).
 - Do not commit or bundle third-party models, weights, YARA sets, sample malware, `unrar` or
-  other binaries. Do not change `crates/filia-models/models.toml` to point at anything that has
-  not passed the licence review in filia-detect-train.
+  other binaries. An entry in `crates/filia-models/models.toml` needs its original source, SHA-256,
+  licence and `licence_class` recorded; a restrictive licence is no reason to leave it out
+  (rule 11), it goes into [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md).
 - Do not add a size cut-off, a "skip files over N bytes", or a silent skip of a format.
 - Do not lower the severity of a "not inspected" finding below `medium`, and never let a quiet
   sandbox run lower or clear a static finding.

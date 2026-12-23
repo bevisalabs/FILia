@@ -151,7 +151,8 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 outside the training data and including versions that went through the platforms (WhatsApp,
 Instagram, TikTok, Telegram, Signal), is needed before **any** model can prove its false-alarm
 rate; `filia features` (exporting FILia's signals for training) is needed before M3, M7 and M8;
-the licence of M6's ImageNet starting weights must be settled before M6 is published.
+M6 starts from ImageNet-pretrained weights, which is listed as an open point for a hosted service
+in [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md).
 
 **Order:** close the cheap blind spots with rules first (video container checks, the F5
 signature, platform markers, archive structure), then the easy models (M1, M2, M4, M5), then
@@ -387,7 +388,9 @@ bundle against your own manifest. Both are part of the stored configuration of a
 asks for each licence; `--types watermark-decoder,steganalysis` chooses without asking. Every
 entry has a licence class: `permissive`, `non-commercial` or `unlicensed`. The last two are
 offered for your own investigation (owner decision, 18 Dec 2026), shown with a warning, and
-must never be used in a paid or hosted service. `filia models list` shows type and class.
+must never be used in a paid or hosted service (they are listed in
+[docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md)). `filia models list` shows
+type and class.
 `bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
 company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
 `--manifest FILE` uses your own list instead of the one built into FILia (same format as
@@ -401,7 +404,7 @@ file inside it; a match is finding FM-080. Without installed rule sets nothing c
 setting is `[inspect.yara]`: `enabled` (default `true`) and `rulesets` (installed ids to use;
 `[]` = every installed one; a named set that is missing or changed stops the scan before it
 starts). The engine is the cargo feature `yara` (on by default). The built-in manifest lists no
-YARA rule set yet: none has finished the licence review.
+YARA rule set yet; use your own manifest (`--manifest FILE`).
 
 #### Quick start: watermark detectors
 
@@ -718,3 +721,9 @@ plans to offer FILia under other terms as well (dual licensing, for example for 
 media-analysis service); contributions are therefore accepted only under the
 [contributor licence agreement](CLA.md) (a draft that still needs legal review), see
 [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Third-party components keep their own licences. A licence never stops us from testing or
+integrating a component (project rule, [AGENTS.md](AGENTS.md) rule 11); the ones that are a
+problem for a hosted or paid service (non-commercial or unlicensed weights and data, AGPL and GPL
+programs in the sandbox image, unRAR, codec patents, the Android prebuilts) are listed in
+[docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md).
