@@ -73,6 +73,7 @@ Keep hostile samples out of the repositories, in password-protected archives
 | A9 | the `systemd-analyze verify` step of `.github/workflows/ci.yml` | no errors |
 | A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F sandbox build`) | 6 pass on runc (CI job `sandbox`) |
 | A18 | `cargo test -p filia-inspect --test audio` | 16 or more pass: generated clean WAV, AIFF, MP3, AAC, FLAC, Ogg Opus and M4A raise nothing; every hidden-data variant (Base64 samples, DeepSound header, noise, LSB-only, filler, unknown chunks, second streams, gaps between frames, header bits, appended data) gets its rule; 9,000 mutated audio files never panic or hang |
+| A19 | `cargo test -p filia-audio` | 15 or more pass: DeepSound-format round trips in all modes (encrypted: key check only), chi-square and RS on LSB embedding, FSK beacon, infrasound, echo hiding, PNG; `tests/positives.rs`: every file of `filia-audio-gen` gets its rule or analysis result, clean files nothing |
 
 Checks by hand in a real terminal (not covered by CI):
 

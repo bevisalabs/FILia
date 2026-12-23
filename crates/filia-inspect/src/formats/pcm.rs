@@ -35,6 +35,9 @@ pub struct Stats {
     pub base64: u64,
     /// Offset of a DeepSound header in the file, its mode and encryption flag.
     pub deepsound: Option<(u64, u8, u8)>,
+    /// Its key check, `SHA-1(password zero-padded to 32 bytes)` as hex (the
+    /// 20 bytes after the flags; meaningful when encrypted).
+    pub deepsound_key: Option<String>,
     /// Integer PCM of 16 bits or more: samples counted.
     pub samples: u64,
     /// Entropy of the most significant byte of each sample (bits per byte).
@@ -124,6 +127,15 @@ pub fn measure(src: &mut dyn Bytes, start: u64, len: u64, l: Layout) -> io::Resu
                     && let Some((m, e)) = deepsound_at(&b, i)
                 {
                     s.deepsound = Some((start + pos + i as u64, m, e));
+                    s.deepsound_key = Some(
+                        (6..26)
+                            .filter_map(|k| {
+                                let hi = b.get(i + 4 * k)? & 15;
+                                let lo = b.get(i + 4 * k + 2)? & 15;
+                                Some(format!("{:02x}", (hi << 4) | lo))
+                            })
+                            .collect(),
+                    );
                     break;
                 }
             }
@@ -205,9 +217,12 @@ pub fn judge(a: &mut Analysis, s: &Stats, l: Layout, what: &str, offset: u64) {
             format!(
                 "a DeepSound header in the {what} at offset {at} (quality {mode}, {})",
                 if enc == 1 {
-                    "encrypted"
+                    format!(
+                        "encrypted; key check SHA-1 {}",
+                        s.deepsound_key.as_deref().unwrap_or("?")
+                    )
                 } else {
-                    "not encrypted"
+                    "not encrypted".to_string()
                 }
             ),
             Some(at),
