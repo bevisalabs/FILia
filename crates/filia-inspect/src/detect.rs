@@ -5,6 +5,8 @@
 pub enum Class {
     Image,
     Video,
+    /// Audio files (owner, 23 Dec 2026: checked statically by default).
+    Audio,
     /// Formats that image tools render or interpret and that attacks hide as photos:
     /// documents, vector graphics, scripts, programs, archives.
     Risky,
@@ -30,13 +32,25 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
             "webp"
         } else if at(8, b"AVI ") {
             "avi"
+        } else if at(8, b"WAVE") {
+            "wav"
         } else {
             "riff"
         });
     }
+    if (starts(b"RF64") || starts(b"BW64")) && at(8, b"WAVE") {
+        return Some("rf64");
+    }
+    if starts(b"FORM") && (at(8, b"AIFF") || at(8, b"AIFC")) {
+        return Some("aiff");
+    }
+    if let Some(t) = audio(h) {
+        return Some(t);
+    }
     if at(4, b"ftyp") {
         let brand = h.get(8..12).unwrap_or(b"    ");
         return Some(match brand {
+            b"M4A " | b"M4B " | b"M4P " => "m4a",
             b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"mif1" | b"msf1" => "heic",
             b"avif" | b"avis" => "avif",
             b"qt  " => "mov",
@@ -104,6 +118,10 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
     {
         return Some("executable");
     }
+    // before the text formats: AMR starts with "#!AMR", not a script
+    if starts(b"#!AMR") {
+        return Some("amr");
+    }
     // old (V7) tar archives have no "ustar" mark: a header whose checksum is right
     if v7_tar_header(h) {
         return Some("tar");
@@ -133,6 +151,52 @@ pub fn detect(head: &[u8]) -> Option<&'static str> {
         return Some("xml");
     }
     None
+}
+
+/// Audio content types; see [`audio`].
+pub const AUDIO_TYPES: &[&str] = &[
+    "wav", "rf64", "aiff", "flac", "ogg", "mp3", "adts", "m4a", "amr", "caf", "ape", "au", "asf",
+];
+
+/// The Windows Media (ASF) header object GUID.
+const ASF_GUID: [u8; 16] = [
+    0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+];
+
+/// Audio formats by their first bytes (RIFF, RF64 and AIFF are handled with
+/// the other IFF types). An ID3v2 tag says MP3 here; the walk looks behind it
+/// (a FLAC or AAC stream may follow, see `formats::mpeg_audio::after_id3`).
+/// Plain MPEG audio and ADTS have no magic: a chain of frame headers that
+/// agree, from the first byte or after zero padding, says what they are.
+fn audio(h: &[u8]) -> Option<&'static str> {
+    let starts = |m: &[u8]| h.starts_with(m);
+    if starts(b"fLaC") {
+        return Some("flac");
+    }
+    if starts(b"OggS") {
+        return Some("ogg");
+    }
+    if starts(b"ID3") && h.len() >= 10 && h[3] < 5 && h[3] >= 2 {
+        return Some("mp3");
+    }
+    if starts(b"caff") {
+        return Some("caf");
+    }
+    if starts(b"MAC ") {
+        return Some("ape");
+    }
+    if starts(b".snd") {
+        return Some("au");
+    }
+    if starts(&ASF_GUID) {
+        return Some("asf");
+    }
+    let skip = h.iter().take_while(|&&c| c == 0).count();
+    // at most 4 KiB of leading zeros, and something after them
+    if skip >= h.len() || skip > 4096 {
+        return None;
+    }
+    crate::formats::mpeg_audio::sync_chain(&h[skip..])
 }
 
 /// A tar header without the "ustar" mark (V7 tar): a name, octal numbers for
@@ -187,6 +251,7 @@ pub fn class_of(t: &str) -> Class {
             Class::Image
         }
         "mp4" | "mov" | "3gp" | "avi" | "matroska" | "mpeg" => Class::Video,
+        t if AUDIO_TYPES.contains(&t) => Class::Audio,
         "djvu" | "pdf" | "postscript" | "jbig2" | "executable" | "script" | "php" | "mvg"
         | "svg" | "html" | "xml" => Class::Risky,
         t if is_container(t) => Class::Risky,
@@ -263,7 +328,9 @@ pub fn ext_in_scope(ext: &str) -> bool {
 /// whatever the file is called: photos, videos, PDFs, archives and
 /// compressed files. The content-side twin of [`ext_in_scope`].
 pub fn type_in_scope(t: &str) -> bool {
-    matches!(class_of(t), Class::Image | Class::Video) || t == "pdf" || is_container(t)
+    matches!(class_of(t), Class::Image | Class::Video | Class::Audio)
+        || t == "pdf"
+        || is_container(t)
 }
 
 /// Whether a file whose first bytes are `head` is checked by content in
@@ -283,7 +350,10 @@ pub fn ext_class(ext: &str) -> Class {
         | "srf" | "sr2" | "orf" | "rw2" | "raf" | "srw" | "pef" | "3fr" | "erf" | "kdc" | "mos"
         | "iiq" | "x3f" => Class::Image,
         "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2" | "mkv" | "webm" | "avi" | "mts" | "m2ts"
-        | "ts" | "mpg" | "mpeg" | "wmv" | "insv" | "lrv" => Class::Video,
+        | "ts" | "mpg" | "mpeg" | "wmv" | "insv" | "lrv" | "ogv" => Class::Video,
+        "wav" | "wave" | "bwf" | "rf64" | "aif" | "aiff" | "aifc" | "flac" | "mp3" | "mp2"
+        | "m4a" | "m4b" | "aac" | "ogg" | "oga" | "opus" | "spx" | "amr" | "awb" | "caf"
+        | "ape" | "au" | "snd" | "wma" | "mka" | "weba" => Class::Audio,
         _ => Class::Other,
     }
 }
@@ -300,12 +370,30 @@ pub fn expected_types(ext: &str) -> Option<&'static [&'static str]> {
         "tif" | "tiff" | "dng" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "pef" | "3fr" | "erf"
         | "kdc" | "mos" | "iiq" | "cr2" | "orf" | "rw2" => &["tiff"],
         "cr3" => &["cr3", "mp4"],
-        "mp4" | "m4v" | "insv" | "lrv" => &["mp4", "mov"],
+        "mp4" | "m4v" | "insv" | "lrv" => &["mp4", "mov", "m4a"],
         "mov" | "qt" => &["mov", "mp4"],
         "3gp" | "3g2" => &["3gp", "mp4"],
         "mkv" | "webm" => &["matroska"],
         "avi" => &["avi"],
         "mts" | "m2ts" | "ts" | "mpg" | "mpeg" => &["mpeg"],
+        "ogv" => &["ogg"],
+        "wmv" => &["asf"],
+        // audio: the same codec is found in several containers, so each
+        // extension allows the ones real tools write under it
+        "wav" | "wave" | "bwf" => &["wav", "rf64"],
+        "rf64" => &["rf64", "wav"],
+        "aif" | "aiff" | "aifc" => &["aiff"],
+        "flac" => &["flac", "ogg"],
+        "mp3" | "mp2" => &["mp3"],
+        "m4a" | "m4b" => &["m4a", "mp4", "3gp", "mov"],
+        "aac" => &["adts", "m4a", "mp4"],
+        "ogg" | "oga" | "opus" | "spx" => &["ogg"],
+        "amr" | "awb" => &["amr"],
+        "caf" => &["caf"],
+        "ape" => &["ape"],
+        "au" | "snd" => &["au"],
+        "wma" => &["asf"],
+        "mka" | "weba" => &["matroska"],
         _ => return None,
     })
 }

@@ -41,6 +41,7 @@ pub mod yara;
 pub use analysis::{
     Analysis, Member, Region, RegionKind, Signal, analyze, analyze_name, analyze_with,
 };
+pub use formats::pcm::{Stats as PcmStats, Thresholds as PcmThresholds};
 pub use rules::{Hit, RuleError, Ruleset};
 
 use filia_core::{

@@ -56,8 +56,10 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    replacing the original), and FRAW kept as training data on the user's explicit opt-in
    ([docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md)).
 8. **Scope is media plus PDF**, and archives as containers of those. Office documents are out of
-   scope. Audio is in scope for the pixel/sample stage (AudioSeal, audio tracks of videos;
-   owner, 18 Dec 2026).
+   scope. **Audio is media**: its content is checked by default by the static stage (tags,
+   chunks, frames, pages, and the raw bytes of uncompressed WAV/AIFF samples counted on the host,
+   never decoded; owner, 23 Dec 2026), and by the pixel/sample stage later (AudioSeal, beacons,
+   audio tracks of videos; owner, 18 Dec 2026).
 9. **Platforms.** Linux is required. Duplicate finding and the static scan must keep working on
    macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia sandbox`, and later the
    Windows VMs it drives) is **Linux-only**: do not port it, and do not add macOS- or

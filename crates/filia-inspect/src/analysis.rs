@@ -87,6 +87,9 @@ pub struct Analysis {
     pub unpacked: u64,
     /// Bytes after the format's end (0 if none, or only padding).
     pub trailing: u64,
+    /// The counts over the samples of an uncompressed WAV or AIFF file
+    /// (FM-140…143; for calibration, see the `audio-stats` example).
+    pub pcm: Option<crate::formats::pcm::Stats>,
 }
 
 /// A part of a file to be checked as a file of its own.
@@ -394,6 +397,10 @@ fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Result<
     let in_stream = std::mem::take(&mut ctx.stream_child);
     let head = src.read(0, 4096)?;
     a.detected = detect::detect(&head);
+    // an ID3 tag in front: MP3, or a FLAC or AAC stream behind it
+    if a.detected == Some("mp3") && head.starts_with(b"ID3") {
+        a.detected = Some(formats::mpeg_audio::after_id3(src)?);
+    }
     if a.detected.is_none()
         && let Some((n, k)) = detect::identify(&head)
     {
@@ -420,8 +427,17 @@ fn walk(src: &mut dyn Bytes, a: &mut Analysis, ctx: &mut Ctx<'_>) -> io::Result<
         Some("png") => formats::png::walk(src, a)?,
         Some("gif") => formats::gif::walk(src, a)?,
         Some("webp" | "avi" | "riff") => formats::riff::walk(src, a)?,
-        Some("mp4" | "mov" | "3gp" | "heic" | "avif" | "cr3") => formats::bmff::walk(src, a)?,
+        Some("mp4" | "mov" | "3gp" | "heic" | "avif" | "cr3" | "m4a") => {
+            formats::bmff::walk(src, a)?
+        }
         Some("tiff") => formats::tiff::walk_file(src, a)?,
+        Some("wav") => formats::wav::walk_wave(src, a, false)?,
+        Some("rf64") => formats::wav::walk_wave(src, a, true)?,
+        Some("aiff") => formats::wav::walk_aiff(src, a)?,
+        Some("mp3") => formats::mpeg_audio::walk(src, a, false)?,
+        Some("adts") => formats::mpeg_audio::walk(src, a, true)?,
+        Some("flac") => formats::flac::walk(src, a)?,
+        Some("ogg") => formats::ogg::walk(src, a)?,
         Some("pdf") => formats::pdf::walk(src, a, ctx)?,
         Some(t) if detect::is_container(t) => crate::containers::walk(t, src, a, ctx, in_stream)?,
         _ => {}
@@ -482,14 +498,17 @@ fn type_checks(a: &mut Analysis, head: &[u8]) {
                 Some((name, _)) => a.signal(
                     "unknown-type",
                     format!(
-                        "the content is {name}, not a photo or video format, despite .{}",
+                        "the content is {name}, not a photo, video or audio format, despite .{}",
                         a.ext
                     ),
                     Some(0),
                 ),
                 None => a.signal(
                     "unknown-type",
-                    format!("not a known photo or video format, despite .{}", a.ext),
+                    format!(
+                        "not a known photo, video or audio format, despite .{}",
+                        a.ext
+                    ),
                     Some(0),
                 ),
             }
@@ -558,6 +577,7 @@ pub fn classify_trailing(b: &[u8]) -> &'static str {
     }
     match detect::detect(b) {
         Some("mp4" | "mov" | "3gp") => return "video",
+        Some(t) if detect::class_of(t) == Class::Audio => return "audio",
         Some(t) if detect::is_container(t) => return "archive",
         Some("executable") => return "executable",
         Some("script" | "php" | "html" | "svg" | "mvg") => return "script",
@@ -602,7 +622,7 @@ pub fn trailing(src: &mut dyn Bytes, a: &mut Analysis, end: u64, what: &str) -> 
     // a file of its own (an archive, a document, another image): checked as one
     if matches!(
         kind,
-        "archive" | "document" | "image" | "video" | "executable"
+        "archive" | "document" | "image" | "video" | "audio" | "executable"
     ) {
         a.embedded.push(Embedded {
             label: label.clone(),
