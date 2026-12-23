@@ -1924,6 +1924,7 @@ fn audio_files_are_checked_by_default() {
         .unwrap()
         .clone();
     assert_eq!(row["state"], "findings", "{row}");
+}
 
 /// `filia sandbox baseline --android` without a folder (the documented default folder) gets
 /// past the argument parser: it was refused with "a value is required" (22 Dec 2026). Here it
