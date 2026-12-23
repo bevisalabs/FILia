@@ -19,7 +19,8 @@
 # pool, slot 0: reset per run, its logs cut to the run) and FILIA_IMG_CHECKED.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
-F=$1; OUT=${2:-$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX")}
+F=$1; OUT=${2:-}; AUTO=0
+[ -n "$OUT" ] || { OUT=$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX"); AUTO=1; }
 . "$HERE/tools/android-env.sh"   # FILIA_ANDROID: VB, CF_HOST, HELPER_DEX of an installed bundle
 VB="${VB:-${FILIA_ANDROID_VB:-/run/filia-vb}/spike}"; export VB
 [ -f "$F" ] || { echo "no file $F" >&2; exit 2; }
@@ -61,6 +62,9 @@ if [ "${LEARN:-0}" = 1 ]; then
   cat "$BASE/runs"/*.items | sort | uniq -c | awk -v n="$n" '$1 == n {sub(/^ *[0-9]+ /, ""); print}' > "$BASE/always"
   cat "$BASE/runs"/*.items | sort | uniq -c | awk -v n="$n" '$1 <  n {sub(/^ *[0-9]+ /, ""); print}' > "$BASE/sometimes"
   echo "baseline $type ($snapid): $n runs, $(wc -l < "$BASE/always") always, $(wc -l < "$BASE/sometimes") sometimes; this run $(wc -l < "$OUT/items") items"
+  # a learning run's folder made here is not needed afterwards: its items are in the baseline
+  # (every learning run left one behind: 160 folders after two relearns, 23 Dec 2026)
+  [ "$AUTO" = 1 ] && rm -rf "$OUT"
   exit 0
 fi
 
