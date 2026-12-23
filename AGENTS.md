@@ -83,6 +83,14 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    service, add a row to [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md) in the
    same change. This rule governs FILia-detect and filia-detect-train too. Rule 2 (never ship
    third-party models, rule sets or binaries) still applies.
+12. **No Windows tools in the toolchain** (owner, 23 Dec 2026), not even under Wine or in a
+   Windows VM: no Windows-only program is used to build, test, generate test data, analyse, train
+   or run CI in any of the three repositories. Where a Windows-only tool would be needed (for
+   example a steganography tool to produce positives), write the format in our own code instead
+   (e.g. FILia's own DeepSound-format generator). A future Windows **guest** in the sandbox, which
+   opens a suspicious file to see how Windows programs react to it, is an analysis target, not a
+   toolchain tool; it needs its own owner decision. This rule governs FILia-detect and
+   filia-detect-train too.
 
 ## Build
 

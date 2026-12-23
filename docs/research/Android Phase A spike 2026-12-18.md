@@ -681,3 +681,56 @@ real disk for large samples (restore from disk measured: 4.5 s); `/dev/shm` with
 refuse the snapshot's RAM file after the VM was stopped; `stop` matches command lines; the
 in-guest phases dominate the time per file (quiet windows of at least 2 s per phase).
 `JAIL=0` was not re-tested.
+
+## 19. First end-to-end run through `filia` (22–23 Dec 2026)
+
+On the nested x86-64-v3 development host, `dev` at 8ae2b53 plus the fixes below, the documented
+flow only (`filia sandbox build | install | activate | baseline [--android] | check | open`,
+`filia scan` with phase 5; config from `filia config init --yes`, `guests = ["linux", "android"]`):
+
+| step | result |
+|---|---|
+| `filia sandbox build --source . --out DIR` | both sub-bundles, 713 s (Android 10 min of it, prebuilt cached) |
+| `filia sandbox install` Linux / Android | 45 s / 706 s (with the hang below; boot 541 s instead of 45 s) |
+| `filia sandbox activate` (after the fix) | 216 s: boot 42.9 s, MOBILE + WIFI, no Ethernet, snapshot 36.8 s |
+| `filia sandbox baseline --android` | 17 types from 37 benign files, 74 runs, 2415 s |
+| `filia sandbox baseline` (Linux) | 54 runs 362 s; with 3 videos with sound added, 60 runs 400 s |
+| `filia sandbox check` (CV1) | "Phase 5: ready", exit 0 (after the host-check fix) |
+| CV5 (`--test vm`, real image) | 3 passed, 21 s |
+| CV9 `open` benign JPEG + truncated MP4 | the MP4: FM-114 `result thumbnail empty` new, `result thumbnail ok`, the thumbnail and the extractor's read missing; the JPEG: none (with the background list below) |
+| `open` 7 files (JPEG, PNG, MP3, PDF, ZIP, 2 MP4) | 231 s, phone-bound (one phone at a time, 26–36 s each); PNG, MP3, JPEG, ZIP clean on the phone |
+| `filia scan DIR` with phase 5 | 197 s for 7 files, 6 selected, all opened on both guests |
+
+Compared with `android-run.sh` alone (same snapshot, baselines and files): the same items. The
+extra phone items seen through `filia` (Settings' battery-usage database, `servicemanager` as
+a reader, once `ot-rcp`) also came with at most 3 runs at a time and on other files: random
+phone background, not load and not the integration; three `android-run.sh` runs were clean by
+chance. A benign 2-second H.264 video gets no thumbnail on the phone (reproduced alone): a real
+difference from the 3-second learning videos, so short videos belong in the samples.
+
+Bugs found and fixed (PR of 23 Dec 2026):
+
+1. **Activation hung for up to an hour** (`own-qemu.sh`): the boot poll's `timeout 10 "$0" sh`
+   ended only the calling shell; the jailed console client lived on with the pipe and waited 10
+   min for a command sent before the console shell was up. The client now has its own deadline
+   (`CON_TIMEOUT`; the boot poll 8 s).
+2. **`filia sandbox check` said "not ready"** on the recommended setup: `host-check.sh` failed
+   when the caller cannot open `/dev/kvm` (0660 group kvm, the kvm line in `/etc/subgid`: only
+   the VM uids need it); its groups warning claimed every QEMU inherits the caller's groups.
+3. **`filia sandbox baseline --android` without a folder** was refused ("a value is required").
+4. **FM-114's text** read "android was handled by the phone"; now "the file was handled unlike
+   harmless files of its type" and, for missing items, "was not handled as harmless files of its
+   type always are".
+5. **Linux baseline without sound**: `mkbenign`'s videos had no audio track, so every benign video
+   with sound gave FM-102, FM-105 and FM-110 (high) from the viewers' audio servers (JACK,
+   PulseAudio) and Chromium's audio process. `mkbenign` now makes videos with sound (next image);
+   on an installed image: add such videos to `vm/V.baseline/samples/` and run the baseline again.
+6. **Phone background**: Settings' battery-usage files and `servicemanager` as a reader added to
+   `tools/android-background.txt`.
+
+Open (recommendations, not changed): the Linux sensor keys `exec-memory` by thread name, and a
+browser's JIT thread differs from run to run (`TaskCon~ller #0` on a benign PDF, FM-110 medium,
+while the baseline has `DOM Worker`, `Web Content`, `firefox`): key it by process; learn 3–4
+runs per file instead of 2 (`--repeat 3`) so random phone readers land in "sometimes"; a
+local Unix socket connect inside the guest counts as FM-105 "network" (high) although it cannot
+leave the VM (an owner decision).
