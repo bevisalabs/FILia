@@ -8,8 +8,8 @@ VM, and a baseline that leaves only what is new. It replaced the Docker/Kata pla
 keeps the container back end for other machines; reasons in the research report [Secure KVM file
 detonation sandbox](research/Secure%20KVM%20file%20detonation%20sandbox.md)). The machinery is the
 reviewed shell scripts in `crates/filia-sandbox/vm/` (and `android-spike/` for the phone);
-`filia` carries them in its binary and drives them (`filia scan` phase 5, `filia sandbox
-build|install|activate|baseline|check|open|run|scripts`). Their port to Rust (section 9) follows.
+`filia` carries them in its binary and drives them (`filia scan` phase 5, `filia bundle
+prepare|install|check|scripts`; until 0.3.0 also the deprecated `filia sandbox …`). Their port to Rust (section 9) follows.
 The guest images are built on an online bundle host and installed on the offline analysis host
 (section 2). The Android guest is integrated and has run end to end through `filia` once, on a nested
 x86-64-v3 development host (23 Dec 2026; it needs an x86-64-v3 CPU; more hosts are welcome).
@@ -51,8 +51,9 @@ protection or live malware: an escape from the inner VM lands on a host shared w
 
 ## 2. Two machines: bundle host (online) and analysis host (offline)
 
-Like third-party models (`filia models bundle` / `filia models install`), the VM image is
-**built and bundled on an online machine** and **installed on the offline analysis host**. The
+The VM image, like third-party models, is **built and bundled on an online machine**
+(`filia bundle prepare`: one installation bundle with everything the setup selects) and
+**installed on the offline analysis host** (`filia bundle install`). The
 analysis host never needs internet access or a container engine.
 
 | | Bundle host (online) | Analysis host (offline) |
@@ -71,8 +72,8 @@ forwarding on).
 `crates/filia-sandbox/vm/setup-analysis-host.sh` prepares either role on Arch, Debian/Ubuntu or
 Fedora. It is idempotent, shows what it would change unless given `--apply`, and needs root
 only with `--apply`. On an analysis host without a clone of the source it comes with the
-`filia` binary (section 5.1): `sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" …`
-(the folder `filia sandbox scripts` prints is written read-only by FILia's user; read the script
+`filia` binary (section 5.1): `sudo "$(filia bundle scripts)/vm/setup-analysis-host.sh" …`
+(the folder `filia bundle scripts` prints is written read-only by FILia's user; read the script
 before running it as root):
 
 ```sh
@@ -97,8 +98,9 @@ sudo crates/filia-sandbox/vm/setup-analysis-host.sh --role bundle --android --ap
 | I. Container engine | analysis role: Docker stopped and disabled | Docker turns IP forwarding on and is root |
 | J. Android guest | only with `--android`: x86-64-v3 reported; a systemd mount unit `/etc/systemd/system/run-filia\x2dvb.mount` (tmpfs `/run/filia-vb`, `size=` from `--android-ram SIZE`, default 14G, `mode=0711`, FILia's user and group, `nosuid,nodev`; enabled and started; a mounted folder is only remounted, never emptied); RAM sizing and the subordinate uid range reported. With `--role bundle`: /dev/kvm and the CPU reported, the packages of `bundle-android.sh` installed | Android's userland needs x86-64-v3; the templates and the snapshot every run restores live in RAM, and `/dev/shm`'s per-user quota broke a snapshot. Without `--android` no RAM is reserved and nothing of it installed |
 
-The RAM folder is empty after every boot (it is a tmpfs): activate the Android sub-bundle again
-(`install-android.sh --activate DEST`). Only what is in it uses RAM; `size=` is the cap.
+The RAM folder is empty after every boot (it is a tmpfs): the Android sub-bundle must be
+activated again; the first `filia scan` that needs the phone does it by itself (the same
+`install-android.sh --activate DEST`, with its checks, said on stderr; by hand: that command). Only what is in it uses RAM; `size=` is the cap.
 
 Not changed by the script: swap (`swapoff -a` and `/etc/fstab` are yours), the kernel command
 line (`nosmt mitigations=auto,nosmt`), and the firewall unless asked for. On a machine with both
@@ -110,8 +112,9 @@ run the check (section 4).
 ## 4. Check
 
 ```sh
-filia sandbox check --set sandbox.engine=vm       # runs host-check.sh (with --android when selected),
-                                                  # and shows bundles, baselines, sink, Android
+filia bundle check --set sandbox.enabled=true --set sandbox.engine=vm
+                                                  # runs host-check.sh (with --android when selected),
+                                                  # and shows models, bundles, baselines, sink, Android
 crates/filia-sandbox/vm/host-check.sh              # the Linux VM sandbox
 crates/filia-sandbox/vm/host-check.sh --android    # also the Android guest
 ```
@@ -158,18 +161,22 @@ sink: those plus netfilter): a guest that gains root finds nothing else to load.
 checks that every kept module still resolves. The bundle host needs Docker Hub
 (`archlinux:base`) and `archive.archlinux.org`.
 
-(`filia sandbox build --source . --out DIR` in a clone runs `bundle.sh` for the selection of
-`[sandbox] guests` and `watermark`, which calls this recipe.) Move the file to the analysis host
-(removable media or a one-way transfer) and:
+(`filia bundle prepare --source . --out DIR` in a clone runs `bundle.sh` for the selection of
+`[sandbox] guests` and `watermark`, which calls this recipe, and puts the sub-bundles, with the
+models the setup selects, into one `filia-bundle-V.tar` with one hash list; `--sub-bundles DIR`
+takes sub-bundles built before.) Move the file to the analysis host (removable media or a
+one-way transfer) and:
 
 ```sh
-sha256sum filia-sandbox-vm-0.1.tar                       # the same hash as on the bundle host
-filia sandbox install filia-sandbox-vm-0.1.tar           # or crates/filia-sandbox/vm/install-image.sh …
+sha256sum filia-bundle-0.1.tar                           # the same hash as prepare printed (.sha256 file)
+filia bundle install filia-bundle-0.1.tar                # every part checked against SHA256SUMS first,
 # installed 0.1: ~/.local/share/filia/vm/0.1   (read-only; chmod -R u+w before removing it)
-filia sandbox baseline                                   # section 6.1, once per image
+#                then the Linux baseline (section 6.1) and, if in the bundle, Android (activated)
+filia bundle check                                       # phase 5 ready?
 ```
 
-`install-image.sh` refuses a bundle with other member names, checks every hash, never
+A single sub-bundle still installs with `crates/filia-sandbox/vm/install-image.sh` (or the
+deprecated `filia sandbox install FILE.tar`). `install-image.sh` refuses a bundle with other member names, checks every hash, never
 overwrites an installed version and makes the folder read-only. The hashes are checked again
 before each batch of runs.
 
@@ -209,7 +216,7 @@ container with exactly these packages, no network (`--network none`) and an empt
 
 **The sandbox scripts come with the binary** (since 22 Dec 2026): `filia` carries `vm/` and
 `android-spike/` and writes them read-only to `~/.local/share/filia/scripts/VERSION-ID` on first
-use, compared with its built-in copy before every use (`filia sandbox scripts` prints the folder).
+use, compared with its built-in copy before every use (`filia bundle scripts` prints the folder).
 With the binary and the bundles the analysis host needs no clone of the source; the whole flow
 (setup, install, baseline, check, scan, activate) is in [SANDBOX.md](SANDBOX.md), "The VM
 sandbox: engine vm".
@@ -410,7 +417,7 @@ both the sensor and the scratch disk.
 The one place for what the scripts of `vm/` and `android-spike/` share (22 Dec 2026). `filia`
 (`[sandbox] engine = "vm"`, ARCHITECTURE 6.7) drives them with exactly these names; it clears
 every other variable, so the diagnostic switches below never reach a run started by `filia`.
-The scripts come with the binary: `filia sandbox scripts` prints their folder
+The scripts come with the binary: `filia bundle scripts` prints their folder
 (`~/.local/share/filia/scripts/VERSION-ID`, read-only, compared with the built-in copy before
 every use).
 
@@ -656,7 +663,7 @@ Findings on the way:
   `pacman -Scc --noconfirm` keeps the cache (its question defaults to "no"), so the recipes
   delete `/var/cache/pacman/pkg` themselves (−0.6 GB).
 * The legacy Docker builder rejects `COPY --chmod` (needs BuildKit, `docker-buildx`); the VM
-  recipe avoids it. The container image of `filia sandbox build` still uses it.
+  recipe avoids it. The container image of `filia bundle prepare` (container engines) still uses it.
 
 ## 9. Open points of the prototype
 

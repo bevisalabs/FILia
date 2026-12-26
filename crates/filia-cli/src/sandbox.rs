@@ -225,7 +225,7 @@ pub fn options(s: &filia_config::Sandbox, command: &[String]) -> Result<Options,
     }
     if !status.image_present {
         return Err(format!(
-            "the sandbox image {} is missing: run `filia sandbox build` once",
+            "the sandbox image {} is missing: run `filia bundle prepare` once",
             status.image
         ));
     }
@@ -402,7 +402,7 @@ fn linux_bundle(
     };
     found.cloned().ok_or_else(|| {
         format!(
-            "no Linux sub-bundle{} is installed: bundle it online (`filia sandbox build`), then `filia sandbox install filia-sandbox-vm-VERSION.tar`",
+            "no Linux sub-bundle{} is installed: prepare the bundle online (`filia bundle prepare`), then `filia bundle install filia-bundle-VERSION.tar`",
             if s.vm_version.is_empty() {
                 String::new()
             } else {
@@ -433,13 +433,13 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
             Some(a) if a.active => android = Some(a.clone()),
             Some(a) => {
                 android_problem = Some(format!(
-                    "the Android sub-bundle {} is not activated (after every reboot: filia sandbox activate)",
+                    "the Android sub-bundle {} is not activated (after a reboot the scan activates it; that failed or did not run: see above and `filia bundle check`)",
                     filia_sandbox::safe(&a.version)
                 ))
             }
             None => {
                 android_problem = Some(
-                    "no Android sub-bundle is installed (filia sandbox install filia-sandbox-android-VERSION.tar)"
+                    "no Android sub-bundle is installed (`filia bundle prepare` with guests = [\"linux\", \"android\"], then `filia bundle install`)"
                         .into(),
                 )
             }
@@ -923,7 +923,7 @@ fn newest_android(
         .find(|i| version.is_none_or(|v| i.version == v))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "no Android sub-bundle{} is installed (filia sandbox install filia-sandbox-android-VERSION.tar)",
+                "no Android sub-bundle{} is installed (`filia bundle install` of a bundle with it)",
                 version.map(|v| format!(" {v}")).unwrap_or_default()
             )
         })
@@ -1158,7 +1158,7 @@ pub fn check(s: &filia_config::Sandbox) -> Result<bool> {
         if st.image_present {
             "present"
         } else {
-            "missing: run `filia sandbox build` once"
+            "missing: run `filia bundle prepare` once"
         }
     );
     if let Some(p) = &st.problem {
