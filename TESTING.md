@@ -199,7 +199,7 @@ samples only. These need real files; use copies on the NVMe, not the originals.
 ## F. Third-party models and YARA (user-run bundle)
 
 The built-in manifest lists no YARA rule set yet, so F1–F5 use a manifest of your own with one
-permissively licensed YARA rule set. F8–F10 use the built-in watermark decoders.
+permissively licensed YARA rule set. F8–F10 use the built-in watermark decoders, F11–F13 FILia's own M6 steganalysis model as a local entry.
 
 | # | Command | Expected |
 |---|---|---|
@@ -209,10 +209,13 @@ permissively licensed YARA rule set. F8–F10 use the built-in watermark decoder
 | F4 | Use without installing (with the real built-in manifest as soon as it has an entry): `$F inspect ~/testdata --set inspect.models=/tmp/m.tar --set inspect.models_manifest=my.toml` | works with no network (run inside `unshare -n`); nothing is written to the models folder; the temporary folder is deleted afterwards (`ls ${TMPDIR:-/tmp}` before and after) |
 | F5 | A real public YARA rule set (bundled with `filia models bundle`) and a sample it matches | finding FM-080 on that file and on the same file inside a zip (with `open_archives`) |
 | F6 | No models installed at all: the scans of part D | identical duplicate results and identical rule findings: models are optional |
-| F7 | Steganography: once a steganalysis model is in a bundle, a scan without opting in | the model does not run (off by default); with the opt-in it adds at most a low finding and never changes the exit code |
+| F7 | Steganography: the M6 model installed (F11), then a scan, a `watermark` run and `run-one.sh FILE watermark jpg` without opting in | the model does not run (off by default; `wm-detect` skips category `steganalysis`); only the `steganalysis` tool runs it, with raw scores and no finding above low, and it never changes an exit code |
 | F8 | In a terminal: `$F models bundle --out /tmp/wm.tar`, answer `1` (or `watermark-decoder`) and `y` to each licence; then `$F models bundle --types nope` | the type menu lists each type with entries, size and licence classes, `(!)` where non-commercial or unlicensed entries are; the Stable Signature entry shows the NON-COMMERCIAL warning; 7 items added, SHA-256 checked; `--types nope` names the known types |
 | F9 | Analysis host: `$F models install /tmp/wm.tar`, image built with `bundle-image.sh` (docs/SANDBOX.md, quick start), then `VERSION=<v> run-one.sh FILE watermark jpg` on a TrustMark-marked, an SD/SDXL-marked, a Video Seal-marked file and on unmarked photos | marked files: `detected` by the right detector with the payload bits (TrustMark: the text); unmarked: every detector `not-detected`, Stable Signature `bits-only`; the sensor shows no network attempt by the detectors (onnxruntime telemetry is off) |
 | F10 | `run-one.sh clip.mp4 watermark mp4` on a short marked video | three sampled frames, the coverage named in every line |
+| F11 | M6 as a local entry: copy `models/m6/` to a folder, add the exported `model.onnx`, `$F models fill manifest.toml`, `$F models bundle --manifest manifest.toml --types steganalysis --out m6.tar` inside `unshare -n` (also with the `--no-default-features --features yara` build), `$F models install m6.tar --manifest manifest.toml` | fill writes sha256/bytes and keeps the comments; bundle works with no network, shows the licence, `local file …`; install checks the hash; a changed `model.onnx` is refused with the hint to run `fill` (automated: `cargo test -p filia-cli --test models`) |
+| F12 | Parity of the model input with training: `FILIA_STEGO_PYTHON=/opt/filia/wm/bin/python cargo test -p filia-sandbox --test stego_scripts` (or any Python with numpy and jpeglib 1.0.2) | `stego_input_matches_the_training_code` passes: every tile tensor of the six fixtures in `tests/stego/` equals filia-detect-train's (`make_fixtures.py` regenerates them with `--fdt PATH`) |
+| F13 | Image with the tool (`bundle-image.sh`, watermark runtime `onnx`), F11 installed: `VERSION=<v> CPUS=4 run-one.sh photo.jpg steganalysis jpg` on a clean photo, a conseal stego file of filia-detect-train and a 200×200 JPEG; then `stego-batch.sh DIR OUT` on a folder of ~20 photos and a few stego files | per photo `scored` with S_spread, S_local, method, heatmap, marked EXPERIMENTAL, UNCALIBRATED; the small one `too-small`; run complete, no network attempt by the tool; `OUT/summary.csv` sorted by S_local, the stego files near the top; `report.html` opens offline |
 
 ## G. Evaluation corpus (decides what stays)
 
@@ -416,7 +419,7 @@ Kata: <version, hypervisor>   Docker: <version>
 | C1–C22 | | C9/C10: s per file at sandbox.parallel 1 and 8, cold and warm |
 | D1–D10 | | files, bytes, wall time, peak RSS, bytes read, MB/s |
 | E1–E9 | | false alarms of FM-090…092, times and peak memory |
-| F1–F7 | | |
+| F1–F13 | | F13: S_local of clean vs stego files, CPU s per file |
 | G | | detections per component, false alarms per 100k |
 | H1–H4, I1–I4 | | |
 | JA1–JC2 (FILia-detect) | | rules without a real sample, false alarms per rule |

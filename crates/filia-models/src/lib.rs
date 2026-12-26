@@ -113,7 +113,23 @@ impl std::fmt::Display for LicenceClass {
     }
 }
 
+/// The prefix of a local source: `url = "file:model.onnx"` names a file
+/// relative to the manifest's folder (the user's own model, e.g. FILia's M6
+/// steganalysis model; owner, 21 Dec 2026). Bundled without any network
+/// access, its SHA-256 and size checked like a download's.
+pub const LOCAL: &str = "file:";
+
 impl Entry {
+    /// The path of a local source (`file:` URL), relative to the manifest.
+    pub fn local_path(&self) -> Option<&str> {
+        self.url.strip_prefix(LOCAL)
+    }
+
+    /// The path of a local licence text (`licence_url = "file:…"`).
+    pub fn local_licence(&self) -> Option<&str> {
+        self.licence_url.strip_prefix(LOCAL)
+    }
+
     /// The type offered by `filia models bundle`: `category`, else `role`.
     pub fn kind(&self) -> &str {
         if self.category.is_empty() {
@@ -125,7 +141,8 @@ impl Entry {
 
     /// The file name it is stored under: the last part of the URL.
     pub fn file_name(&self) -> String {
-        let path = self.url.split(['?', '#']).next().unwrap_or(&self.url);
+        let url = self.local_path().unwrap_or(&self.url);
+        let path = url.split(['?', '#']).next().unwrap_or(url);
         let name = path.rsplit('/').next().unwrap_or("");
         let safe: String = name
             .chars()
@@ -152,6 +169,20 @@ pub struct Manifest {
     pub models: Vec<Entry>,
     /// Where it comes from: "compiled into FILia" or a file.
     pub origin: String,
+    /// The folder local sources (`file:` URLs) are relative to: the
+    /// manifest file's folder; none for the compiled-in manifest.
+    pub base: Option<PathBuf>,
+}
+
+/// Whether `p` is a plain relative path below the manifest's folder: no
+/// absolute path, no `..`, no backslash or drive, only safe characters.
+fn local_ok(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && p.split('/')
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.starts_with('.'))
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
 /// The manifest compiled into this FILia.
@@ -166,7 +197,25 @@ impl Manifest {
     /// A manifest file of the user's (same format).
     pub fn load(p: &Path) -> Result<Self> {
         let s = fs::read_to_string(p).map_err(io_err(p.display()))?;
-        Self::parse(&s, &p.display().to_string())
+        let mut m = Self::parse(&s, &p.display().to_string())?;
+        m.base = Some(
+            p.parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_path_buf(),
+        );
+        Ok(m)
+    }
+
+    /// Where a local source or licence (`file:` path) of this manifest is.
+    pub fn local_file(&self, rel: &str) -> Result<PathBuf> {
+        let base = self.base.as_ref().ok_or_else(|| Error::Invalid {
+            origin: self.origin.clone(),
+            message: format!(
+                "{LOCAL}{rel}: local files are only allowed in a manifest file (--manifest FILE)"
+            ),
+        })?;
+        Ok(base.join(rel))
     }
 
     pub fn parse(s: &str, origin: &str) -> Result<Self> {
@@ -195,13 +244,33 @@ impl Manifest {
             if e.sha256.len() != 64 || !e.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err(bad(format!("{}: sha256 must be 64 hex digits", e.id)));
             }
-            if !e.url.starts_with("https://") && !e.url.starts_with("http://") {
-                return Err(bad(format!("{}: url must be http(s)", e.id)));
+            match e.local_path() {
+                Some(p) if !local_ok(p) => {
+                    return Err(bad(format!(
+                        "{}: {LOCAL}{p}: a local file must be a plain path relative to the manifest's folder (letters, digits, '.', '_', '-', '/'; no '..')",
+                        e.id
+                    )));
+                }
+                Some(_) => {}
+                None if !e.url.starts_with("https://") && !e.url.starts_with("http://") => {
+                    return Err(bad(format!(
+                        "{}: url must be http(s), or {LOCAL}PATH for a file next to the manifest",
+                        e.id
+                    )));
+                }
+                None => {}
+            }
+            if let Some(p) = e.local_licence().filter(|p| !local_ok(p)) {
+                return Err(bad(format!(
+                    "{}: licence_url {LOCAL}{p}: a plain path relative to the manifest's folder",
+                    e.id
+                )));
             }
         }
         Ok(Self {
             models: m.models,
             origin: origin.to_string(),
+            base: None,
         })
     }
 
@@ -265,6 +334,87 @@ impl Manifest {
             })
             .collect()
     }
+}
+
+/// What [`fill_local`] wrote for one entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filled {
+    pub id: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// Fills in `sha256` and `bytes` of every local entry (`url = "file:…"`) of
+/// the manifest file `p` from the file next to it, keeping every other line
+/// (comments included) as it is, and writes the file back. Entries with
+/// another source are left alone. Returns what was filled in.
+pub fn fill_local(p: &Path) -> Result<Vec<Filled>> {
+    let text = fs::read_to_string(p).map_err(io_err(p.display()))?;
+    let m = Manifest::load(p)?;
+    let mut filled = Vec::new();
+    for e in &m.models {
+        if let Some(rel) = e.local_path() {
+            let f = m.local_file(rel)?;
+            let (sha256, bytes) = sha256_file(&f).map_err(io_err(f.display()))?;
+            filled.push(Some(Filled {
+                id: e.id.clone(),
+                sha256,
+                bytes,
+            }));
+        } else {
+            filled.push(None);
+        }
+    }
+    // the lines of each [[model]] table, in order: replace its sha256 and bytes
+    let mut out = String::with_capacity(text.len());
+    let mut idx: Option<usize> = None;
+    let key = |l: &str, k: &str| {
+        l.trim_start()
+            .strip_prefix(k)
+            .is_some_and(|r| r.trim_start().starts_with('='))
+    };
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if t == "[[model]]" {
+            idx = Some(idx.map_or(0, |i| i + 1));
+        } else if t.starts_with('[') {
+            idx = None;
+        }
+        // keep the line's ending (a CRLF checkout on Windows stays CRLF)
+        let nl = if line.ends_with("\r\n") {
+            "\r\n"
+        } else if line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        match idx.and_then(|i| filled.get(i)).and_then(Option::as_ref) {
+            Some(f) if key(line, "sha256") => {
+                out.push_str(&format!("sha256 = \"{}\"{nl}", f.sha256))
+            }
+            Some(f) if key(line, "bytes") => out.push_str(&format!("bytes = {}{nl}", f.bytes)),
+            _ => out.push_str(line),
+        }
+    }
+    // the result must read back with exactly these values
+    let check = Manifest::parse(&out, &p.display().to_string())?;
+    for (e, f) in check.models.iter().zip(&filled) {
+        if let Some(f) = f
+            && (e.sha256 != f.sha256 || e.bytes != f.bytes)
+        {
+            return Err(Error::Invalid {
+                origin: p.display().to_string(),
+                message: format!(
+                    "{}: give the entry a line `sha256 = \"…\"` and a line `bytes = 0` to fill in",
+                    e.id
+                ),
+            });
+        }
+    }
+    let tmp = p.with_extension("toml.part");
+    fs::write(&tmp, &out).map_err(io_err(tmp.display()))?;
+    fs::rename(&tmp, p).map_err(io_err(p.display()))?;
+    Ok(filled.into_iter().flatten().collect())
 }
 
 /// The entries of one type.
@@ -807,6 +957,88 @@ mod tests {
                 .unwrap_err()
                 .contains("audio")
         );
+    }
+
+    const LOCAL_M6: &str = "# the owner's own model, next to this file\n[[model]]\nid = \"m6\"\nrole = \"m6-jpeg-stego\"\ncategory = \"steganalysis\"\nurl = \"file:model.onnx\"\nsha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\nbytes = 0   # filled in\nlicence = \"own\"\nlicence_url = \"file:LICENCE.txt\"\n\n[[model]]\nid = \"web\"\nrole = \"r\"\nurl = \"https://e/w.onnx\"\nsha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nbytes = 7\nlicence = \"MIT\"\nlicence_url = \"https://e/l\"\n";
+
+    #[test]
+    fn local_sources_are_plain_relative_paths() {
+        let m = Manifest::parse(LOCAL_M6, "m").unwrap();
+        let e = m.get("m6").unwrap();
+        assert_eq!(e.local_path(), Some("model.onnx"));
+        assert_eq!(e.local_licence(), Some("LICENCE.txt"));
+        assert_eq!(e.file_name(), "model.onnx");
+        assert_eq!(m.get("web").unwrap().local_path(), None);
+        // the compiled-in manifest has no folder: no local files
+        assert!(m.local_file("model.onnx").is_err());
+        let sub = LOCAL_M6.replace("file:model.onnx", "file:v2/model.onnx");
+        let m2 = Manifest::parse(&sub, "m").unwrap();
+        assert_eq!(m2.get("m6").unwrap().file_name(), "model.onnx");
+        for bad in [
+            "file:../model.onnx",
+            "file:/etc/passwd",
+            "file:",
+            "file:a//b",
+            "file:./m",
+            "file:.hidden",
+            "file:C:/m",
+            "ftp://e/m",
+        ] {
+            let s = LOCAL_M6.replace("file:model.onnx", bad);
+            let err = Manifest::parse(&s, "m").unwrap_err().to_string();
+            assert!(err.contains("m6:"), "{bad}: {err}");
+        }
+        let s = LOCAL_M6.replace("file:LICENCE.txt", "file:../LICENCE");
+        assert!(Manifest::parse(&s, "m").is_err());
+    }
+
+    #[test]
+    fn fill_bundle_and_install_a_local_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let mf = dir.path().join("manifest.toml");
+        fs::write(&mf, LOCAL_M6).unwrap();
+        // a missing file is an error, nothing is written
+        let err = fill_local(&mf).unwrap_err().to_string();
+        assert!(err.contains("model.onnx"), "{err}");
+        assert_eq!(fs::read_to_string(&mf).unwrap(), LOCAL_M6);
+        fs::write(dir.path().join("model.onnx"), b"onnx bytes").unwrap();
+        let f = fill_local(&mf).unwrap();
+        let (h, n) = sha256_file(&dir.path().join("model.onnx")).unwrap();
+        assert_eq!(
+            f,
+            [Filled {
+                id: "m6".into(),
+                sha256: h.clone(),
+                bytes: n
+            }]
+        );
+        let text = fs::read_to_string(&mf).unwrap();
+        assert!(text.starts_with("# the owner's own model"), "{text}");
+        assert!(
+            text.contains(&format!("sha256 = \"{h}\"\nbytes = 10\n")),
+            "{text}"
+        );
+        // the other entry is untouched
+        assert!(text.contains("bytes = 7\n") && text.contains(&"a".repeat(64)));
+        let m = Manifest::load(&mf).unwrap();
+        assert_eq!(m.base.as_deref(), Some(dir.path()));
+        let e = m.get("m6").unwrap();
+        let src = m.local_file(e.local_path().unwrap()).unwrap();
+        let mut b = Bundle::new(Vec::new());
+        b.add(e, &src, "own", "prompt", "now", "0").unwrap();
+        let tar = b.finish().unwrap();
+        let md = ModelDir::new(dir.path().join("models"));
+        let r = install(&mut tar.as_slice(), &m, &md).unwrap();
+        assert_eq!(r.installed, ["m6"]);
+        assert!(matches!(md.state(e), State::Installed(_)));
+        assert!(md.root.join("m6/model.onnx").is_file());
+        // installed.toml keeps the local url and reads back
+        assert_eq!(md.installed().models[0].url, "file:model.onnx");
+        assert_eq!(md.verified_installed("m6-jpeg-stego").len(), 1);
+        // a changed model file no longer matches the filled-in manifest
+        fs::write(dir.path().join("model.onnx"), b"other").unwrap();
+        let (h2, _) = sha256_file(&dir.path().join("model.onnx")).unwrap();
+        assert!(!matches(e, &h2));
     }
 
     #[test]

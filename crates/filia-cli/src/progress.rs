@@ -225,7 +225,7 @@ fn of(done: u64, total: u64) -> String {
 
 fn per_second(amount: u64, d: Duration) -> Option<f64> {
     let s = d.as_secs_f64();
-    (s >= 0.5 && amount > 0).then(|| amount as f64 / s)
+    (s >= 0.5 && amount > 0).then_some(amount as f64 / s)
 }
 
 /// The status block, one string per line.

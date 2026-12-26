@@ -393,6 +393,9 @@ must never be used in a paid or hosted service (they are listed in
 type and class.
 `bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
 company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
+An entry of your own manifest may name a file next to the manifest instead of a URL
+(`url = "file:model.onnx"`; `filia models fill MANIFEST` writes its `sha256` and `bytes`): it is
+bundled without network, checked the same way.
 `--manifest FILE` uses your own list instead of the one built into FILia (same format as
 [crates/filia-models/models.toml](crates/filia-models/models.toml)); `install` records it, so
 scans trust only what was checked at install time. Models live in `models` in FILia's data
@@ -423,6 +426,28 @@ crates/filia-sandbox/vm/run-one.sh photo.jpg watermark jpg     # one JSON line p
 A detected watermark is neutral information while only its presence is known; a decoded payload
 is shown with its bits and rated by what it reveals. Details, the image build and the results on
 marked and unmarked test images: [docs/SANDBOX.md](docs/SANDBOX.md#quick-start-watermark-detectors).
+
+#### Test the M6 steganalysis model on your photos (opt-in, experimental)
+
+FILia's own JPEG steganalysis model (M6, from filia-detect-train) is not in the built-in manifest:
+you bundle the exported `model.onnx` as a **local entry** (`url = "file:model.onnx"`, relative to
+the manifest; no network needed, SHA-256 and size checked, licence accepted as for any entry) with
+the template in [models/m6/](models/m6/), and run it in the sandbox VM only when you ask for it:
+
+```sh
+cp -r models/m6 ~/m6 && cp /path/to/model.onnx ~/m6/        # the template and your model
+filia models fill ~/m6/manifest.toml                         # fills in sha256 and bytes
+filia models bundle --manifest ~/m6/manifest.toml --types steganalysis --out m6.tar
+filia models install m6.tar --manifest ~/m6/manifest.toml    # analysis host, offline
+VERSION=<v> CPUS=2 UIDSLOT=2000 "$(filia sandbox scripts)/vm/stego-batch.sh" ~/Pictures/test /tmp/m6-out
+sort -t, -k12 -g -r /tmp/m6-out/summary.csv | head            # already sorted: highest S_local first
+```
+
+Per photo: S_spread (mean tile logit), S_local (mean of the 3 best non-overlapping tiles), a method
+guess (J-UNIWARD, UERD, nsF5), a payload bin, a heatmap and the CPU time; `report.html` shows the
+heatmaps over the photos. **Raw, uncalibrated scores**: a high one means statistical traces typical
+of steganography, never a found message; expect false alarms on recompressed photos. Details,
+image build and caveats: [docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md#test-the-m6-model-on-your-photos-steganalysis-opt-in).
 
 Files are inspected in parallel: `performance.threads` (default: number of CPUs), and
 `performance.split_rules = true` also spreads the rules of one file over the threads, for

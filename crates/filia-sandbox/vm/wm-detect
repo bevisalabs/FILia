@@ -407,6 +407,8 @@ def main(argv):
             entries = tomllib.load(f).get("model", [])
     except FileNotFoundError:
         entries = []
+    # steganalysis models are their own opt-in tool (stego-detect), never run here
+    entries = [e for e in entries if (e.get("category") or e.get("role")) != "steganalysis"]
     entries = [e for e in entries if want is None or (e.get("category") or e.get("role")) in want]
     if not entries:
         out({"tool": "wm-detect", "version": VERSION, "status": "no-detectors",

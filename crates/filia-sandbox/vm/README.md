@@ -27,3 +27,6 @@ Setup, procedure, measurements and open points: [docs/ANALYSIS-HOST.md](../../..
 | `mkbenign` | (in the image) | makes the harmless files of the baseline |
 | `wm-detect`, `wm-requirements.txt` | (in the image) | tool `watermark`: runs the installed watermark decoders (`filia models`, read-only models disk) on the input, one JSON line each; its Python runtime pinned by version and SHA-256 (quick start, docs/SANDBOX.md) |
 | `wm-report.py` | analysis host | summarises the detectors' lines of a `watermark` run, in the parser jail |
+| `stego-detect` | (in the image) | tool `steganalysis` (opt-in): FILia's own M6 JPEG model on every 256-px tile (grid + shifted passes), one JSON line per model with S_spread, S_local, method, payload bin, heatmap (docs/PIXEL-STAGE.md) |
+| `stego-report.py` | analysis host | checks and summarises a `steganalysis` run's lines (text heatmap), in the parser jail |
+| `stego-batch.sh`, `stego-summary.py` | analysis host | every JPEG below a folder, one VM each; `summary.csv`/`.json` sorted by S_local, `report.html` with heatmaps |

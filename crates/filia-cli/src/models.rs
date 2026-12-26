@@ -6,10 +6,7 @@
 //! against the manifest compiled into FILia. Scans never download anything.
 
 use anyhow::{Context, Result, bail};
-#[cfg(feature = "download")]
-use filia_models::Bundle;
-use filia_models::{Entry, Manifest, ModelDir, State};
-#[cfg(feature = "download")]
+use filia_models::{Bundle, Entry, Manifest, ModelDir, State};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -86,6 +83,15 @@ enum ModelsCommand {
     Bundle(BundleArgs),
     /// On the scanning machine (offline): install a bundle after checking every file.
     Install(InstallArgs),
+    /// Fill in `sha256` and `bytes` of the local entries (`url = "file:NAME"`) of a
+    /// manifest from the files next to it, e.g. your own model.onnx; other lines stay.
+    Fill(FillArgs),
+}
+
+#[derive(clap::Args)]
+struct FillArgs {
+    /// The manifest file (TOML, `[[model]]` entries).
+    manifest: PathBuf,
 }
 
 #[derive(clap::Args)]
@@ -134,7 +140,32 @@ pub fn run(a: ModelsArgs) -> Result<()> {
         ModelsCommand::List(w) => list(&w),
         ModelsCommand::Bundle(b) => bundle(b),
         ModelsCommand::Install(i) => install(&i.bundle, &i.at),
+        ModelsCommand::Fill(f) => fill(&f.manifest),
     }
+}
+
+fn fill(p: &Path) -> Result<()> {
+    let done =
+        filia_models::fill_local(p).with_context(|| format!("cannot fill in {}", p.display()))?;
+    if done.is_empty() {
+        println!(
+            "{} has no local entry (url = \"file:NAME\"): nothing filled in.",
+            p.display()
+        );
+    }
+    for f in &done {
+        println!("{:<28} sha256 {}  {} bytes", f.id, f.sha256, f.bytes);
+    }
+    if !done.is_empty() {
+        println!(
+            "Filled in {} entr{} of {}. Next: filia models bundle --manifest {} --out BUNDLE.tar",
+            done.len(),
+            if done.len() == 1 { "y" } else { "ies" },
+            p.display(),
+            p.display()
+        );
+    }
+    Ok(())
 }
 
 fn list(w: &Where) -> Result<()> {
@@ -206,7 +237,6 @@ fn install(bundle: &Path, w: &Where) -> Result<()> {
 }
 
 /// Asks to accept the licence of `e`; `None` if it is declined.
-#[cfg(feature = "download")]
 fn accept(e: &Entry, licence_text: &str, flags: &[String]) -> Result<Option<&'static str>> {
     println!();
     println!("{}  ({}, {})", e.id, e.kind(), e.role);
@@ -249,7 +279,6 @@ fn accept(e: &Entry, licence_text: &str, flags: &[String]) -> Result<Option<&'st
 }
 
 /// The type menu: which types of entries to include.
-#[cfg(feature = "download")]
 fn ask_types(m: &Manifest) -> Result<Vec<String>> {
     let types = m.types();
     println!("Which types should the bundle include? ({})", m.origin);
@@ -296,7 +325,47 @@ fn ask_types(m: &Manifest) -> Result<Vec<String>> {
     }
 }
 
-#[cfg(feature = "download")]
+/// The network side of `bundle`: only with the cargo feature `download`, and
+/// only created when an entry needs it (local entries need none).
+struct Fetch {
+    ca: Option<PathBuf>,
+    #[cfg(feature = "download")]
+    net: Option<download::Net>,
+}
+
+impl Fetch {
+    #[cfg(feature = "download")]
+    fn net(&mut self) -> Result<&download::Net> {
+        if self.net.is_none() {
+            self.net = Some(download::Net::new(self.ca.as_deref())?);
+        }
+        Ok(self.net.as_ref().expect("just set"))
+    }
+
+    fn text(&mut self, url: &str) -> Result<String> {
+        #[cfg(feature = "download")]
+        return self.net()?.text(url);
+        #[cfg(not(feature = "download"))]
+        {
+            let _ = (url, &self.ca);
+            bail!(NO_DOWNLOAD)
+        }
+    }
+
+    fn download(&mut self, url: &str, to: &Path) -> Result<()> {
+        #[cfg(feature = "download")]
+        return self.net()?.download(url, to);
+        #[cfg(not(feature = "download"))]
+        {
+            let _ = (url, to);
+            bail!(NO_DOWNLOAD)
+        }
+    }
+}
+
+#[cfg(not(feature = "download"))]
+const NO_DOWNLOAD: &str = "this FILia was built without the download client (feature `download`); make the bundle with another FILia build on a machine with internet access (entries with a local file, url = \"file:NAME\", need none)";
+
 fn bundle(a: BundleArgs) -> Result<()> {
     let m = a.at.manifest()?;
     if m.models.is_empty() {
@@ -351,7 +420,11 @@ fn bundle(a: BundleArgs) -> Result<()> {
                 .with_context(|| format!("--from-file {s:?}: use ID=PATH"))
         })
         .collect::<Result<_>>()?;
-    let net = download::Net::new(a.ca_cert.as_deref())?;
+    let mut net = Fetch {
+        ca: a.ca_cert.clone(),
+        #[cfg(feature = "download")]
+        net: None,
+    };
     let work = tempfile_dir(&a.out)?;
     let out = std::fs::File::create(&a.out)
         .with_context(|| format!("cannot create {}", a.out.display()))?;
@@ -362,16 +435,31 @@ fn bundle(a: BundleArgs) -> Result<()> {
     let stamp = crate::rescan::utc_display(now);
     let mut added = 0;
     for e in chosen {
-        let licence_text = net.text(&e.licence_url).unwrap_or_else(|err| {
-            eprintln!("  (could not fetch the licence text: {err})");
-            String::new()
-        });
+        let licence_text = match e.local_licence() {
+            // a licence text next to the manifest (the user's own model)
+            Some(rel) => {
+                let p = m.local_file(rel)?;
+                std::fs::read_to_string(&p)
+                    .with_context(|| format!("{}: cannot read {}", e.id, p.display()))?
+            }
+            None if e.licence_url.is_empty() => String::new(),
+            None => net.text(&e.licence_url).unwrap_or_else(|err| {
+                eprintln!("  (could not fetch the licence text: {err})");
+                String::new()
+            }),
+        };
         let Some(how) = accept(e, &licence_text, &a.accept_licences)? else {
             println!("  skipped: licence not accepted");
             continue;
         };
         let file = match local.iter().find(|(i, _)| i == &e.id) {
             Some((_, p)) => p.clone(),
+            // a file next to the manifest: no download, the same hash check
+            None if e.local_path().is_some() => {
+                let p = m.local_file(e.local_path().unwrap_or_default())?;
+                println!("  local file {}", p.display());
+                p
+            }
             None if e.gated => {
                 println!(
                     "  {} needs a sign-in at its source. Download {} yourself, then add it with --from-file {}=PATH",
@@ -390,6 +478,16 @@ fn bundle(a: BundleArgs) -> Result<()> {
         let (h, n) = filia_models::sha256_file(&file)
             .with_context(|| format!("cannot read {}", file.display()))?;
         if !filia_models::matches(e, &h) {
+            if e.local_path().is_some() {
+                bail!(
+                    "{}: SHA-256 {h} ({n} bytes) of {} differs from {} in {}; if this is the file you mean, run `filia models fill {}` first",
+                    e.id,
+                    file.display(),
+                    e.sha256,
+                    m.origin,
+                    m.origin
+                );
+            }
             bail!(
                 "{}: SHA-256 {h} ({n} bytes) differs from {} in {}; the source changed or the download was altered, nothing was added",
                 e.id,
@@ -405,9 +503,14 @@ fn bundle(a: BundleArgs) -> Result<()> {
     let _ = std::fs::remove_dir_all(&work);
     println!();
     println!(
-        "{added} item(s) in {}. Copy it to the scanning machine and run `filia models install {}`.",
+        "{added} item(s) in {}. Copy it to the scanning machine and run `filia models install {}{}`.",
         a.out.display(),
-        a.out.display()
+        a.out.display(),
+        // install checks against the same list: a manifest of your own goes along
+        a.at.manifest
+            .as_ref()
+            .map(|p| format!(" --manifest {}", p.display()))
+            .unwrap_or_default()
     );
     if a.install && added > 0 {
         install(&a.out, &a.at)?;
@@ -415,15 +518,7 @@ fn bundle(a: BundleArgs) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "download"))]
-fn bundle(_: BundleArgs) -> Result<()> {
-    bail!(
-        "this FILia was built without the download client (feature `download`); make the bundle with another FILia build on a machine with internet access"
-    )
-}
-
 /// A work folder next to the output, for the downloads.
-#[cfg(feature = "download")]
 fn tempfile_dir(out: &Path) -> Result<PathBuf> {
     let base = out
         .parent()

@@ -15,14 +15,17 @@
 #                    optional yara-x engine); the watermark detectors of the sandbox's
 #                    `watermark` tool: "trustmark", "invisible-watermark", "videoseal",
 #                    "stable-signature" (the detector code in the image picks the entry by
-#                    role); later "type-detection" (Magika), "llm-explain", …
+#                    role); FILia's own steganalysis model "m6-jpeg-stego" (and its card,
+#                    "m6-jpeg-stego-card"; the sandbox's opt-in `steganalysis` tool); later "type-detection" (Magika), "llm-explain", …
 #   category         the type `filia models bundle` offers as a choice ("watermark-decoder",
 #                    "steganalysis", "yara-rules", …); default: the role
 #   licence_class    "permissive" (default), "non-commercial" or "unlicensed". The owner allows
 #                    the last two (18 Dec 2026) as optional entries for one's own
 #                    investigation; they are shown with a warning and never used in a paid or
 #                    hosted service.
-#   url              the original source, at a pinned revision
+#   url              the original source, at a pinned revision; in a manifest of your own also
+#                    "file:PATH", a file next to that manifest (your own model, e.g. models/m6/;
+#                    `filia models fill MANIFEST` writes its sha256 and bytes)
 #   sha256           of the downloaded file
 #   bytes            its size
 #   licence          SPDX id or name; licence_url: where its text is

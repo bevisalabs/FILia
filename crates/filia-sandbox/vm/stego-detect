@@ -1,0 +1,393 @@
+#!/opt/filia/wm/bin/python -IB
+# FILia steganalysis, FILia's own M6 JPEG model (tool "steganalysis", opt-in;
+# owner, 21 Dec 2026: "so I can run a test on real data").
+#   stego-detect INPUT [MODELS_DIR] [--dump-tiles=OUT.npz]
+# Runs every installed model of the category "steganalysis" whose role this
+# script knows (m6-jpeg-stego) on one JPEG and writes one JSON line per model
+# to stdout, then a summary line. The same script runs in the sandbox VM (as
+# the program's unprivileged user, no network, the models disk read-only at
+# /sandbox/models) and in a plain container for development.
+#
+# EXPERIMENTAL, UNCALIBRATED. The scores are raw model outputs: no threshold
+# has been calibrated on real photos yet, so nothing here is a detection. The
+# wording is "statistical traces typical of steganography", never "hidden
+# message found"; a finding made from it is at most low (ARCHITECTURE 0.2).
+#
+# The model's input is exactly what it was trained on (filia-detect-train,
+# train/m6_jpeg_stego.py and export/onnx_export.py): the quantised luminance
+# DCT coefficients as libjpeg reads them (jpeglib, the same library and
+# block layout as the training shards), times the luminance quantisation
+# table, as float32, in tiles of 32 x 32 whole blocks (256 x 256 pixels); the
+# inverse DCT without rounding or clipping is inside the ONNX graph. Tiles
+# with fewer than 256 non-zero AC coefficients are skipped (MIN_NZAC of
+# prep/stego.py: no embedding capacity, never trained on).
+#
+# Tiling: a grid of tiles plus three shifted passes (16 blocks = 128 px in x,
+# in y, and both); the last row and column of each pass are anchored at the
+# far edge, so every whole block is covered. Per file:
+#   s_spread  mean logit of p_stego over the scored tiles (a message spread
+#             over the whole image)
+#   s_local   mean of the 3 highest tile logits among tiles that share no
+#             block (a message in one region)
+#   method    the stego class with the highest mean probability over tiles
+#   payload   bin of the estimated payload (only if the model has the
+#             payload_bpnzac output), from the s_local tiles
+#   heat      per 128-px cell the mean logit of the tiles covering it
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+import tomllib
+
+# onnxruntime sends usage telemetry unless this is set before it is loaded
+# (seen by the sandbox's sensor, docs/SANDBOX.md)
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+VERSION = "m6-1"
+ROLES = {"m6-jpeg-stego"}
+CARD_ROLE = "m6-jpeg-stego-card"
+TILE_BLOCKS = 32          # 256 px
+SHIFT_BLOCKS = 16         # 128 px
+MIN_NZAC = 256            # prep/stego.py
+LOCAL_K = 3
+BATCH = 16
+EPS = 1e-6
+DEFAULT_CLASSES = ["cover", "juniward", "nsf5", "uerd"]   # M6 v2 dataset order (sorted)
+DEFAULT_BINS = ([0.15, 0.3], ["small", "medium", "large"])
+WORDING = ("statistical traces typical of steganography (experimental model, uncalibrated: raw "
+           "scores, no threshold; never proof of a hidden message)")
+# the IJG standard luminance table (libjpeg jcparam.c), for the quality estimate
+STD_LUMA = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55,
+            14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+            18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+            49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+
+
+def out(rec):
+    sys.stdout.write(json.dumps(rec) + "\n")
+    sys.stdout.flush()
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def file_name(url, ident):
+    """Entry::file_name of filia-models: the last part of the URL, made safe."""
+    path = url.split("?")[0].split("#")[0]
+    if path.startswith("file:"):   # a local entry (filia-models LOCAL)
+        path = path[len("file:"):]
+    name = path.rsplit("/", 1)[-1]
+    safe = "".join(c for c in name if c.isascii() and (c.isalnum() or c in "._-"))
+    return f"{ident}.bin" if not safe or safe.startswith(".") else safe
+
+
+def quality_estimate(qt):
+    """IJG quality whose scaled standard table equals (or comes closest to) the
+    luminance table: (quality, exact?). Tables of other encoders (cameras,
+    Photoshop) only come close."""
+    flat = [int(v) for row in qt for v in row]
+    # jpeglib gives the table in natural order, the standard list is in natural order too
+    best = None
+    for q in range(1, 101):
+        s = 5000 // q if q < 50 else 200 - 2 * q
+        t = [min(255, max(1, (v * s + 50) // 100)) for v in STD_LUMA]
+        d = sum(abs(a - b) for a, b in zip(t, flat))
+        if best is None or d < best[0]:
+            best = (d, q)
+    return best[1], best[0] == 0
+
+
+def positions(n):
+    """Tile starts (in blocks) of the grid and of the pass shifted by half a tile,
+    each pass anchored at the far edge."""
+    last = n - TILE_BLOCKS
+    out_ = set()
+    for off in (0, SHIFT_BLOCKS):
+        s = list(range(off, last + 1, TILE_BLOCKS))
+        if not s or s[-1] != last:
+            s.append(last)
+        out_.update(s)
+    return sorted(out_)
+
+
+def read_luma(path):
+    """(quantised luminance coefficients (bh, bw, 8, 8) int16 of whole blocks,
+    luminance table (8, 8), width, height, progressive?)."""
+    import jpeglib
+
+    j = jpeglib.read_dct(path)
+    y = j.Y
+    qt = j.get_component_qt(0)
+    w, h = int(j.width), int(j.height)
+    bh, bw = h // 8, w // 8      # whole blocks only (training crops were 8-aligned)
+    return y[:bh, :bw], qt, w, h, bool(j.progressive_mode)
+
+
+def tiles_of(y):
+    """Every tile position (by, bx) of the passes with its non-zero AC count and
+    whether it passes the MIN_NZAC rule."""
+    import numpy as np
+
+    bh, bw = y.shape[:2]
+    if bh < TILE_BLOCKS or bw < TILE_BLOCKS:
+        return []   # too small for one tile
+    res = []
+    for by in positions(bh):
+        for bx in positions(bw):
+            t = y[by:by + TILE_BLOCKS, bx:bx + TILE_BLOCKS]
+            nzac = int(np.count_nonzero(t)) - int(np.count_nonzero(t[..., 0, 0]))
+            res.append((by, bx, nzac, nzac >= MIN_NZAC))
+    return res
+
+
+def coef_of(y, qt, by, bx):
+    """The model input of one tile, exactly as training builds it: the quantised
+    coefficients as float32 times the table as float32 (train/m6_jpeg_stego.py
+    GpuTransform; exact, an int16 times a uint16 fits float32's mantissa)."""
+    import numpy as np
+
+    t = y[by:by + TILE_BLOCKS, bx:bx + TILE_BLOCKS]
+    return t.astype(np.float32) * qt.astype(np.float32)
+
+
+def logit(p):
+    p = min(1 - EPS, max(EPS, float(p)))
+    return math.log(p / (1 - p))
+
+
+def overlaps(a, b):
+    return abs(a[0] - b[0]) < TILE_BLOCKS and abs(a[1] - b[1]) < TILE_BLOCKS
+
+
+def local_top(scored, k=LOCAL_K):
+    """The k best tiles that share no block with each other (greedy by logit)."""
+    pick = []
+    for t in sorted(scored, key=lambda t: -t["logit"]):
+        if all(not overlaps((t["by"], t["bx"]), (p["by"], p["bx"])) for p in pick):
+            pick.append(t)
+            if len(pick) == k:
+                break
+    return pick
+
+
+def heat(scored, bh, bw):
+    """Mean logit per cell of SHIFT_BLOCKS x SHIFT_BLOCKS blocks (128 px), over
+    the tiles covering the cell; None where no scored tile covers it."""
+    rows, cols = math.ceil(bh / SHIFT_BLOCKS), math.ceil(bw / SHIFT_BLOCKS)
+    acc = [[[0.0, 0] for _ in range(cols)] for _ in range(rows)]
+    for t in scored:
+        for r in range(t["by"] // SHIFT_BLOCKS, min(rows, -(-(t["by"] + TILE_BLOCKS) // SHIFT_BLOCKS))):
+            for c in range(t["bx"] // SHIFT_BLOCKS, min(cols, -(-(t["bx"] + TILE_BLOCKS) // SHIFT_BLOCKS))):
+                acc[r][c][0] += t["logit"]
+                acc[r][c][1] += 1
+    grid = [[round(s / n, 3) if n else None for s, n in row] for row in acc]
+    return {"cell_px": SHIFT_BLOCKS * 8, "rows": rows, "cols": cols, "logit": grid}
+
+
+class M6:
+    def __init__(self, path, card):
+        import numpy as np
+        import onnxruntime as ort
+
+        ort.disable_telemetry_events()
+        ort.set_default_logger_severity(3)
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        so.intra_op_num_threads = max(1, os.cpu_count() or 1)
+        so.inter_op_num_threads = 1
+        with open(path, "rb") as f:   # as bytes: no external-data file is ever opened
+            self.sess = ort.InferenceSession(f.read(), so, providers=["CPUExecutionProvider"])
+        self.np = np
+        names = [o.name for o in self.sess.get_outputs()]
+        if "probs" not in names or "p_stego" not in names:
+            raise RuntimeError(f"not an M6 model: outputs {names}")
+        self.outputs = [n for n in ("probs", "p_stego", "payload_bpnzac") if n in names]
+        inp = self.sess.get_inputs()[0]
+        self.inp = inp.name
+        shape = list(inp.shape)
+        if shape[1:] != [TILE_BLOCKS, TILE_BLOCKS, 8, 8]:
+            raise RuntimeError(f"input shape {shape}: expected [N, 32, 32, 8, 8] (256-px tiles)")
+        n_cls = self.sess.get_outputs()[names.index("probs")].shape[-1]
+        classes = (card or {}).get("classes")
+        if not (isinstance(classes, list) and all(isinstance(c, str) for c in classes)):
+            classes = DEFAULT_CLASSES if n_cls in (None, len(DEFAULT_CLASSES)) else None
+        self.classes = classes
+        self.class_note = None if (card or {}).get("classes") else (
+            "no model card installed: class names assumed (cover, juniward, nsf5, uerd)")
+        pb = (card or {}).get("payload", {}).get("bins") if isinstance((card or {}).get("payload"), dict) else None
+        if isinstance(pb, dict) and isinstance(pb.get("edges"), list) and isinstance(pb.get("names"), list):
+            self.bins = ([float(e) for e in pb["edges"]], [str(n) for n in pb["names"]])
+        else:
+            self.bins = DEFAULT_BINS
+        self.version = f"M6 ONNX, onnxruntime {ort.__version__}"
+
+    def run(self, y, qt, pos):
+        """The outputs for the tiles at pos [(by, bx)], BATCH at a time (only one
+        batch of inputs in memory)."""
+        np = self.np
+        res = {n: [] for n in self.outputs}
+        for i in range(0, len(pos), BATCH):
+            x = np.stack([coef_of(y, qt, by, bx) for by, bx in pos[i:i + BATCH]])
+            for n, v in zip(self.outputs, self.sess.run(self.outputs, {self.inp: x})):
+                res[n].append(v)
+        return {n: np.concatenate(v) for n, v in res.items()}
+
+
+def payload_bin(v, bins):
+    edges, names = bins
+    i = sum(1 for e in edges if v >= e)
+    return names[i] if i < len(names) else f"bin{i}"
+
+
+def score(model, path, card_info):
+    t_wall, t_cpu = time.monotonic(), time.process_time()
+    y, qt, w, h, progressive = read_luma(path)
+    q, exact = quality_estimate(qt)
+    rec = {"width": w, "height": h, "progressive": progressive, "qf": q, "qf_exact": exact}
+    bh, bw = y.shape[:2]
+    if bh < TILE_BLOCKS or bw < TILE_BLOCKS:
+        rec.update(status="too-small", note=f"{w}x{h}: smaller than one 256x256 tile of whole 8x8 blocks")
+        return rec
+    tiles = tiles_of(y)
+    use = [t for t in tiles if t[3]]
+    rec.update(tiles=len(use), tiles_skipped=len(tiles) - len(use))
+    if not use:
+        rec.update(status="no-tiles", note=f"every tile has fewer than {MIN_NZAC} non-zero AC "
+                   "coefficients (flat content): nothing the model can judge")
+        return rec
+    o = model.run(y, qt, [(t[0], t[1]) for t in use])
+    probs, ps = o["probs"], o["p_stego"]
+    pay = o.get("payload_bpnzac")
+    scored = [{"by": t[0], "bx": t[1], "logit": logit(ps[i]), "i": i} for i, t in enumerate(use)]
+    top = local_top(scored)
+    mean_p = probs.mean(axis=0)
+    cls = model.classes
+    rec["s_spread"] = round(sum(t["logit"] for t in scored) / len(scored), 4)
+    rec["s_local"] = round(sum(t["logit"] for t in top) / len(top), 4)
+    rec["p_stego_max"] = round(float(ps.max()), 4)
+    rec["local_tiles"] = [{"x": t["bx"] * 8, "y": t["by"] * 8, "logit": round(t["logit"], 3)} for t in top]
+    if cls and len(cls) == len(mean_p):
+        rec["mean_probs"] = {c: round(float(p), 4) for c, p in zip(cls, mean_p)}
+        k = 1 + int(mean_p[1:].argmax())
+        rec["method"] = cls[k]
+    else:
+        rec["mean_probs"] = [round(float(p), 4) for p in mean_p]
+        rec["method"] = None
+    if model.class_note:
+        rec["class_note"] = model.class_note
+    if pay is not None:
+        v = float(sorted(float(pay[t["i"]]) for t in top)[len(top) // 2])
+        rec["payload"] = {"bpnzac": round(v, 3), "bin": payload_bin(v, model.bins),
+                          "note": "rough; meaningless when the scores are low"}
+    rec["heat"] = heat(scored, bh, bw)
+    rec["cpu_s"] = round(time.process_time() - t_cpu, 2)
+    rec["wall_s"] = round(time.monotonic() - t_wall, 2)
+    rec.update(card_info)
+    rec["status"] = "scored"
+    rec["note"] = WORDING
+    return rec
+
+
+def quiet_stderr():
+    """Warnings of the runtimes must never split a JSON line (one channel in the VM)."""
+    sys.stdout.flush()
+    fd = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(fd, 2)
+    os.close(fd)
+
+
+def dump_tiles(path, dest):
+    """Development and the parity test: every tile's model input as the model gets it."""
+    import numpy as np
+
+    y, qt, w, h, _ = read_luma(path)
+    tiles = [t for t in tiles_of(y) if t[3]]
+    np.savez(dest, pos=np.array([[t[0], t[1]] for t in tiles], dtype=np.int32).reshape(-1, 2),
+             coef=np.stack([coef_of(y, qt, t[0], t[1]) for t in tiles]) if tiles
+             else np.zeros((0, 32, 32, 8, 8), np.float32))
+    out({"tool": "stego-detect", "status": "dumped", "tiles": len(tiles), "width": w, "height": h})
+
+
+def main(argv):
+    dump = [a.split("=", 1)[1] for a in argv if a.startswith("--dump-tiles=")]
+    args = [a for a in argv if not a.startswith("--")]
+    if not args:
+        print("stego-detect INPUT [MODELS_DIR] [--dump-tiles=OUT.npz]", file=sys.stderr)
+        return 2
+    path = args[0]
+    if dump:
+        dump_tiles(path, dump[0])
+        return 0
+    quiet_stderr()
+    root = args[1] if len(args) > 1 else "/sandbox/models"
+    t_all = time.monotonic()
+    try:
+        with open(os.path.join(root, "installed.toml"), "rb") as f:
+            entries = tomllib.load(f).get("model", [])
+    except FileNotFoundError:
+        entries = []
+    stego = [e for e in entries if (e.get("category") or e.get("role")) == "steganalysis"]
+    models = [e for e in stego if e.get("role") != CARD_ROLE]
+    cards = {e.get("id"): e for e in stego if e.get("role") == CARD_ROLE}
+    if not models:
+        out({"tool": "stego-detect", "version": VERSION, "status": "no-models",
+             "note": f"no installed model of the category steganalysis in {root}"})
+        return 0
+    with open(path, "rb") as f:
+        magic = f.read(3)
+    if magic != b"\xff\xd8\xff":
+        out({"tool": "stego-detect", "version": VERSION, "status": "not-jpeg",
+             "note": "the M6 model reads JPEG coefficients: this file is not a JPEG"})
+        return 0
+    n_scored = 0
+    for e in models:
+        ident, role = e.get("id", "?"), e.get("role", "?")
+        rec = {"tool": "steganalysis", "id": ident, "role": role, "category": "steganalysis",
+               "licence": e.get("licence"), "licence_class": e.get("licence_class", "permissive"),
+               "experimental": True, "calibrated": False, "version": None, "status": None}
+        t0 = time.monotonic()
+        try:
+            if role not in ROLES:
+                rec.update(status="unsupported", note=f"no code for role {role!r} in this image")
+            else:
+                fp = os.path.join(root, ident, file_name(e.get("url", ""), ident))
+                if sha256(fp) != e.get("sha256", "").lower():
+                    rec.update(status="error", note="file changed since it was installed: not used")
+                else:
+                    card, card_info = None, {}
+                    ce = cards.get(f"{ident}-card")
+                    if ce is not None:
+                        cp = os.path.join(root, ce["id"], file_name(ce.get("url", ""), ce["id"]))
+                        if sha256(cp) == ce.get("sha256", "").lower():
+                            with open(cp, "rb") as f:
+                                card = json.loads(f.read(4 << 20))
+                            val = (card.get("metrics") or {}).get("val") or {}
+                            auc = val.get("auc") if isinstance(val, dict) else None
+                            card_info = {"card": ce["id"], "val_auc": auc if isinstance(auc, (int, float)) else None}
+                        else:
+                            card_info = {"card_note": "model card changed since it was installed: not used"}
+                    m = M6(fp, card)
+                    rec["version"] = m.version
+                    rec.update(score(m, path, card_info))
+        except Exception as ex:
+            rec.update(status="error", note=f"{type(ex).__name__}: {ex}"[:400])
+        rec["ms"] = int((time.monotonic() - t0) * 1000)
+        n_scored += rec["status"] == "scored"
+        out(rec)
+    out({"tool": "stego-detect", "version": VERSION, "status": "done", "models": len(models),
+         "scored": n_scored, "ms": int((time.monotonic() - t_all) * 1000)})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

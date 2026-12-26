@@ -3,13 +3,22 @@
 #   run-one.sh SAMPLE TOOL [TYPE]      TOOL: bsdtar 7z unzip unrar open probe
 #                                            watermark (the installed watermark
 #                                            detectors, wm-detect)
+#                                            steganalysis (FILia's own M6 JPEG
+#                                            model, stego-detect; opt-in, never
+#                                            part of "watermark")
 #                                            netprobe (a test program)
 # Env:
 #   VERSION            installed image (default dev); IMG overrides the folder
 #   MACHINE            microvm (default) or q35
-#   MEM, TIMEOUT       guest MiB (1024; 2560 for "open" and "watermark"), time limit in s
-#                      (300; 900 for "watermark": PyTorch on one vCPU is slow)
-#   MODELS=DIR         with TOOL=watermark: the installed models folder
+#   MEM, TIMEOUT       guest MiB (1024; 2560 for "open", "watermark" and
+#                      "steganalysis"), time limit in s (300; 900 for "watermark":
+#                      PyTorch on one vCPU is slow; 1800 for "steganalysis": a
+#                      12-MP photo is ~600 tiles of a CNN)
+#   CPUS=n             vCPUs of the sample VM (default 1; 1 to 16). The CPU cap
+#                      of the run's scope grows with it (n x 100 %).
+#   STEGO_JSON=FILE    with TOOL=steganalysis: also write the checked scores
+#                      there (stego-report.py; stego-batch.sh collects them)
+#   MODELS=DIR         with TOOL=watermark or steganalysis: the installed models folder
 #                      (`filia models install`; default $FILIA_MODELS or
 #                      ~/.local/share/filia/models). It reaches the guest as a
 #                      read-only ext4 disk built for this run.
@@ -65,6 +74,12 @@ case $TYPE in ''|*[!a-z0-9]*) echo "TYPE: [a-z0-9] only" >&2; exit 2 ;; esac
 [ "$TOOL" = open ] && MEM=${MEM:-2560}
 # the watermark detectors load PyTorch and models of up to a few hundred MB
 [ "$TOOL" = watermark ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-900}
+# the steganalysis model (onnxruntime, no PyTorch) on every tile of a photo
+[ "$TOOL" = steganalysis ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-1800}
+CPUS=${CPUS:-1}
+case $CPUS in ''|*[!0-9]*) echo "CPUS: a number" >&2; exit 2 ;; esac
+[ "$CPUS" -ge 1 ] && [ "$CPUS" -le 16 ] || { echo "CPUS: 1 to 16" >&2; exit 2; }
+VM_CPUS=$CPUS   # vmlib.sh: -smp and the scope's CPU cap of the sample VM (the sink keeps 1)
 WMTYPES=${WMTYPES:-}
 case $WMTYPES in *[!a-z0-9,-]*) echo "WMTYPES: [a-z0-9,-] only" >&2; exit 2 ;; esac
 MEM=${MEM:-1024}; TIMEOUT=${TIMEOUT:-300}
@@ -132,17 +147,23 @@ for f in control trace output debug; do : >"$W/$f.log"; done
 prepare_dir "$W"
 export FILIA_DENY_BPF="$W/deny.bpf"     # the run's parser jails reuse it (jail.sh)
 VMFILES="$W/scratch.ext4 $W/results.raw $W/control.log $W/trace.log $W/output.log $W/debug.log"
-# The models disk (TOOL=watermark): the installed models folder as a
-# read-only ext4 image, made here from the host's folder (the guest checks
-# every file's SHA-256 against installed.toml again before using it).
-if [ "$TOOL" = watermark ]; then
+# The models disk (TOOL=watermark or steganalysis): the installed models
+# folder as a read-only ext4 image, made here from the host's folder (the
+# guest checks every file's SHA-256 against installed.toml again before
+# using it).
+case $TOOL in watermark|steganalysis) MODELTOOL=1 ;; *) MODELTOOL=0 ;; esac
+if [ "$MODELTOOL" = 1 ]; then
   # the image must have been bundled with the watermark runtime ([sandbox] watermark, bundle.sh);
   # bundles from before the switch have no line and always carry it
   case $(awk '$1 == "watermark" {print $2}' "$IMG/MANIFEST" 2>/dev/null) in
-    none) echo "the image $IMG was bundled without the watermark runtime ([sandbox] watermark = "off"): bundle it again with watermark "onnx" or "full"" >&2; exit 2 ;;
+    none) echo "the image $IMG was bundled without the watermark runtime ([sandbox] watermark = \"off\"): bundle it again with watermark \"onnx\" or \"full\"" >&2; exit 2 ;;
   esac
+  # the steganalysis tool came with the image recipe of 21 Dec 2026 (stego-detect, jpeglib)
+  if [ "$TOOL" = steganalysis ]; then case $(awk '$1 == "steganalysis" {print $2}' "$IMG/MANIFEST" 2>/dev/null) in ''|none)
+    echo "the image $IMG has no steganalysis tool (stego-detect): bundle it again from this source (watermark \"onnx\" or \"full\")" >&2; exit 2 ;;
+  esac; fi
   MODELS=${MODELS:-${FILIA_MODELS:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/models}}
-  [ -f "$MODELS/installed.toml" ] || { echo "no installed models in $MODELS (filia models bundle --types watermark-decoder --install)" >&2; exit 2; }
+  [ -f "$MODELS/installed.toml" ] || { echo "no installed models in $MODELS (filia models install BUNDLE)" >&2; exit 2; }
   msize=$(( $(du -sbL "$MODELS" | cut -f1) / 1048576 * 11 / 10 + 32 ))M
   mkfs.ext4 -q -F -O ^has_journal -L filia-models -d "$MODELS" "$W/models.ext4" "$msize"
   chmod 0400 "$W/models.ext4"
@@ -222,7 +243,7 @@ if [ "$NET" = 1 ]; then
 -object filter-dump,id=d0,netdev=n0,file=/vm/io/slot0.pcap \
 -device $NETDEV,netdev=n0,mac=52:54:00:00:03:00"
       # exec: $! is the timeout process, and stopping it ends the chain to QEMU
-      (EXEC=exec launch "$W" "$SSLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" 384 $((TIMEOUT + 60))) \
+      (VM_CPUS=1 EXEC=exec launch "$W" "$SSLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" 384 $((TIMEOUT + 60))) \
         >"$W/net/sink-qemu.log" 2>&1 &
       SINK_PID=$!
       i=0; until grep -q '^FILIA:sink ready' "$W/net/sink-control.log" 2>/dev/null; do
@@ -244,7 +265,7 @@ fi
 # shellcheck disable=SC2086
 slot_files "${UIDSLOT:-}" $VMFILES
 MODELDISK=""
-[ "$TOOL" = watermark ] && MODELDISK="$(disk models /vm/models.ext4 on)"
+[ "$MODELTOOL" = 1 ] && MODELDISK="$(disk models /vm/models.ext4 on)"
 BINDS="--ro-bind $W/sample.raw /vm/sample.raw --bind $W/scratch.ext4 /vm/scratch.ext4 \
 --bind $W/results.raw /vm/results.raw --bind $W/control.log /vm/control.log \
 --bind $W/trace.log /vm/trace.log --bind $W/output.log /vm/output.log --bind $W/debug.log /vm/debug.log"
@@ -259,7 +280,7 @@ HARDEN=${HARDEN-"ia32_emulation=0 vsyscall=none slab_nomerge init_on_alloc=1 ran
 APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 $HARDEN \
 filia.len=$LEN filia.type=$TYPE filia.tool=$TOOL filia.timeout=$TIMEOUT"
 [ -n "${DEBUG:-}" ] && APPEND="$APPEND console=ttyS0"
-if [ "$TOOL" = watermark ]; then
+if [ "$MODELTOOL" = 1 ]; then
   BINDS="$BINDS --ro-bind $W/models.ext4 /vm/models.ext4"
   APPEND="$APPEND filia.models=1${WMTYPES:+ filia.wmtypes=$WMTYPES}"
 fi
@@ -339,12 +360,13 @@ grep -aqE 'Kernel panic|Oops|BUG:|general protection fault|WARNING: CPU' "$W/con
 sv=$(tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:survivors \([0-9]*\).*/\1/p' | head -1)
 [ "${sv:-0}" -gt 0 ] && echo "survivors" >>"$W/items.run"
 
-echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB)$( [ "$complete" = 1 ] || echo ', RUN INCOMPLETE')"
+echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB, $CPUS vCPU)$( [ "$complete" = 1 ] || echo ', RUN INCOMPLETE')"
 [ -s "$W/qemu.err" ] && { echo "== qemu messages (escaped)"; head -5 "$W/qemu.err" | cut -c1-200 | cat -v; }
 echo "== control (kernel messages and FILIA: lines from init)"
 tr -d '\r' <"$W/control.log" | head -20 | cat -v
 echo "== program output (escaped, first 20 lines)"
-head -20 "$W/output.log" | cat -v
+# (the steganalysis lines carry a heatmap: cut, stego-report.py shows them in full)
+head -20 "$W/output.log" | if [ "$TOOL" = steganalysis ]; then cut -c1-240; else cat; fi | cat -v
 if [ "$TOOL" = watermark ]; then
   # the detectors' JSON lines, read in the parser jail (written in the VM)
   echo "== watermark detectors (wm-report.py)"
@@ -352,6 +374,16 @@ if [ "$TOOL" = watermark ]; then
   parse_jail --ro-bind "$HERE/wm-report.py" /wm-report.py --ro-bind "$W/output.log" /o.log \
     --bind "$W/items.wm" /items -- /usr/bin/python3 -I /wm-report.py /o.log /items
   cat "$W/items.wm" >>"$W/items.run"
+fi
+if [ "$TOOL" = steganalysis ]; then
+  # the model's JSON lines, read in the parser jail (written in the VM)
+  echo "== steganalysis (stego-report.py; experimental, uncalibrated)"
+  : >"$W/items.stego"; : >"$W/stego.json"
+  parse_jail --ro-bind "$HERE/stego-report.py" /stego-report.py --ro-bind "$W/output.log" /o.log \
+    --bind "$W/items.stego" /items --bind "$W/stego.json" /stego.json -- \
+    /usr/bin/python3 -I /stego-report.py /o.log /items /stego.json
+  cat "$W/items.stego" >>"$W/items.run"
+  [ -z "${STEGO_JSON:-}" ] || cp "$W/stego.json" "$STEGO_JSON"
 fi
 echo "== results (tar listing, read in the parser jail)"
 parse_jail --ro-bind "$W/results.raw" /r.tar -- /usr/bin/tar -tvf /r.tar 2>&1 | head -20 | cat -v

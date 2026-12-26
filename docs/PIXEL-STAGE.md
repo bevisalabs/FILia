@@ -1,6 +1,7 @@
 # FILia – Pixel stage: safe decoding and invisible watermarks
 
-State: 18 Dec 2026. Status: **planned**; nothing of this stage is built yet.
+State: 21 Dec 2026. Status: the target design is **planned**; built so far: the watermark quick
+start (SANDBOX.md) and FILia's own M6 steganalysis model as an opt-in sandbox tool (below).
 Binding decisions: [ARCHITECTURE.md](ARCHITECTURE.md) section 0.2 (rows "Pixel stage …",
 "Watermark findings", "Non-commercial and unclear weights", "Vulnerable test image"). Full
 background, licences and sources: the research report
@@ -43,6 +44,98 @@ the target, but the first step is to get something running with tools that alrea
   (severity rule below).
 - Tool code comes into the image through the user-run `filia sandbox build`, pinned by version and
   SHA-256 (AGENTS rule 2).
+
+## Test the M6 model on your photos (steganalysis, opt-in)
+
+FILia's **own** JPEG steganalysis model (M6, trained in filia-detect-train) runs as the sandbox
+tool `steganalysis` (`vm/stego-detect`), owner 21 Dec 2026: *"prepare FILia to use this model in a
+bundle … so I can run a test on real data"*. It is **off by default**: it runs only when you ask
+for it with that tool or `stego-batch.sh`, never as part of a `watermark` run or a scan. It is
+**experimental and uncalibrated**: the report shows raw scores and never a verdict; a finding made
+from it is at most `low` (ARCHITECTURE 0.2), and the wording is *statistical traces typical of
+steganography*, never "hidden message found".
+
+**1. The model as a local bundle entry.** Copy [models/m6/](../models/m6/) (a manifest template and
+the licence text) to a folder of your own, put the exported `model.onnx` next to it (and, if you
+have it, the model card: see the comment in the manifest), then:
+
+```sh
+filia models fill manifest.toml                     # sha256 and bytes of model.onnx into the manifest
+filia models bundle --manifest manifest.toml --types steganalysis --out m6.tar
+filia models install m6.tar --manifest manifest.toml   # analysis host, offline
+filia models list --manifest manifest.toml          # m6-v2  steganalysis … installed
+```
+
+`url = "file:model.onnx"` is a path relative to the manifest (no `..`, no absolute path). Such an
+entry needs no network, also in a FILia built without the download client; it is checked by
+SHA-256 and size and its licence is shown and accepted exactly like a download's. A different
+`model.onnx` (a later epoch) is refused until you run `filia models fill` again.
+
+**2. The image.** The tool is part of the Linux sub-bundle's Python runtime (`[sandbox] watermark =
+"onnx"` or `"full"`; it adds jpeglib 1.0.2, 78 MiB, pinned by SHA-256). An image built before
+21 Dec 2026 has no `steganalysis` line in its MANIFEST and `run-one.sh` refuses the tool: build
+the Linux sub-bundle again (`crates/filia-sandbox/bundle.sh --guests linux --watermark onnx …`, or
+`WM_TORCH=0 crates/filia-sandbox/vm/bundle-image.sh VERSION OUTDIR` and `install-image.sh`).
+
+**3. One photo, or a folder.**
+
+```sh
+S="$(filia sandbox scripts)/vm"                               # the scripts this filia carries
+VERSION=<v> CPUS=4 UIDSLOT=2000 "$S/run-one.sh" photo.jpg steganalysis jpg
+VERSION=<v> CPUS=2 JOBS=2 UIDSLOT=2000 "$S/stego-batch.sh" ~/Pictures/test /tmp/m6-out
+```
+
+Each file runs in a fresh single-use VM (no network but the sink, the models disk read-only, the
+eBPF sensor on, as for the watermark tool). The scripts are the ones built into `filia`
+(`filia sandbox scripts`, checked byte for byte before use; from a clone,
+`crates/filia-sandbox/vm/` works the same). `UIDSLOT=2000` runs QEMU as a host uid of its own;
+`stego-batch.sh` takes the slots 2000 … 2000+JOBS−1, one per running VM, held by a lock, so
+parallel runs never share a uid (the range 2000–2999 is kept for it, ANALYSIS-HOST section 6.2). `stego-batch.sh` takes every regular file below the
+folder (JPEGs by their first bytes; others are listed as `not-jpeg`), and writes into the output
+folder `summary.csv` and `summary.json` (path, size, status, size in pixels, QF estimate, tiles,
+skipped tiles, S_spread, S_local, max p_stego, method guess, payload bin, CPU and wall time;
+**highest S_local first**), `report.html` (the table and a heatmap over each photo, offline, no
+script) and `runs/N.log` (each run's full report). `MODE=container` runs the same script in a
+container of the image instead (`--network=none`, read-only, no capabilities): faster to start,
+for development and your own known photos only, never for hostile files.
+
+**What it computes.** The model input is exactly the training input: the quantised luminance DCT
+coefficients as libjpeg reads them (jpeglib, the library and block layout of the training shards)
+times the luminance quantisation table, float32, in tiles of 32 × 32 whole blocks (256 × 256 px);
+the inverse DCT without rounding or clipping is inside the ONNX graph
+(`tests/stego/`: the tensors of six generated JPEGs equal the training code's bit for bit). Colour
+photos use their luminance channel; partial blocks at the right and bottom edge are left out.
+
+* **Tiles**: a grid plus three passes shifted by 16 blocks (128 px) in x, in y and in both; the
+  last row and column of each pass are anchored at the far edge. Tiles with fewer than 256 non-zero
+  AC coefficients (sky, flat colour) are skipped, as in training (`MIN_NZAC`). A photo under
+  256 × 256 is `too-small`; one with no textured tile is `no-tiles`.
+* **S_spread** = mean logit of p_stego over all scored tiles (a message spread over the photo);
+  **S_local** = mean of the three highest tile logits among tiles that share no block (a message
+  in one region). Logit 0 is p_stego 0.5.
+* **Method guess**: the stego class (J-UNIWARD, UERD, nsF5) with the highest mean probability over
+  the tiles; **payload bin** (small / medium / large, only for a model with the `payload_bpnzac`
+  output): the estimate of the S_local tiles, rough.
+* **Heatmap**: per 128-px cell the mean logit of the tiles covering it; in the text report one
+  character per cell (`.` < 0.1 … `#` ≥ 0.9 p_stego, blank where nothing was scored).
+* **QF estimate**: the IJG quality whose standard table equals the luminance table ("approx." for
+  cameras and editors with tables of their own). CPU and wall time per file.
+
+**Read the results with care.**
+
+* Trained on **simulated** J-UNIWARD, UERD and nsF5 in Open Images photos (CC BY 2.0) at QF 60–98,
+  single and double compressed. Real tools (Steghide, OutGuess, F5 implementations, JSteg) and
+  other embedding schemes were never seen; LSB in PNG is M5's field, not this model's.
+* **Uncalibrated**: no false-alarm rate on real photos is known yet. Expect false alarms, most on
+  photos that a platform or an editor recompressed, resized or sharpened, on very high qualities
+  (QF ≥ 98) and on unusual quantisation tables. Compare a photo with others from the same camera
+  and the same path (same QF, same platform) rather than with a fixed number.
+* A platform that recompresses (most messengers and social networks for photos sent as photos)
+  destroys a coefficient-domain message; traces survive only where the JPEG bytes are delivered as
+  they are (files sent as documents, mail attachments, cloud links, original downloads).
+* Time: about 0.85 CPU-seconds per tile on the test host (Xeon E5-2630, no AVX2): a 12-MP photo has
+  about 600 tiles, so 8–9 CPU-minutes, hence `CPUS` and a time limit of 1800 s for this tool; a
+  current CPU with AVX2/AVX-512 is several times faster.
 
 ## The target design (as decided)
 

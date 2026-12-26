@@ -548,6 +548,17 @@ telemetry to Microsoft's OneCollector by default on Linux. `wm-detect` now sets
 `ORT_DISABLE_TELEMETRY=1` before loading it (checked: no device id, no files) and calls
 `disable_telemetry_events()`. Any runtime added later gets the same check in the VM first.
 
+**Steganalysis (opt-in, 21 Dec 2026).** The tool `steganalysis` (`vm/stego-detect`, same venv,
+plus jpeglib) runs FILia's own M6 JPEG model (an installed entry of category `steganalysis`, role
+`m6-jpeg-stego`, usually a local bundle entry) on one JPEG; `wm-detect` never runs such entries.
+`run-one.sh FILE steganalysis jpg` gives it the models disk, 2.5 GiB and 1800 s (`CPUS=n` vCPUs,
+default 1; the scope's CPU cap grows with it); `stego-report.py` reads its JSON line in the parser
+jail (known keys, numbers range-checked, the heatmap capped) and prints the scores and a text
+heatmap; `STEGO_JSON=FILE` keeps the checked record, which `stego-batch.sh DIR OUT` collects into a
+CSV/JSON/HTML summary. An image without the tool (no `steganalysis` line in its MANIFEST) is
+refused. Experimental and uncalibrated: scores only, no detection, no item. Use and caveats:
+[PIXEL-STAGE.md](PIXEL-STAGE.md#test-the-m6-model-on-your-photos-steganalysis-opt-in).
+
 **Run it in a plain container** (same script, no VM; for development only, never with hostile
 files): build the image with `docker build` from `vm/` as `bundle-image.sh` does, then
 `docker run --rm --network=none -v MODELS:/sandbox/models:ro -v DIR:/in:ro IMAGE

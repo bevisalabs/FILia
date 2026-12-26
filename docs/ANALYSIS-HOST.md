@@ -429,7 +429,10 @@ every use).
 | `ANDROID_BASELINE`, `ANDROID_SAMPLES` | android-run, android-relearn, install-android | `~/.local/share/filia/android-baseline`, `~/.local/share/filia/android-samples` |
 | `RESULT_DIR` | run-one | the run's result for programs: `items`, `new`, `status` (`filia` reads them) |
 | (OUT argument) | android-run | the same for a phone run: `items`, `new`, `missing`, `background`, `status` |
-| `TIMEOUT`, `MEM` | run-one | the guest's time limit (300 s; 900 for `watermark`), memory (1024 MiB; 2560 for `open`, `watermark`) |
+| `TIMEOUT`, `MEM` | run-one, stego-batch | the guest's time limit (300 s; 900 for `watermark`; 1800 for `steganalysis`), memory (1024 MiB; 2560 for `open`, `watermark`, `steganalysis`) |
+| `CPUS` | run-one, stego-batch | the sample VM's vCPUs, 1–16 (default 1; `stego-batch.sh` 2); the run scope's CPU cap is *n* × 100 %; the sink keeps 1 |
+| `MODELS`, `WMTYPES`, `STEGO_JSON` | run-one, stego-batch | the installed models folder (`~/.local/share/filia/models`) for the tools `watermark` and `steganalysis`; only these detector types; the checked steganalysis record (`stego-report.py`) |
+| `JOBS`, `MODE` | stego-batch | files at the same time (1); `container` for development only (default `vm`) |
 | `FILIA_IMG_CHECKED`, `FILIA_IMG_RECHECK` | vmlib (all) | skip / force the templates' hashing (the ownership check always runs) |
 | `LIMITS=0`, `NET=0`, `VIEW=usr`, `TRACE=strace`, `HARDEN`, `DBG_INIT`, `DEBUG`, `KEEP` | run-one, vmlib | **diagnosing only**, weaken or change a run; `filia` never passes them |
 
@@ -447,6 +450,7 @@ every use).
 | 10–99 | Android VMs (`own-qemu.sh SLOT`, default and `filia`: 40); 99: `baseline.sh`'s `mkbenign` |
 | 100–999 | `baseline.sh`'s runs (100 + 2*n*, wrapping) |
 | 1010–1099 | Android helpers (`HSLOT` = SLOT + 1000) |
+| 2000–2999 | `stego-batch.sh` (`UIDSLOT=2000`: slots 2000 … 2000+JOBS−1, each held by a lock in `$TMPDIR/filia-stego-slots-UID` while a run uses it) and single `run-one.sh` runs started by hand |
 | 3000–31999 | Linux sample VMs of `filia` and `scheduler.py` (`--slot-base 3000`, checked) |
 | *s* + 32768 | the own sink of a Linux run in slot *s* |
 | 65000 | the shared sink of Linux runs |
@@ -465,6 +469,7 @@ own-sink and Linux ranges (now 100–999, clear of the Android helpers); the pho
 | `android-run.sh` | no deviation | the phone did not start or run | usage or setup | 3: something deviates, or no baseline |
 | `sink-pool.sh` | done; `status`: running | the sink did not come up; `status`: not running | usage or setup | |
 | `install-image.sh`, `install-android.sh` | installed (and activated) | bad contents or hashes, already installed, not activated (CPU, RAM folder, phone not online) | a name that is not a bundle's | |
+| `stego-batch.sh` | summary written (failed files are listed in it, `runs/N.log`) | | usage or setup (folder, `JOBS`, `UIDSLOT`, no M6 model installed) | |
 | `baseline.sh`, `android-baseline.sh`, `android-relearn.sh` | done (single failed runs are reported, not fatal) | | usage or setup | |
 | `host-check.sh` | no `FAIL` | a `FAIL` | | |
 | `setup-analysis-host.sh` | done (dry run or applied) | | usage, `--apply` without root | |

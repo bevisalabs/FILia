@@ -358,3 +358,104 @@ fn bundle_only_the_chosen_types() {
         "{err}"
     );
 }
+
+/// The owner's own model next to a manifest (models/m6/manifest.toml, the
+/// template of this repository): fill in the hash, bundle without any
+/// network, install offline (owner, 21 Dec 2026).
+#[test]
+fn bundle_and_install_a_local_model_from_the_m6_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let m6 = dir.path().join("m6");
+    std::fs::create_dir(&m6).unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/m6");
+    for f in ["manifest.toml", "LICENCE.txt"] {
+        std::fs::copy(repo.join(f), m6.join(f)).unwrap();
+    }
+    let manifest = m6.join("manifest.toml");
+    let models = dir.path().join("installed");
+    // the template before the model is there: fill says which file is missing
+    let o = filia(&models)
+        .args(["models", "fill"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("model.onnx"));
+    std::fs::write(m6.join("model.onnx"), b"not really an onnx file").unwrap();
+    let out = ok(&filia(&models)
+        .args(["models", "fill"])
+        .arg(&manifest)
+        .output()
+        .unwrap());
+    let (sha, n) = filia_models::sha256_file(&m6.join("model.onnx")).unwrap();
+    assert!(out.contains(&sha) && out.contains("m6-v2"), "{out}");
+    // (a CRLF checkout on Windows keeps its line endings)
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(text.contains(&format!("sha256 = \"{sha}\"\nbytes = {n}\n")));
+    assert!(text.starts_with("# FILia's own M6"), "comments are kept");
+    // bundle: no server, no proxy; the licence text comes from the folder
+    let tar = dir.path().join("m6.tar");
+    let out = ok(&filia(&models)
+        .args(["models", "bundle", "--manifest"])
+        .arg(&manifest)
+        .args([
+            "--types",
+            "steganalysis",
+            "--accept-licences",
+            "all",
+            "--out",
+        ])
+        .arg(&tar)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap());
+    assert!(
+        out.contains("local file") && out.contains("1 item(s)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("filia models install") && out.contains(" --manifest "),
+        "{out}"
+    );
+    // install offline, checked against the same manifest
+    let out = ok(&filia(&models)
+        .args(["models", "install"])
+        .arg(&tar)
+        .arg("--manifest")
+        .arg(&manifest)
+        .output()
+        .unwrap());
+    assert!(out.contains("installed m6-v2"), "{out}");
+    assert!(models.join("m6-v2/model.onnx").is_file());
+    let lic = std::fs::read_to_string(models.join("m6-v2/LICENCE.txt")).unwrap();
+    assert!(lic.contains("CC BY 2.0") && lic.contains("UNCALIBRATED"));
+    let inst = std::fs::read_to_string(models.join("installed.toml")).unwrap();
+    assert!(
+        inst.contains("url = \"file:model.onnx\"") && inst.contains("category = \"steganalysis\"")
+    );
+    let out = ok(&filia(&models)
+        .args(["models", "list", "--manifest"])
+        .arg(&manifest)
+        .output()
+        .unwrap());
+    assert!(
+        out.lines().any(|l| l.starts_with("m6-v2")
+            && l.contains("steganalysis")
+            && l.ends_with("installed")),
+        "{out}"
+    );
+    // a different model.onnx: refused, with the hint to fill in again
+    std::fs::write(m6.join("model.onnx"), b"another export").unwrap();
+    let o = filia(&models)
+        .args(["models", "bundle", "--manifest"])
+        .arg(&manifest)
+        .args(["--accept-licences", "all", "--out"])
+        .arg(dir.path().join("x.tar"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("filia models fill"));
+}
