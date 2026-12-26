@@ -488,7 +488,7 @@ fn prepare(a: PrepareArgs) -> Result<()> {
         "Move it to the machine that scans, compare the SHA-256 there, then: filia bundle install {}{}",
         target.file_name().unwrap_or_default().to_string_lossy(),
         if custom.is_some() {
-            " --manifest MANIFEST   (the manifest of your own it was prepared with)"
+            "   (with the manifest of your own it was prepared with: [bundle] manifest of the setup, or --manifest FILE)"
         } else {
             ""
         }
