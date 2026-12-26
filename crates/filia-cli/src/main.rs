@@ -120,7 +120,7 @@ struct ScanArgs {
     /// Print the result as JSON on standard output (a tree: as `-o -`, the summary stays on
     /// stderr; one file: the whole result with the engine overview in "check", instead of the
     /// table).
-    #[arg(long, conflicts_with = "output")]
+    #[arg(long)]
     json: bool,
     /// Exit with status 1 if a finding of at least this severity is found
     /// (info, low, medium, high).
@@ -333,6 +333,11 @@ fn scan_command(a: ScanArgs) -> Result<()> {
     };
     let mut run = a.run;
     if a.json {
+        if run.output.as_ref().is_some_and(|o| o.as_os_str() != "-") {
+            bail!(
+                "--json prints the result of a scan of folders on standard output; write it to a file with -o FILE.json instead (one file: --json and -o go together)"
+            );
+        }
         run.output = Some(PathBuf::from("-"));
     }
     scan(run, Mode::Scan, &reporting)

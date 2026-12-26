@@ -142,6 +142,15 @@ fn scan_without_a_setup_runs_the_static_profile_and_writes_the_index() {
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(read_json(&out)["inspection"].is_object());
 
+    // --json with -o FILE on a tree: said, nothing scanned
+    let o = filia()
+        .current_dir(work.path())
+        .args(["scan", "--no-config", "-q", "--json", "-o", "x.json"])
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("-o FILE.json"), "{}", stderr(&o));
     // --json: the result on standard output
     let o = filia()
         .current_dir(work.path())
@@ -211,11 +220,14 @@ fn scan_of_one_file_prints_the_engine_table() {
     // no result file unless asked for
     assert!(!t.path().join("filia-report.filia").exists());
 
+    let kept = t.path().join("one.filia");
     let o = filia()
-        .args(["scan", "--no-config", "--json"])
+        .args(["scan", "--no-config", "--json", "-o"])
+        .arg(&kept)
         .arg(&file)
         .output()
         .unwrap();
+    assert!(kept.is_file(), "{}", stderr(&o));
     assert!(o.status.success(), "{}", stderr(&o));
     let r: Value = serde_json::from_slice(&o.stdout).unwrap();
     let c = &r["check"];
