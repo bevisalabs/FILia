@@ -112,8 +112,8 @@ case $TOOL in
   watermark) set -- /opt/filia/wm-detect "/sandbox/in/input.$TYPE" /sandbox/models ${WMTYPES:+--types=$WMTYPES} ;;
   # FILia's own steganalysis model (stego-detect; opt-in, experimental): one JSON line each
   steganalysis) set -- /opt/filia/stego-detect "/sandbox/in/input.$TYPE" /sandbox/models ;;
-  # the audio analysis of the decoded samples (filia-audio-analyze): one JSON report
-  audio) set -- /opt/filia/filia-audio-analyze "/sandbox/in/input.$TYPE" --max-seconds 600 ;;
+  # the audio analysis of the decoded samples (audio-one: the file, or each audio stream of a video)
+  audio) set -- /opt/filia/audio-one "/sandbox/in/input.$TYPE" "$TYPE" ;;
   *) die "unknown tool" ;;
 esac
 # The sensor first (FILia's eBPF sensor, as root; the program can neither

@@ -16,7 +16,7 @@
 #   MEM, TIMEOUT       guest MiB (1024; 2560 for "open", "watermark" and
 #                      "steganalysis"), time limit in s (300; 900 for "watermark":
 #                      PyTorch on one vCPU is slow; 1800 for "steganalysis": a
-#                      12-MP photo is ~600 tiles of a CNN; 2048 MiB and 600 s
+#                      12-MP photo is ~600 tiles of a CNN; 2048 MiB and 900 s
 #                      for "audio")
 #   CPUS=n             vCPUs of the sample VM (default 1; 1 to 16). The CPU cap
 #                      of the run's scope grows with it (n x 100 %).
@@ -84,8 +84,9 @@ case $TYPE in ''|*[!a-z0-9]*) echo "TYPE: [a-z0-9] only" >&2; exit 2 ;; esac
 [ "$TOOL" = watermark ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-900}
 # the steganalysis model (onnxruntime, no PyTorch) on every tile of a photo
 [ "$TOOL" = steganalysis ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-1800}
-# the audio analysis decodes up to 10 minutes of samples and runs FFTs over them
-[ "$TOOL" = audio ] && MEM=${MEM:-2048} && TIMEOUT=${TIMEOUT:-600}
+# the audio analysis decodes up to 10 minutes of samples per stream (every audio stream of a
+# video, taken out with ffmpeg) and runs FFTs over them
+[ "$TOOL" = audio ] && MEM=${MEM:-2048} && TIMEOUT=${TIMEOUT:-900}
 CPUS=${CPUS:-1}
 case $CPUS in ''|*[!0-9]*) echo "CPUS: a number" >&2; exit 2 ;; esac
 [ "$CPUS" -ge 1 ] && [ "$CPUS" -le 16 ] || { echo "CPUS: 1 to 16" >&2; exit 2; }

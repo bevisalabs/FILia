@@ -121,11 +121,11 @@ RUN if [ "$WM" = 0 ]; then mkdir -p /opt/filia/wm && echo none >/opt/filia/wm/ru
 RUN rm -f /usr/lib/chromium/chrome-sandbox \
  && find / -xdev -perm /6000 -type f -exec chmod ug-s {} + \
  && ! find / -xdev -perm /6000 -type f | grep -q .
-COPY run launch contents open-one init netprobe fsprobe mkbenign wm-detect stego-detect /opt/filia/
+COPY run launch contents open-one init netprobe fsprobe mkbenign wm-detect stego-detect audio-one /opt/filia/
 COPY --from=sensor-build /filia-sensor /sensor.bpf.o /opt/filia/
 COPY --from=audio-build /filia-audio-analyze /audio-version /opt/filia/
 RUN mkdir -p /sandbox/models \
  && chmod 0755 /opt/filia/run /opt/filia/launch /opt/filia/contents /opt/filia/open-one /opt/filia/init \
-      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/wm-detect /opt/filia/stego-detect \
+      /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/wm-detect /opt/filia/stego-detect /opt/filia/audio-one \
       /opt/filia/filia-sensor /opt/filia/filia-audio-analyze \
  && chmod 0644 /opt/filia/sensor.bpf.o

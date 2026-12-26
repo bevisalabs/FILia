@@ -216,6 +216,12 @@ pub const ANALYSES: &[&str] = &["watermark", "steganalysis", "audio"];
 const WATERMARK_IMAGES: &[&str] = &["jpg", "png", "webp", "bmp", "tiff", "gif"];
 /// Videos the watermark decoders sample frames of (ffmpeg).
 const WATERMARK_VIDEOS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp"];
+/// Videos whose audio streams the audio analysis takes out (ffmpeg in the VM) and decodes: every
+/// container the inspection knows as a video, and what ffmpeg reads besides.
+const AUDIO_VIDEOS: &[&str] = &[
+    "mp4", "mov", "m4v", "3gp", "3g2", "mkv", "webm", "avi", "ts", "mts", "m2ts", "mpg", "mpeg",
+    "flv", "wmv", "asf", "ogv", "insv", "lrv",
+];
 /// Audio the audio analysis decodes (symphonia).
 const AUDIO_TYPES: &[&str] = &[
     "wav", "rf64", "aif", "aiff", "aifc", "mp3", "mp2", "flac", "ogg", "oga", "opus", "m4a", "aac",
@@ -237,7 +243,7 @@ pub fn analysis_tools(typ: &str, analyses: &[String]) -> Vec<&'static str> {
     if on("steganalysis") && typ == "jpg" {
         v.push("steganalysis");
     }
-    if on("audio") && AUDIO_TYPES.contains(&typ) {
+    if on("audio") && (AUDIO_TYPES.contains(&typ) || AUDIO_VIDEOS.contains(&typ)) {
         v.push("audio");
     }
     v
@@ -245,12 +251,12 @@ pub fn analysis_tools(typ: &str, analyses: &[String]) -> Vec<&'static str> {
 
 /// The time limit of a run of `tool` with the configured limit `base`: the analyses keep at
 /// least run-one.sh's own (watermark 900 s: PyTorch on one vCPU; steganalysis 1800 s: every
-/// tile of a photo; audio 600 s).
+/// tile of a photo; audio 900 s: every audio stream of a video).
 pub fn tool_timeout(tool: &str, base: Duration) -> Duration {
     let floor = match tool {
         "watermark" => 900,
         "steganalysis" => 1800,
-        "audio" => 600,
+        "audio" => 900,
         _ => 0,
     };
     base.max(Duration::from_secs(floor))
@@ -675,6 +681,17 @@ pub fn linux_result(
             st.get("sink").map_or("?", String::as_str)
         ),
     };
+    let mut run = run;
+    if tool == "audio" {
+        let r = analysis_report(dir);
+        match r.get("stream_count").and_then(serde_json::Value::as_f64) {
+            Some(n) if n < 0.5 => run.output.push_str("; no audio stream in the video"),
+            Some(n) => run
+                .output
+                .push_str(&format!("; {n} audio stream(s) analysed")),
+            None => {}
+        }
+    }
     Ok((run, findings))
 }
 
@@ -886,8 +903,48 @@ fn steganalysis_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>
 }
 
 fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
+    // the checked report: one entry per audio file or audio stream of a video
+    let streams: Vec<&serde_json::Value> =
+        match r.get("streams").and_then(serde_json::Value::as_array) {
+            Some(v) => v.iter().take(16).collect(),
+            None if r.is_object() => vec![r],
+            None => Vec::new(),
+        };
+    for s in streams {
+        audio_stream_findings(tool, s, f);
+    }
+}
+
+/// "audio stream 1 (aac, eng, SoundHandler): " for a stream of a video, "" for an audio file.
+fn stream_label(s: &serde_json::Value) -> String {
+    let Some(st) = s.get("stream").filter(|v| v.is_object()) else {
+        return String::new();
+    };
+    let mut parts = vec![{
+        let c = text(st, "codec", 32);
+        if c.is_empty() { "?".to_string() } else { c }
+    }];
+    for k in ["language", "handler"] {
+        let v = text(st, k, 60);
+        if !v.is_empty() {
+            parts.push(v);
+        }
+    }
+    let d = text(st, "duration", 16);
+    if !d.is_empty() {
+        parts.push(format!("{d} s"));
+    }
+    format!(
+        "audio stream {} ({}): ",
+        text(st, "index", 8),
+        parts.join(", ")
+    )
+}
+
+fn audio_stream_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
     use Severity::*;
     let ev = evidence_of(r);
+    let at = stream_label(r);
     if let Some(d) = r.get("deepsound").filter(|d| d.is_object()) {
         f.push(analysis_finding(
             tool,
@@ -895,7 +952,7 @@ fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
             "sandbox:audio-deepsound",
             Medium,
             format!(
-                "a DeepSound-format payload in the decoded samples: {}, {} file(s){}",
+                "{at}a DeepSound-format payload in the decoded samples: {}, {} file(s){}",
                 if yes(d, "encrypted") {
                     "encrypted"
                 } else {
@@ -924,7 +981,7 @@ fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
                 "sandbox:audio-lsb",
                 Low,
                 format!(
-                    "the lowest bit of channel {k} looks replaced: RS estimate {rs:.2} of the samples, chi-square {chi:.3} on the first tenth (provisional thresholds; music gives about 1 in 100 false alarms)"
+                    "{at}the lowest bit of channel {k} looks replaced: RS estimate {rs:.2} of the samples, chi-square {chi:.3} on the first tenth (provisional thresholds; music gives about 1 in 100 false alarms)"
                 ),
                 ev.clone(),
             ));
@@ -937,7 +994,7 @@ fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
             "sandbox:audio-echo",
             Info,
             format!(
-                "a cepstral peak at {:.2} ms (z {:.1}) as echo hiding adds; reverberant music does too",
+                "{at}a cepstral peak at {:.2} ms (z {:.1}) as echo hiding adds; reverberant music does too",
                 number(e, "peak_ms").unwrap_or(0.0),
                 number(e, "z").unwrap_or(0.0)
             ),
@@ -956,7 +1013,7 @@ fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
                 "sandbox:audio-beacon",
                 Low,
                 format!(
-                    "near-ultrasonic signal (17.5-22 kHz): {carriers} carrier(s){}; such beacons can identify the device or the receiver of the file (privacy)",
+                    "{at}near-ultrasonic signal (17.5-22 kHz): {carriers} carrier(s){}; such beacons can identify the device or the receiver of the file (privacy)",
                     if yes(b, "fsk") { ", an FSK pattern" } else { "" }
                 ),
                 ev.clone(),
@@ -969,7 +1026,7 @@ fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
                 "sandbox:audio-infrasonic",
                 Info,
                 format!(
-                    "{:.1} % of the energy below 20 Hz (an infrasonic marker, or rumble)",
+                    "{at}{:.1} % of the energy below 20 Hz (an infrasonic marker, or rumble)",
                     number(b, "infrasonic_share").unwrap_or(0.0) * 100.0
                 ),
                 ev,
@@ -2298,7 +2355,9 @@ mod tests {
         let all: Vec<String> = ANALYSES.iter().map(|s| s.to_string()).collect();
         assert_eq!(analysis_tools("jpg", &all), ["watermark", "steganalysis"]);
         assert_eq!(analysis_tools("png", &all), ["watermark"]);
-        assert_eq!(analysis_tools("mp4", &all), ["watermark"]);
+        assert_eq!(analysis_tools("mp4", &all), ["watermark", "audio"]);
+        assert_eq!(analysis_tools("mkv", &all), ["watermark", "audio"]);
+        assert_eq!(analysis_tools("ts", &all), ["audio"]);
         assert_eq!(analysis_tools("flac", &all), ["audio"]);
         assert!(analysis_tools("zip", &all).is_empty());
         assert!(analysis_tools("jpg", &[]).is_empty());
@@ -2308,7 +2367,7 @@ mod tests {
         );
         let base = Duration::from_secs(300);
         assert_eq!(tool_timeout("steganalysis", base).as_secs(), 1800);
-        assert_eq!(tool_timeout("audio", base).as_secs(), 600);
+        assert_eq!(tool_timeout("audio", base).as_secs(), 900);
         assert_eq!(tool_timeout("open", base).as_secs(), 300);
         assert_eq!(
             tool_timeout("watermark", Duration::from_secs(2000)).as_secs(),
@@ -2392,6 +2451,60 @@ mod tests {
         let t = result_dir("audio", "audio-no-output\n", "{}");
         let (_, f) = linux_result(t.path(), "audio", "wav", none).unwrap();
         assert!(f.iter().any(|x| x.rule == "FM-108"), "{f:?}");
+        // a video: per audio stream, the findings name the stream; no stream: a note in the run
+        let t = result_dir(
+            "audio",
+            "",
+            r#"{"stream_count": 2, "failed": [], "errors": [], "streams": [
+                {"stream": {"index": "1", "codec": "aac", "language": "eng"}, "lsb": [], "beacons": {"carriers": [{"hz": 19000}], "fsk": false}},
+                {"stream": {"index": "2", "codec": "pcm_s16le", "handler": "Commentary\u001b[2J"}, "lsb": [], "deepsound": {"encrypted": false, "file_count": 1}}]}"#,
+        );
+        let (run, f) = linux_result(t.path(), "audio", "mkv", none).unwrap();
+        let a: Vec<&Finding> = f.iter().filter(|x| x.rule.as_str() >= "FM-117").collect();
+        assert_eq!(a.len(), 2, "{f:?}");
+        assert!(
+            a.iter().any(|x| x.rule == "FM-118"
+                && x.detail
+                    .starts_with("audio stream 1 (aac, eng): near-ultrasonic")),
+            "{a:?}"
+        );
+        assert!(
+            a.iter().any(|x| x.rule == "FM-117"
+                && x.detail
+                    .starts_with("audio stream 2 (pcm_s16le, Commentary")
+                && x.detail.contains("a DeepSound")
+                && !x.detail.contains('\x1b')),
+            "{a:?}"
+        );
+        assert!(
+            run.output.contains("2 audio stream(s) analysed"),
+            "{}",
+            run.output
+        );
+        let t = result_dir(
+            "audio",
+            "",
+            r#"{"stream_count": 0, "streams": [], "failed": [], "errors": []}"#,
+        );
+        let (run, f) = linux_result(t.path(), "audio", "mp4", none).unwrap();
+        assert!(!f.iter().any(|x| x.rule.as_str() >= "FM-115"), "{f:?}");
+        assert!(
+            run.output.contains("no audio stream in the video"),
+            "{}",
+            run.output
+        );
+        // ffmpeg could not take a stream out: a note
+        let t = result_dir(
+            "audio",
+            "audio-extract-error 1\n",
+            r#"{"stream_count": 1, "streams": [], "failed": [{"stream": 0, "rc": 1}]}"#,
+        );
+        let (_, f) = linux_result(t.path(), "audio", "avi", none).unwrap();
+        assert!(
+            f.iter()
+                .any(|x| x.rule == "FM-109" && x.detail.contains("audio-extract-error")),
+            "{f:?}"
+        );
         // the rules exist
         for r in ["FM-115", "FM-116", "FM-117", "FM-118"] {
             assert!(crate::is_rule(r));

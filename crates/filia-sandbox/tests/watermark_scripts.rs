@@ -91,12 +91,12 @@ fn audio_report_checks_the_analysers_json() {
         &log,
         concat!(
             "warning: something\n",
-            "{\n  \"tool\": \"filia-audio-analyze\",\n  \"codec\": \"pcm\\u001b[2J\",\n  \"rate\": 44100,\n",
-            "  \"channels\": 2, \"seconds\": 3.5, \"cut\": false, \"decode_errors\": 0, \"bits\": 16,\n",
-            "  \"lsb\": [{\"samples\": 1000, \"chi_p\": 0.99, \"chi_p_head\": 1.0, \"rs_rate\": 0.95, \"mean_step\": 3.0, \"informative\": true}],\n",
-            "  \"deepsound\": {\"offset\": 0, \"mode\": \"aes\", \"encrypted\": true, \"layout\": \"filia\", \"damaged\": false, \"files\": [{\"name\": \"../../etc/x\\u0007\", \"size\": 12}]},\n",
-            "  \"beacons\": {\"possible\": true, \"reason\": \"\", \"bandwidth_hz\": 22000, \"carriers\": [{\"hz\": 18500, \"start_s\": 0, \"duration_s\": 1, \"peak_db\": 20}], \"fsk_tones\": [18000, 19000], \"fsk_changes\": 9, \"fsk\": true, \"infrasonic_share\": 2.5, \"infrasonic\": \"yes\"},\n",
-            "  \"echo\": {\"peak_ms\": 1.0, \"z\": 9.0, \"echo_like\": true}\n}\n",
+            "{\"tool\": \"filia-audio-analyze\", \"codec\": \"pcm\\u001b[2J\", \"rate\": 44100,",
+            "  \"channels\": 2, \"seconds\": 3.5, \"cut\": false, \"decode_errors\": 0, \"bits\": 16,",
+            " \"lsb\": [{\"samples\": 1000, \"chi_p\": 0.99, \"chi_p_head\": 1.0, \"rs_rate\": 0.95, \"mean_step\": 3.0, \"informative\": true}],",
+            " \"deepsound\": {\"offset\": 0, \"mode\": \"aes\", \"encrypted\": true, \"layout\": \"filia\", \"damaged\": false, \"files\": [{\"name\": \"../../etc/x\\u0007\", \"size\": 12}]},",
+            " \"beacons\": {\"possible\": true, \"reason\": \"\", \"bandwidth_hz\": 22000, \"carriers\": [{\"hz\": 18500, \"start_s\": 0, \"duration_s\": 1, \"peak_db\": 20}], \"fsk_tones\": [18000, 19000], \"fsk_changes\": 9, \"fsk\": true, \"infrasonic_share\": 2.5, \"infrasonic\": \"yes\"},",
+            " \"echo\": {\"peak_ms\": 1.0, \"z\": 9.0, \"echo_like\": true}}\n",
         ),
     )
     .unwrap();
@@ -122,6 +122,7 @@ fn audio_report_checks_the_analysers_json() {
     );
     assert_eq!(std::fs::read_to_string(&items).unwrap(), "");
     let j: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let j = &j["streams"][0];
     assert_eq!(j["lsb"][0]["rs_rate"], 0.95);
     assert_eq!(j["beacons"]["carriers"][0]["hz"], 18500.0);
     // out of range or of the wrong type: dropped, never passed on
@@ -206,4 +207,182 @@ fn wm_detect_without_detectors_says_so() {
     let v = run(&["--types=watermark-decoder"]);
     assert_eq!(v["status"], "no-detectors");
     assert!(v["note"].as_str().unwrap().contains("watermark-decoder"));
+}
+
+#[test]
+fn audio_report_takes_every_stream_of_a_video() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("output.log");
+    let (items, json) = (dir.path().join("items"), dir.path().join("analysis.json"));
+    let run = |text: &str| {
+        std::fs::write(&log, text).unwrap();
+        let o = Command::new(py)
+            .arg("-I")
+            .arg(vm("audio-report.py"))
+            .arg(&log)
+            .arg(&items)
+            .arg(&json)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            j,
+            std::fs::read_to_string(&items).unwrap(),
+        )
+    };
+    // two streams, one that ffmpeg could not take out
+    let (out, j, it) = run(concat!(
+        "{\"tool\": \"audio-streams\", \"streams\": 3}\n",
+        "{\"codec\": \"pcm\", \"rate\": 48000, \"channels\": 2, \"seconds\": 2.0, \"lsb_skipped\": \"lossy codec\", \"stream\": {\"index\": \"1\", \"codec\": \"aac\", \"language\": \"eng\", \"evil\": \"x\"}, \"beacons\": {\"carriers\": [{\"hz\": 19000}], \"fsk\": false}}\n",
+        "{\"codec\": \"pcm\", \"rate\": 44100, \"channels\": 1, \"seconds\": 1.0, \"stream\": {\"index\": \"2\", \"codec\": \"pcm_s16le\", \"handler\": \"Sound\\u001b[2J\"}, \"deepsound\": {\"encrypted\": false, \"files\": []}}\n",
+        "{\"tool\": \"audio-streams\", \"stream\": 2, \"status\": \"extract-failed\", \"rc\": 1}\n",
+    ));
+    assert_eq!(j["stream_count"], 3.0);
+    assert_eq!(j["streams"].as_array().unwrap().len(), 2);
+    assert_eq!(j["streams"][0]["stream"]["language"], "eng");
+    assert!(j["streams"][0]["stream"].get("evil").is_none());
+    assert!(!j.to_string().contains('\u{1b}'));
+    assert_eq!(j["failed"][0]["rc"], 1.0);
+    assert!(out.contains("audio stream 1 (aac, eng"), "{out}");
+    assert_eq!(it, "audio-extract-error 1\n");
+    // a video without audio: said, no item
+    let (out, j, it) = run("{\"tool\": \"audio-streams\", \"streams\": 0}\n");
+    assert_eq!(j["stream_count"], 0.0);
+    assert!(out.contains("no audio stream in the video"), "{out}");
+    assert_eq!(it, "");
+}
+
+/// vm/audio-one, the guest side of the audio analysis, on videos made here with ffmpeg (no
+/// third-party media): every audio stream listed, taken out as WAV and handed over with its
+/// description; a stand-in analyser records what it got. Skipped without ffmpeg.
+#[test]
+fn audio_one_takes_out_every_audio_stream_of_a_video() {
+    let have = |c: &str| {
+        Command::new(c)
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("ffmpeg/ffprobe not found: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // the stand-in: one JSON line with the WAV's codec and the stream description it was given
+    let fake = d.join("analyze");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nc=$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 \"$1\")\nidx=$(sed -n 's/^index=//p' \"$6\" 2>/dev/null)\nlang=$(sed -n 's/^TAG:language=//p' \"$6\" 2>/dev/null)\necho \"{\\\"wav\\\": \\\"$c\\\", \\\"index\\\": \\\"$idx\\\", \\\"language\\\": \\\"$lang\\\", \\\"args\\\": \\\"$*\\\"}\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ff = |args: &[&str]| {
+        let o = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y"])
+            .args(args)
+            .current_dir(d)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    let video = ["-f", "lavfi", "-i", "testsrc=size=64x48:rate=5:duration=1"];
+    let tone = |hz: &str| format!("sine=frequency={hz}:sample_rate=44100:duration=1");
+    // no audio, one AAC track, two tracks (PCM with a language, and FLAC)
+    ff(&[&video[..], &["-c:v", "mpeg4", "none.mp4"]].concat());
+    ff(&[
+        &video[..],
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &tone("440"),
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "one.mp4",
+        ],
+    ]
+    .concat());
+    ff(&[
+        &video[..],
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &tone("19000"),
+            "-f",
+            "lavfi",
+            "-i",
+            &tone("440"),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-c:v",
+            "mpeg4",
+            "-c:a:0",
+            "pcm_s16le",
+            "-c:a:1",
+            "flac",
+            "-metadata:s:a:0",
+            "language=deu",
+            "two.mkv",
+        ],
+    ]
+    .concat());
+    let run = |name: &str, typ: &str| -> Vec<serde_json::Value> {
+        let work = d.join(format!("work-{name}"));
+        std::fs::create_dir(&work).unwrap();
+        let o = Command::new("sh")
+            .arg(vm("audio-one"))
+            .arg(d.join(name))
+            .arg(typ)
+            .env("FILIA_AUDIO_ANALYZE", &fake)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        // the WAVs and descriptions are gone afterwards
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}")))
+            .collect()
+    };
+    let none = run("none.mp4", "mp4");
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0]["streams"], 0);
+    let one = run("one.mp4", "mp4");
+    assert_eq!(one[0]["streams"], 1);
+    assert_eq!(one[1]["wav"], "pcm_s16le", "{one:?}");
+    assert!(
+        one[1]["args"]
+            .as_str()
+            .unwrap()
+            .contains("--compact --stream")
+    );
+    let two = run("two.mkv", "mkv");
+    assert_eq!(two[0]["streams"], 2, "{two:?}");
+    assert_eq!(two[1]["wav"], "pcm_s16le");
+    assert_eq!(two[1]["language"], "deu");
+    assert_eq!(two[1]["index"], "1");
+    assert_eq!(two[2]["index"], "2");
+    // an audio file goes to the analyser as it is
+    ff(&["-f", "lavfi", "-i", &tone("440"), "tone.wav"]);
+    let wav = run("tone.wav", "wav");
+    assert_eq!(wav.len(), 1);
+    assert!(
+        wav[0]["args"]
+            .as_str()
+            .unwrap()
+            .ends_with("--max-seconds 600 --compact")
+    );
 }

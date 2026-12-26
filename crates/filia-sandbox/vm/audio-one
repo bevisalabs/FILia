@@ -1,0 +1,44 @@
+#!/bin/sh
+# The "audio" tool in the guest (run by init as the unprivileged program user, under the sensor,
+# in /sandbox/out): the audio analysis of the decoded samples (filia-audio-analyze).
+#   audio-one FILE TYPE
+# An audio file is analysed as it is. A video: every audio stream is listed with ffprobe,
+# taken out one by one with ffmpeg (the samples copied where the codec is PCM, else decoded to
+# PCM WAV: 24-bit for lossless codecs with more than 16 bits, else 16-bit), at most MAX seconds
+# each, and analysed with its description (index, codec, language, handler, duration); the WAV
+# is deleted right after. At most 16 streams. Output: one JSON line per stream, after a line
+# {"tool": "audio-streams", "streams": N}; a stream that does not come out gives
+# {"tool": "audio-streams", "stream": I, "status": "extract-failed", "rc": RC}. No network
+# (the VM's card leads only to the sink); a crash of ffmpeg is the sensor's to see.
+set -u
+F=$1; T=$2; MAX=600
+A=${FILIA_AUDIO_ANALYZE:-/opt/filia/filia-audio-analyze}   # (tests: a stand-in)
+case $T in
+  wav|rf64|aif|aiff|aifc|mp3|mp2|flac|ogg|oga|opus|m4a|aac) exec "$A" "$F" --max-seconds "$MAX" --compact ;;
+esac
+n=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$F" 2>/dev/null | grep -c '^[0-9]') || n=0
+echo "{\"tool\": \"audio-streams\", \"streams\": $n}"
+i=0
+while [ "$i" -lt "$n" ] && [ "$i" -lt 16 ]; do
+  ffprobe -v error -select_streams "a:$i" \
+    -show_entries stream=index,codec_name,channels,sample_rate,duration,bits_per_raw_sample:stream_tags=language,handler_name \
+    -of default=nw=1 "$F" >"stream-$i.txt" 2>/dev/null
+  codec=$(sed -n 's/^codec_name=//p' "stream-$i.txt" | head -1)
+  bits=$(sed -n 's/^bits_per_raw_sample=//p' "stream-$i.txt" | head -1)
+  case $codec in
+    pcm_s16le|pcm_s24le|pcm_s32le|pcm_u8|pcm_f32le) enc=copy ;;
+    pcm_*|flac|alac|wavpack|tta|truehd|mlp|ape) case $bits in 2[0-9]|3[0-2]) enc=pcm_s24le ;; *) enc=pcm_s16le ;; esac ;;
+    *) enc=pcm_s16le ;;
+  esac
+  ffmpeg -nostdin -hide_banner -v error -i "$F" -map "0:a:$i" -vn -sn -dn -t "$MAX" \
+    -c:a "$enc" -f wav -y "stream-$i.wav" 2>/dev/null
+  rc=$?
+  if [ "$rc" = 0 ] && [ -s "stream-$i.wav" ]; then
+    "$A" "stream-$i.wav" --max-seconds "$MAX" --compact --stream "stream-$i.txt"
+  else
+    echo "{\"tool\": \"audio-streams\", \"stream\": $i, \"status\": \"extract-failed\", \"rc\": $rc}"
+  fi
+  rm -f "stream-$i.wav" "stream-$i.txt"
+  i=$((i + 1))
+done
+exit 0

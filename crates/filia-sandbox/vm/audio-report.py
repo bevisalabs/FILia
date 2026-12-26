@@ -6,9 +6,13 @@
 # output is hostile (only known keys, numbers range-checked, strings escaped
 # and capped, lists capped).
 #   audio-report.py OUTPUT.LOG [ITEMS] [JSON_OUT]
-# ITEMS gets "audio-error" or "audio-no-output" when nothing usable came back;
-# JSON_OUT the checked report, which `filia scan` turns into findings (FM-117,
-# FM-118) and keeps in the result.
+# The output is one JSON line per analysed file or audio stream (audio-one: for a
+# video, a line {"tool": "audio-streams", "streams": N} first, then one line per
+# stream with its "stream" description, or an "extract-failed" line).
+# ITEMS gets "audio-error" or "audio-no-output" when nothing usable came back,
+# "audio-extract-error N" when ffmpeg could not take streams out; JSON_OUT the
+# checked report ({"stream_count", "streams", "failed", "errors"}), which
+# `filia scan` turns into findings (FM-117, FM-118) and keeps in the result.
 import json
 import math
 import sys
@@ -92,54 +96,92 @@ def check(r):
     return out
 
 
-def first_object(text):
-    i = text.find("{")
-    while i >= 0:
-        try:
-            v, _ = json.JSONDecoder().raw_decode(text, i)
-            if isinstance(v, dict):
-                return v
-        except ValueError:
-            pass
-        i = text.find("{", i + 1)
-    return None
+STREAM_KEYS = ("index", "codec", "channels", "sample_rate", "duration", "bits", "language", "handler")
+
+
+def stream_of(v):
+    if not isinstance(v, dict):
+        return None
+    return {k: clean(v.get(k), 120) for k in STREAM_KEYS if v.get(k) is not None}
+
+
+def label(st):
+    if not st:
+        return ""
+    lang = f", {st['language']}" if st.get("language") else ""
+    hand = f", {st['handler']}" if st.get("handler") else ""
+    return f"audio stream {st.get('index', '?')} ({st.get('codec', '?')}{lang}{hand}, {st.get('duration', '?')} s): "
 
 
 def main(argv):
-    items, report = [], None
+    items = []
+    out = {"stream_count": None, "streams": [], "failed": [], "errors": []}
+    seen = False
     with open(argv[1], "rb") as fh:
-        text = fh.read(4 << 20).decode("utf-8", "replace")
-    r = first_object(text)
-    if r is None:
+        for raw in fh.read(8 << 20).splitlines():
+            if not raw.startswith(b"{"):
+                continue
+            try:
+                r = json.loads(raw[:4 << 20].decode("utf-8", "replace"))
+            except ValueError:
+                print("  (an unreadable audio analysis line)")
+                continue
+            if not isinstance(r, dict):
+                continue
+            seen = True
+            if r.get("tool") == "audio-streams":
+                if "streams" in r:
+                    out["stream_count"] = num(r.get("streams"), 0, 1e6)
+                    print(f"  audio streams in the video: {out['stream_count']}")
+                elif r.get("status") == "extract-failed" and len(out["failed"]) < 16:
+                    f = {"stream": num(r.get("stream"), 0, 1e6), "rc": num(r.get("rc"), -1e6, 1e6)}
+                    out["failed"].append(f)
+                    print(f"  audio stream {f['stream']}: ffmpeg could not take it out (exit {f['rc']})")
+                continue
+            st = stream_of(r.get("stream"))
+            if "error" in r and "codec" not in r:
+                if len(out["errors"]) < 16:
+                    out["errors"].append({"stream": st, "error": clean(r.get("error"), 200)})
+                print(f"  {label(st)}the samples did not decode: {clean(r.get('error'), 200)}")
+                continue
+            if len(out["streams"]) >= 16:
+                continue
+            report = check(r)
+            report["stream"] = st
+            report["lsb_skipped"] = clean(r.get("lsb_skipped"), 80) if r.get("lsb_skipped") else ""
+            out["streams"].append(report)
+            print(f"  {label(st)}{report['codec'] or '?'}, {report['rate']} Hz, {report['channels']} channel(s), "
+                  f"{report['seconds']} s{' (cut)' if report['cut'] else ''}")
+            for k, ch in enumerate(report["lsb"]):
+                print(f"    LSB channel {k}: chi_p {ch['chi_p']} (head {ch['chi_p_head']}), RS {ch['rs_rate']}"
+                      f"{'' if ch['informative'] else ' (not informative: loud material)'}")
+            if report["lsb_skipped"]:
+                print(f"    LSB: {report['lsb_skipped']}")
+            if report["deepsound"]:
+                d = report["deepsound"]
+                print(f"    DeepSound-format payload: {'encrypted' if d['encrypted'] else 'plain'}, "
+                      f"{d['file_count']} file(s){', damaged' if d['damaged'] else ''}")
+            b = report["beacons"]
+            if b:
+                print(f"    beacons: possible {b['possible']} ({b['reason']}), {len(b['carriers'])} carrier(s), "
+                      f"FSK {b['fsk']}, infrasonic {b['infrasonic']}")
+            if report["echo"]:
+                print(f"    echo: peak {report['echo']['peak_ms']} ms, z {report['echo']['z']}")
+    if not seen:
         print("  no audio analysis output (see the program output above)")
         items.append("audio-no-output")
-    elif "error" in r and "codec" not in r:
-        print(f"  filia-audio-analyze: the file did not decode: {clean(r.get('error'), 200)}")
+    elif out["stream_count"] == 0:
+        print("  no audio stream in the video")
+    elif out["errors"] and not out["streams"]:
         items.append("audio-error")
-        report = {"error": clean(r.get("error"), 200)}
-    else:
-        report = check(r)
-        print(f"  {report['codec'] or '?'}, {report['rate']} Hz, {report['channels']} channel(s), "
-              f"{report['seconds']} s{' (cut)' if report['cut'] else ''}")
-        for k, ch in enumerate(report["lsb"]):
-            print(f"  LSB channel {k}: chi_p {ch['chi_p']} (head {ch['chi_p_head']}), RS {ch['rs_rate']}"
-                  f"{'' if ch['informative'] else ' (not informative: loud material)'}")
-        if report["deepsound"]:
-            d = report["deepsound"]
-            print(f"  DeepSound-format payload: {'encrypted' if d['encrypted'] else 'plain'}, "
-                  f"{d['file_count']} file(s){', damaged' if d['damaged'] else ''}")
-        b = report["beacons"]
-        if b:
-            print(f"  beacons: possible {b['possible']} ({b['reason']}), {len(b['carriers'])} carrier(s), "
-                  f"FSK {b['fsk']}, infrasonic {b['infrasonic']}")
-        if report["echo"]:
-            print(f"  echo: peak {report['echo']['peak_ms']} ms, z {report['echo']['z']}")
+    if out["failed"]:
+        items.append(f"audio-extract-error {len(out['failed'])}")
     if len(argv) > 2:
         with open(argv[2], "w") as fh:
             fh.write("".join(x + "\n" for x in items))
     if len(argv) > 3:
         with open(argv[3], "w") as fh:
-            json.dump(report or {}, fh)
+            json.dump(out, fh)
 
 
 if __name__ == "__main__":

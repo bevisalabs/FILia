@@ -291,6 +291,8 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
     fs::write(&wav, b"RIFF....WAVEfmt ").unwrap();
     let zip = files.join("a.zip");
     fs::write(&zip, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+    let mp4 = files.join("clip.mp4");
+    fs::write(&mp4, b"\0\0\0\x18ftypisom").unwrap();
     let data = t.path().join("data");
     let models = t.path().join("models");
     let opts = VmOptions {
@@ -315,7 +317,7 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
         models: Some(models.clone()),
     };
     let out = vm::run_until(
-        &[jpg.clone(), wav.clone(), zip.clone()],
+        &[jpg.clone(), wav.clone(), zip.clone(), mp4.clone()],
         &opts,
         None,
         &|_| {},
@@ -368,5 +370,9 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
     );
     assert!(calls.contains("ENV TIMEOUT=1800"), "{calls}");
     assert!(calls.contains("ENV TIMEOUT=900"), "{calls}");
-    assert!(calls.contains("ENV TIMEOUT=600"), "{calls}");
+    assert!(calls.contains("ENV TIMEOUT=900"), "{calls}");
+    // the video: its viewers, the watermark decoders and the audio of its streams
+    let mut r3 = runs(3);
+    r3.sort();
+    assert_eq!(r3, ["audio", "open", "watermark"]);
 }
