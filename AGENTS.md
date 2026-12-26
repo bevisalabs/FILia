@@ -19,19 +19,21 @@ Read this first, then:
 
 These are the owner's standing rules. A change that breaks one is wrong, even if every test passes.
 
-1. **Offline at runtime.** `scan`, `inspect`, `serve`, `export`, `rules`, `bench`, `features`,
-   `models install`, `sandbox open|run` and the web page make **no network connection** and load
-   nothing from outside the binary, the result file and the user's own folders. No CDN, no web
-   fonts, no telemetry, no update check, no model or rule download during a scan. Only two
-   commands may use the network, and only because the user runs them on purpose on an online
-   machine: `filia models bundle` (cargo feature `download`) and `filia sandbox build`. A build
-   with `--no-default-features --features yara` must contain no network client at all.
+1. **Offline at runtime.** `index`, `scan`, `serve`, `export`, `rules`, `dev`, `bundle install`,
+   `bundle check` (and the deprecated `inspect`, `check`, `bench`, `features`, `models install`,
+   `sandbox open|run`) and the web page make **no network connection** and load nothing from
+   outside the binary, the result file and the user's own folders. No CDN, no web fonts, no
+   telemetry, no update check, no model or rule download during a scan. Only one command may use
+   the network, and only because the user runs it on purpose on an online machine:
+   `filia bundle prepare` (models: cargo feature `download`; sandbox: `bundle.sh` or the container
+   image), and until 0.3.0 its deprecated aliases `filia models bundle` and `filia sandbox build`.
+   A build with `--no-default-features --features yara` must contain no network client at all.
 2. **Never ship third-party models, rule sets or tools.** Third-party models and YARA rule sets
-   reach a scanner only through the user-run `filia models bundle` (online, licence accepted by
-   the user, SHA-256 checked) and `filia models install` or `inspect.models = "bundle.tar"`
+   reach a scanner only through the user-run `filia bundle prepare` (online, licence accepted by
+   the user, SHA-256 checked) and `filia bundle install` or `inspect.models = "bundle.tar"`
    (offline). Do not add model files, weights, `.yar` sets, `unrar` or other binaries to the
    repository, to `include_bytes!`, to release archives or to the sandbox image you publish.
-   The sandbox image is built by the user (`filia sandbox build`) from distribution packages and,
+   The sandbox image is built by the user (`filia bundle prepare`) from distribution packages and,
    for the pixel stage's tools, from PyPI or GitHub sources pinned by version and SHA-256
    (owner, 18 Dec 2026).
 3. **Models are optional.** Duplicate finding, the static checks and the rules must work fully
@@ -61,7 +63,7 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    never decoded; owner, 23 Dec 2026), and by the pixel/sample stage later (AudioSeal, beacons,
    audio tracks of videos; owner, 18 Dec 2026).
 9. **Platforms.** Linux is required. Duplicate finding and the static scan must keep working on
-   macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia sandbox`, and later the
+   macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia bundle`, and later the
    Windows VMs it drives) is **Linux-only**: do not port it, and do not add macOS- or
    Windows-specific sandbox code. On those platforms it must fail with a clear message.
 10. **Security of the tool itself:** `#![forbid(unsafe_code)]` in every crate (the sandbox

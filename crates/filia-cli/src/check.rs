@@ -1,4 +1,4 @@
-//! `filia check FILE`: one file through the whole investigation tree, with
+//! `filia scan FILE` (formerly `filia check FILE`): one file through the whole investigation tree, with
 //! one row per engine (name checks, content type and structure, bitstream,
 //! YARA, models, the sandbox with each of its programs and what the runs left
 //! behind). The same code runs a file uploaded to the page of `filia serve`
@@ -292,7 +292,7 @@ pub fn engines(
         YaraState::NotInstalled => {
             EngineRow::new("yara", st, STATIC[3].1, EngineState::NotInstalled)
                 .detail("FM-080 · your rule bundle")
-                .note("no YARA rule set installed (`filia models install`, inspect.yara)")
+                .note("no YARA rule set installed (`filia bundle install`, inspect.yara)")
         }
         YaraState::NotInBuild => EngineRow::new("yara", st, STATIC[3].1, EngineState::NotAvailable)
             .detail("FM-080")

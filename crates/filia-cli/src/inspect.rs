@@ -142,11 +142,11 @@ pub fn yara_problems(c: &filia_config::Config) -> Vec<String> {
                 format!("inspect.yara.rulesets: {id} is not a YARA rule set (role {})", e.role)
             }
             Some(_) => format!(
-                "inspect.yara.rulesets: {id} changed since it was installed in {} (install it again with `filia models install`)",
+                "inspect.yara.rulesets: {id} changed since it was installed in {} (install it again with `filia bundle install`)",
                 dir.root.display()
             ),
             None => format!(
-                "inspect.yara.rulesets: {id} is not installed in {} (see `filia models list`)",
+                "inspect.yara.rulesets: {id} is not installed in {} (see `filia bundle list`)",
                 dir.root.display()
             ),
         })
@@ -167,7 +167,7 @@ fn attach_given(
         let dir = filia_models::ModelDir::new(p);
         if dir.installed().models.is_empty() {
             bail!(
-                "inspect.models: {} holds no installed models (install a bundle there with `filia models install --models {}`)",
+                "inspect.models: {} holds no installed models (install a bundle there with `filia bundle install --models {}`)",
                 p.display(),
                 p.display()
             );

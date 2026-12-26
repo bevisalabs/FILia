@@ -30,7 +30,7 @@ the target, but the first step is to get something running with tools that alrea
   decoders (invisible-watermark DWT-DCT, Adobe TrustMark, Meta Video Seal / PixelSeal / AudioSeal,
   Watermark Anything, Stable Signature, InvisMark), steganalysis models (for example Aletheia),
   provenance tools (c2patool).
-- **`filia models bundle` asks the user which types to include** (watermark decoders,
+- **`filia bundle prepare` (formerly `filia models bundle`) takes the types the setup selects** (watermark decoders,
   steganalysis models, provenance tools, …) and shows **each item's licence class**:
   *permissive*, *non-commercial* or *unlicensed*. The user accepts each licence; nothing is shipped
   with FILia (AGENTS rule 2), and non-commercial or unlicensed entries are marked in the manifest and
@@ -42,7 +42,7 @@ the target, but the first step is to get something running with tools that alrea
 - Output: one line per tool and file (ran / failed / timed out, detected or not, payload bits),
   shown as information, or as a privacy finding when a decoded payload can identify a person
   (severity rule below).
-- Tool code comes into the image through the user-run `filia sandbox build`, pinned by version and
+- Tool code comes into the image through the user-run `filia bundle prepare`, pinned by version and
   SHA-256 (AGENTS rule 2).
 
 ## Test the M6 model on your photos (steganalysis, opt-in)
@@ -60,16 +60,17 @@ the licence text) to a folder of your own, put the exported `model.onnx` next to
 have it, the model card: see the comment in the manifest), then:
 
 ```sh
-filia models fill manifest.toml                     # sha256 and bytes of model.onnx into the manifest
-filia models bundle --manifest manifest.toml --types steganalysis --out m6.tar
-filia models install m6.tar --manifest manifest.toml   # analysis host, offline
-filia models list --manifest manifest.toml          # m6-v2  steganalysis … installed
+filia bundle fill manifest.toml                     # sha256 and bytes of model.onnx into the manifest
+filia bundle prepare --skip-sandbox --manifest manifest.toml --types steganalysis --out m6
+filia bundle install m6/filia-bundle-V.tar --manifest manifest.toml   # analysis host, offline
+filia bundle list --manifest manifest.toml          # m6-v2  steganalysis … installed
 ```
 
 `url = "file:model.onnx"` is a path relative to the manifest (no `..`, no absolute path). Such an
 entry needs no network, also in a FILia built without the download client; it is checked by
 SHA-256 and size and its licence is shown and accepted exactly like a download's. A different
-`model.onnx` (a later epoch) is refused until you run `filia models fill` again.
+`model.onnx` (a later epoch) is refused until you run `filia bundle fill` again. (`[bundle] manifest` and `[bundle] models` in
+the setup put it into every `filia bundle prepare` without these flags.)
 
 **2. The image.** The tool is part of the Linux sub-bundle's Python runtime (`[sandbox] watermark =
 "onnx"` or `"full"`; it adds jpeglib 1.0.2, 78 MiB, pinned by SHA-256). An image built before
@@ -80,14 +81,14 @@ the Linux sub-bundle again (`crates/filia-sandbox/bundle.sh --guests linux --wat
 **3. One photo, or a folder.**
 
 ```sh
-S="$(filia sandbox scripts)/vm"                               # the scripts this filia carries
+S="$(filia bundle scripts)/vm"                               # the scripts this filia carries
 VERSION=<v> CPUS=4 UIDSLOT=2000 "$S/run-one.sh" photo.jpg steganalysis jpg
 VERSION=<v> CPUS=2 JOBS=2 UIDSLOT=2000 "$S/stego-batch.sh" ~/Pictures/test /tmp/m6-out
 ```
 
 Each file runs in a fresh single-use VM (no network but the sink, the models disk read-only, the
 eBPF sensor on, as for the watermark tool). The scripts are the ones built into `filia`
-(`filia sandbox scripts`, checked byte for byte before use; from a clone,
+(`filia bundle scripts`, checked byte for byte before use; from a clone,
 `crates/filia-sandbox/vm/` works the same). `UIDSLOT=2000` runs QEMU as a host uid of its own;
 `stego-batch.sh` takes the slots 2000 … 2000+JOBS−1, one per running VM, held by a lock, so
 parallel runs never share a uid (the range 2000–2999 is kept for it, ANALYSIS-HOST section 6.2). `stego-batch.sh` takes every regular file below the
@@ -187,7 +188,7 @@ Efforts are estimates for one developer or agent with review: about 33–50 work
 
 | Phase | Deliverables | Effort | Status |
 |---|---|---|---|
-| **Q** | Quick start: `filia models bundle` with type selection and licence classes (permissive / non-commercial / unlicensed); existing third-party tools in the existing single-use sandbox VM, decoding and analysis in one guest; one result line per tool | small, to be estimated | **planned, next** |
+| **Q** | Quick start: the model bundle (`filia bundle prepare`) with type selection and licence classes (permissive / non-commercial / unlicensed); existing third-party tools in the existing single-use sandbox VM, decoding and analysis in one guest; one result line per tool | small, to be estimated | **planned, next** |
 | 0 | Decisions in ARCHITECTURE section 0 and AGENTS rules 2, 7, 8; this document, [CONTRIBUTING-DATA.md](CONTRIBUTING-DATA.md), [PLATFORM-TESTS.md](PLATFORM-TESTS.md) | 3–5 days (with the next two lines) | **in progress** (this pull request) |
 | 0 | Static C2PA soft-binding signals (algorithm, watermark actions, generator hints), vocabulary and rules in FILia-detect | (in phase 0) | planned, paused |
 | 0 | `filia compare`, static part: hashes, metadata and container differences, hash per compressed sample | (in phase 0) | planned, paused |

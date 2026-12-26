@@ -22,7 +22,7 @@ follow [CONTRIBUTING.md](../CONTRIBUTING.md) and the [CLA](../CLA.md); this page
 
 | Content | Default |
 |---|---|
-| Features from `filia features` (the numbers the models see) | yes, if selected |
+| Features from `filia dev features` (the numbers the models see) | yes, if selected |
 | Verdicts: rule ids, signal names, severities, tool results of the pixel stage (status, score, payload *presence*) | yes, if selected |
 | FRAW tiles: small crops of validated raw pixels, coefficients or audio samples ([PIXEL-STAGE.md](PIXEL-STAGE.md)) | only if selected, per file |
 | Platform test results ([PLATFORM-TESTS.md](PLATFORM-TESTS.md)): byte identity, dimensions, quantisation tables, metadata *block names*, encoder strings, box lists | yes, if selected |

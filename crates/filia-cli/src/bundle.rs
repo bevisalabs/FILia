@@ -84,6 +84,10 @@ struct PrepareArgs {
     /// the sub-bundles; default: the current folder if it is one.
     #[arg(long, value_name = "DIR")]
     source: Option<PathBuf>,
+    /// Sandbox: leave the sub-bundles (and a container image) out, e.g. for a bundle with new
+    /// models only.
+    #[arg(long, conflicts_with_all = ["source", "sub_bundles"])]
+    skip_sandbox: bool,
     /// Sandbox: take sub-bundles built before (`filia-sandbox-vm-V.tar`,
     /// `filia-sandbox-android-V.tar`, V = --version) from DIR instead of building them.
     #[arg(long, value_name = "DIR")]
@@ -326,7 +330,11 @@ fn prepare(a: PrepareArgs) -> Result<()> {
         manifest: manifest_path.clone(),
     };
     let m = at.manifest()?;
-    let p = plan(c, &m, &a.only, &a.types)?;
+    let mut p = plan(c, &m, &a.only, &a.types)?;
+    if a.skip_sandbox {
+        p.guests.clear();
+        p.image = false;
+    }
     print_plan(&p, &eff, &m.origin);
     if p.models.is_empty() && p.guests.is_empty() && !p.image {
         bail!(

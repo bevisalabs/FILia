@@ -1,9 +1,11 @@
 # FILia – Sandbox: opening archives and media with the real programs
 
 Status: **phase 5 of a scan, off unless `[sandbox] enabled = true`** (the `analysis` profile of
-`filia config init` turns it on), and the one-off commands `filia sandbox open|run`.
+`filia config init` turns it on); `filia scan FILE` opens one file with it, and `filia bundle`
+prepares, installs and checks it (owner, 26 Dec 2026: the setup decides what a scan analyses;
+the old one-off commands `filia sandbox open|run` are deprecated aliases until 0.3.0).
 **Linux hosts only** (the deep analysis): FILia builds the sandbox only on Linux; on macOS and
-Windows `filia sandbox` says so, phase 5 records its selection as `not-run` and opens nothing,
+Windows the sandbox parts of `filia bundle` say so, phase 5 records its selection as `not-run` and opens nothing,
 while duplicate finding and the static checks work there as usual. Windows *guests* (a Windows
 VM on the Linux analysis machine) stay planned. Every option is a key of the `[sandbox]` table of
 the scan configuration (`docs/filia.example.toml`), for the scan and the one-off commands alike.
@@ -35,19 +37,27 @@ prerequisite and Debian/Fedora names):
 ```sh
 # online machine (bundle host): Docker or Podman; for Android also KVM and an x86-64-v3 CPU
 git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
-filia sandbox build --source . --out ~/bundles --set 'sandbox.guests=["linux","android"]'
-#   -> filia-sandbox-vm-V.tar, filia-sandbox-android-V.tar, and their sha256
+filia config init --yes        # the analysis profile; for the phone: guests = ["linux", "android"] in filia.toml
+filia bundle prepare --source . --out ~/bundles
+#   -> filia-bundle-V.tar (the Linux and Android sub-bundles and the selected models, one
+#      SHA256SUMS) and filia-bundle-V.tar.sha256
 
-# analysis host (offline): the release binary (or the offline build, ANALYSIS-HOST.md), then
-sudo setup-analysis-host.sh --role analysis --apply [--android]   # from the scripts folder below
-filia sandbox install filia-sandbox-vm-V.tar         # checked, read-only, ~/.local/share/filia/vm/V
-filia sandbox baseline                                # once per image: what each program always does
-filia sandbox install filia-sandbox-android-V.tar    # Android: install and activate (snapshot)
-filia sandbox baseline --android ~/benign-samples     # Android: the phone's baselines (activation does it from ~/.local/share/filia/android-samples)
-filia sandbox check                                   # host checks, bundles, baselines, sink, Android
-filia scan /data --set sandbox.enabled=true           # or `filia config init` (analysis profile: engine "vm")
-filia sandbox activate                                # Android, after every reboot (RAM folder)
+# analysis host (offline): the release binary (or the offline build, ANALYSIS-HOST.md), the
+# same filia.toml, then
+sudo "$(filia bundle scripts)/vm/setup-analysis-host.sh" --role analysis --apply [--android]
+filia bundle install filia-bundle-V.tar   # every hash checked first; read-only, ~/.local/share/filia/vm/V;
+                                          # the Linux baseline; Android installed, activated (snapshot) and
+                                          # its baselines learned from ~/.local/share/filia/android-samples
+filia bundle check                        # host checks, models, bundles, baselines, sink, Android
+filia scan /data                          # the analysis profile: static checks, then the VM sandbox
+filia scan suspicious.zip                 # one file: every engine, one row each
 ```
+
+After a reboot the Android templates are gone from the RAM folder; the first scan that needs the
+phone activates it again by itself (said on stderr; `filia bundle check` shows the state). The
+deprecated commands (`filia sandbox build|install|activate|baseline|check`) still work until
+0.3.0; `filia sandbox baseline --android DIR` (the phone's baselines from another folder) has no
+new name yet.
 
 With `engine = "vm"`:
 
@@ -127,7 +137,7 @@ host), else the plain container (`sandbox.runtime = "runc"` to choose that expli
 `"kata"` means Kata Containers or no run at all). On the host kernel the sandbox says so, and it
 warns when the engine runs as root (rootful Docker): prefer rootless podman or rootless Docker.
 Neither Kata nor gVisor has been tested with this add-on yet (neither could be installed where
-it was built); `filia sandbox check` and the tests show whether the outside diff works with them.
+it was built); `filia bundle check` and the tests show whether the outside diff works with them.
 
 ## Where it runs: a dedicated analysis machine
 
@@ -137,8 +147,8 @@ RAM), never on the machine whose files are scanned. That changes the trade-offs:
 * **VMs are affordable**, so a VM per run is the target boundary, not a container on the shared
   kernel. 32 GB holds 6–8 analysis VMs of 2–4 GB at once.
 * **Linux guests:** Kata Containers ([Docker: alternative runtimes](https://docs.docker.com/engine/daemon/alternative-runtimes/)) as the engine's runtime puts each run in a microVM (Cloud
-  Hypervisor, QEMU or Firecracker on KVM) with the same image, the same `filia sandbox` commands
-  and the same outside diff. Install Kata on the analysis machine; `open` picks it automatically.
+  Hypervisor, QEMU or Firecracker on KVM) with the same image, the same `filia scan` and `filia bundle`
+  commands and the same outside diff. Install Kata on the analysis machine; `open` picks it automatically.
 * **Windows guests (later):** a Windows VM on QEMU/KVM with libvirt, started from a clean snapshot
   with a throw-away overlay disk per run and no network device. To reuse existing work, the
   candidate is [CAPEv2](https://github.com/kevoreilly/CAPEv2) (open source, the engine behind
@@ -206,7 +216,8 @@ Run model:
 2. When the sandbox cannot run (no engine, no image, no VM runtime and no
    `allow_shared_kernel`), the scan says so at the start, still runs and writes the static
    result, records the selection with status `not-run` and the reason, and exits with status 1.
-3. Later, on an existing result: `filia sandbox run result.filia` (same keys; the configuration
+3. Later, on an existing result: `filia scan --update result.filia -o new.filia` with the sandbox
+   on in the setup, or the deprecated `filia sandbox run result.filia` (until 0.3.0; same keys; the configuration
    stored in the result applies unless a file is given or found; `--dry-run` only lists the
    selection; `-o other.filia` writes elsewhere). Sandbox findings of the files opened again
    replace those of the earlier run.
@@ -223,7 +234,7 @@ Pre-warmed and reused VMs:
 | long-lived VM, new container per file inside it | ~0.2 s | an escape from one container owns the VM and can falsify later results until it is recycled; recycle every N files and at once after any high finding |
 | long-lived VM, no reset | ~0 | a file can plant something that changes every later verdict: not acceptable |
 
-**What is built: the pool keeps "one fresh VM per file".** `filia sandbox run` and `open` prepare
+**What is built: the pool keeps "one fresh VM per file".** Phase 5 (and the deprecated `filia sandbox run` and `open`) prepare
 the next runs ahead (container created, file copied in) while others run, and every run still
 uses its own container, once. With Kata Containers that is a VM of its own. The boot itself is
 taken off the critical path by Kata's **VM cache**, which keeps VMs booted ahead and hands each
@@ -242,8 +253,8 @@ vm_cache_endpoint = "/var/run/kata-containers/cache.sock"
 
 ```sh
 sudo kata-runtime factory init            # starts the cache server; keep it running (systemd)
-filia sandbox check                       # engine, image, and (Docker only) the runtimes it knows
-filia sandbox run scan.filia --set sandbox.select=containers --set sandbox.parallel=8
+filia bundle check                        # engine, image, and (Docker only) the runtimes it knows
+filia scan --update scan.filia -o new.filia --set sandbox.enabled=true --set sandbox.select=containers --set sandbox.parallel=8
 ```
 
 If the cache is not fast enough, the alternative is FILia driving Firecracker or Cloud
@@ -253,19 +264,18 @@ of its own and is not built.
 ## Use (containers)
 
 ```sh
-filia sandbox check            # engine, rootless or not, runtimes, image; and whether phase 5 can run
-filia sandbox build            # once; the only step that needs the network (Ubuntu packages)
+filia bundle check             # engine, rootless or not, runtimes, image; and whether phase 5 can run
+filia bundle prepare           # once; builds the image on this machine; the only step that needs the network
 filia scan                     # with [sandbox] enabled = true in ./filia.toml: phase 5 after the static scan
-filia sandbox open suspicious.zip invoice.rar report.pdf   # one-off; needs Kata Containers (a VM per run)
-filia sandbox open x.7z --set 'sandbox.tools=["7z"]' --json --fail-on high
-filia sandbox open x.zip --set sandbox.allow_shared_kernel=true   # without Kata: gVisor or the host kernel
-filia sandbox open x.bin -- sh -c 'file {in}'              # any program in the image
-filia sandbox run scan.filia --dry-run                     # phase 5 on an earlier result: the selection
-filia sandbox clean            # remove containers left by an interrupted run (Ctrl-C)
+filia scan suspicious.zip      # one file, every engine; needs Kata Containers (a VM per run)
+filia scan x.7z --set 'sandbox.tools=["7z"]' --json --fail-on high
+filia scan x.zip --set sandbox.allow_shared_kernel=true    # without Kata: gVisor or the host kernel
+filia bundle clean             # remove containers left by an interrupted run (Ctrl-C)
 ```
 
-The one-off commands take `-c FILE`, `--no-config` and `--set` like `filia scan`; `open` adds
-only what a single run needs (the files, `--json`, `--fail-on`, a custom command after `--`).
+The deprecated `filia sandbox open FILE… [-- COMMAND]` (any program in the image, e.g.
+`-- sh -c 'file {in}'`) and `filia sandbox run RESULT --dry-run` (the selection on an earlier
+result) still work until 0.3.0; they have no new name.
 
 To use it without any network, build once and move the image: `docker save filia-sandbox:<version>`
 and `docker load` on the offline machine. Every run uses `--pull=never`.
@@ -284,14 +294,14 @@ watermark = "off"               # the watermark detectors' runtime in the Linux 
 
 | selected | built (`crates/filia-sandbox/bundle.sh`) | installed with |
 |---|---|---|
-| `linux` | `filia-sandbox-vm-V.tar`: sample VM and sink VM (`vm/bundle-image.sh`); the watermark runtime only as selected (`off`: no PyPI/PyTorch download at all) | `filia sandbox install` (`vm/install-image.sh`) |
-| `android` | the Linux one too (Android's network runs go into its sink), and `filia-sandbox-android-V.tar` (`android-spike/bundle-android.sh`: pinned prebuilt, prepared, the phone seasoned once, the launcher's templates, the three Cuttlefish host programs with exactly their libraries, the helper) | `filia sandbox install` (`android-spike/install-android.sh`), after the Linux one |
+| `linux` | `filia-sandbox-vm-V.tar`: sample VM and sink VM (`vm/bundle-image.sh`); the watermark runtime only as selected (`off`: no PyPI/PyTorch download at all) | `filia bundle install` (`vm/install-image.sh`) |
+| `android` | the Linux one too (Android's network runs go into its sink), and `filia-sandbox-android-V.tar` (`android-spike/bundle-android.sh`: pinned prebuilt, prepared, the phone seasoned once, the launcher's templates, the three Cuttlefish host programs with exactly their libraries, the helper) | `filia bundle install` (`android-spike/install-android.sh`), after the Linux one |
 
 ```sh
-filia sandbox build --source FILIA-CLONE --out DIR   # engine "vm": runs bundle.sh for the selection, e.g.
+filia bundle prepare --source FILIA-CLONE --out DIR  # engine "vm": runs bundle.sh for the selection, e.g.
 crates/filia-sandbox/bundle.sh --guests linux,android --watermark off --version 0.2.0 --out DIR
-filia sandbox build            # outside a clone: prints that command
-filia sandbox check            # Selected / Bundle / Bundles: what is selected, installed, missing or not fitting
+filia bundle prepare --sub-bundles DIR --out OUT     # sub-bundles built before, into one bundle
+filia bundle check             # Selected / Bundle / Bundles: what is selected, installed, missing or not fitting
 ```
 
 Each sub-bundle is an uncompressed tar with a `MANIFEST` (version, inputs, the selection it was
@@ -302,9 +312,9 @@ the QEMU and machine it was taken with, so `install-android.sh` **activates** th
 bundle on the analysis host: templates into the RAM folder (`FILIA_ANDROID_VB`, default
 `/run/filia-vb`, a tmpfs of the caller's with mode 0711), one boot with Wi-Fi and the mobile
 link into a sink of the Linux sub-bundle, the snapshot only when both links are up and no
-Ethernet is left. After a reboot the RAM folder's content is gone: `filia sandbox activate`
-(`install-android.sh --activate DIR`; the folder itself comes back at boot with
-`setup-analysis-host.sh --android`).
+Ethernet is left. After a reboot the RAM folder's content is gone: the first `filia scan` that
+needs the phone activates it again (`install-android.sh --activate DIR`, with all its checks;
+said on stderr; the folder itself comes back at boot with `setup-analysis-host.sh --android`).
 Runs then need only `FILIA_ANDROID=DIR` (`own-qemu.sh`, `android-run.sh`). Each new
 snapshot gets new baselines: activation relearns every file type from the researcher's benign
 samples (`~/.local/share/filia/android-samples`, `android-relearn.sh`; 37 files, 17 types: 50 min).
@@ -317,7 +327,7 @@ sub-bundle 10 min with the prebuilt already downloaded (tar 2.2 GB: 47 members, 
 programs with their 13 libraries); install and activation 318 s (hashes, boot 49 s, Wi-Fi and
 LTE, snapshot 42 s); then 35 s per file (47 s for the first of a batch: template hashes).
 
-`filia sandbox check` reports a selected guest without its sub-bundle, an Android bundle not
+`filia bundle check` reports a selected guest without its sub-bundle, an Android bundle not
 activated, a watermark runtime selected that the installed Linux image does not carry (a
 watermark run with such an image is refused by `run-one.sh` as well), and unknown or doubled
 guest names (also a configuration problem for `filia scan`). The recipes (bundling) run from
@@ -349,7 +359,7 @@ stop moving, since files have no size limit), so a stalled engine ends the run w
 instead of hanging. Ctrl-C or SIGTERM removes the run's containers before FILia exits. After an
 uncatchable stop (SIGKILL, power loss) no container outlives its time limit, which `run` also
 enforces inside the container (`timeout -s KILL`, 60 s after `sandbox.timeout`), and
-`filia sandbox clean` removes what is left. Only regular files are opened: a FIFO or a device is
+`filia bundle clean` removes what is left. Only regular files are opened: a FIFO or a device is
 refused before it is opened, since opening one can block for ever.
 
 Programs by type (by content, not name): ZIP → unzip, 7z, bsdtar · 7z → 7z, bsdtar · RAR →
@@ -370,7 +380,7 @@ is reported (as `contents`). `Options::contents` turns this off for library user
 unrar is RARLAB's freeware unRAR (C++), from Ubuntu's `unrar` package (multiverse, source
 `unrar-nonfree`, 7.00 in Ubuntu 24.04). Its licence allows use and redistribution but not using
 the code to recreate the RAR compression algorithm; it is installed by the user's own
-`filia sandbox build`, never bundled with FILia.
+`filia bundle prepare`, never bundled with FILia.
 
 ## Findings
 
@@ -434,7 +444,7 @@ A first, deliberately small step of the pixel stage (owner, 18 Dec 2026: "someth
 with"; the two-guest design with FRAW and verdict records stays the plan). One sandbox VM decodes
 the file with the image's own decoders (Pillow, ffmpeg) and runs every installed watermark
 decoder on it, as the program's unprivileged user, without network. The weights come only from
-`filia models bundle`; they reach the guest as a read-only disk.
+the model part of `filia bundle prepare`; they reach the guest as a read-only disk.
 
 **What runs** (type `watermark-decoder` in the built-in manifest, each URL, licence file and
 SHA-256 checked on 18 Dec 2026):
@@ -456,12 +466,12 @@ only put it on [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md)). No
 **The commands**, from nothing to a result:
 
 ```sh
-# 1. online: choose the type and accept each licence (a terminal asks; scripts use --types)
-filia models bundle --out wm.tar
-filia models bundle --types watermark-decoder --accept-licences all --out wm.tar
+# 1. online: the decoders (with [sandbox] watermark = "onnx"|"full" and engine "vm" the setup
+#    selects them by itself, with the Linux sub-bundle); accept each licence
+filia bundle prepare --skip-sandbox --types watermark-decoder --accept-licences all --out DIR
 # 2. analysis host, offline: every file is checked against its SHA-256 again
-filia models install wm.tar
-filia models list
+filia bundle install DIR/filia-bundle-V.tar
+filia bundle list
 # 3. the image with the detectors' runtime (online, once; see docs/ANALYSIS-HOST.md section 5)
 crates/filia-sandbox/vm/bundle-image.sh wmq /tmp      # WM_TORCH=0: without PyTorch (-0.9 GiB)
 crates/filia-sandbox/vm/install-image.sh /tmp/filia-sandbox-vm-wmq.tar
@@ -583,7 +593,8 @@ files): build the image with `docker build` from `vm/` as `bundle-image.sh` does
   (measured on files the static checks found clean). Running every media file, also clean ones,
   is `select = "all"`; worth it once VMs are in place.
 * Planned: `filia kit` / `filia setup` to prepare an analysis machine in one step; today that is
-  `setup-analysis-host.sh`, `filia sandbox install`, `baseline` and `check` (engine vm).
+  `setup-analysis-host.sh`, `filia bundle install` (install and baselines) and `filia bundle
+  check` (engine vm).
 
 ## Tests that need the analysis machine (KVM, Kata Containers)
 

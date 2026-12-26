@@ -547,7 +547,7 @@ Merged from the four notes. Every test uses **own accounts and own, licence-clea
 created by the owner (no real user's data, no downloads of other people's media). For each run
 record the app version, OS and date, keep `exiftool -a -G1 -s -ee`, `mediainfo --Full`,
 `ffprobe -show_format -show_streams` and an MP4 box dump (`MP4Box -diso`) of input and output,
-and run `filia inspect` on both.
+and run `filia scan` on both.
 
 **Standard test material.** A JPEG and a HEIC that both carry EXIF GPS, XMP, IPTC (Creator,
 Copyright), an ICC profile and a C2PA manifest (c2patool with our own test certificate); a PNG

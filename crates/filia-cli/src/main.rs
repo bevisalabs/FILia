@@ -117,8 +117,9 @@ fn severity(s: &str) -> Result<filia_core::Severity, String> {
 struct ScanArgs {
     #[command(flatten)]
     run: RunArgs,
-    /// Print the result as JSON on standard output instead of the summary (a tree: as
-    /// `-o -`; one file: the whole result with the engine overview in "check").
+    /// Print the result as JSON on standard output (a tree: as `-o -`, the summary stays on
+    /// stderr; one file: the whole result with the engine overview in "check", instead of the
+    /// table).
     #[arg(long, conflicts_with = "output")]
     json: bool,
     /// Exit with status 1 if a finding of at least this severity is found

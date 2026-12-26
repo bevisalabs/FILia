@@ -36,7 +36,7 @@ test.describe("single-file check", () => {
     // no container engine here: the sandbox cannot be chosen, and says why
     await expect(page.getByTestId("check-sandbox")).toBeDisabled();
     await expect(page.getByTestId("host-sandbox")).toContainText("not available");
-    await expect(page.getByText("$ filia check FILE")).toBeVisible();
+    await expect(page.getByText("$ filia scan FILE")).toBeVisible();
     await page.getByRole("link", { name: "Result" }).click();
     await expect(page.getByRole("heading", { name: "Scan overview" })).toBeVisible();
   });
@@ -87,12 +87,12 @@ test.describe("single-file check", () => {
     await expect(page.getByTestId("check-start")).toBeVisible();
   });
 
-  test("filia check FILE --serve opens the check of that file", async ({ page }) => {
+  test("filia scan FILE --serve opens the check of that file", async ({ page }) => {
     const dir = mkdtempSync(join(tmpdir(), "filia-check-"));
     const file = join(dir, "invoice.gif");
     writeFileSync(file, GIF);
     const env = { ...process.env, FILIA_SANDBOX_ENGINE: "filia-test-no-engine" };
-    const child = spawn(filiaBin(), ["check", file, "--serve", "--no-config", "--set", "serve.open=false",
+    const child = spawn(filiaBin(), ["scan", file, "--serve", "--no-config", "--set", "serve.open=false",
       "--set", `serve.check_dir=${JSON.stringify(join(dir, "work"))}`], { env, stdio: ["ignore", "ignore", "pipe"] });
     try {
       const loginUrl = await new Promise<string>((ok, fail) => {
@@ -102,7 +102,7 @@ test.describe("single-file check", () => {
           const m = /Open: (\S+)/.exec(buf);
           if (m?.[1]) ok(m[1]);
         });
-        child.on("exit", (c) => fail(new Error(`filia check exited (${c}): ${buf}`)));
+        child.on("exit", (c) => fail(new Error(`filia scan exited (${c}): ${buf}`)));
       });
       await page.goto(loginUrl);
       await expect(page.getByTestId("check-result")).toBeVisible({ timeout: 60_000 });
