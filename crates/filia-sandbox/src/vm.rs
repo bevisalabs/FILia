@@ -931,7 +931,7 @@ fn stream_label(s: &serde_json::Value) -> String {
         }
     }
     let d = text(st, "duration", 16);
-    if !d.is_empty() {
+    if !d.is_empty() && d != "N/A" {
         parts.push(format!("{d} s"));
     }
     format!(
