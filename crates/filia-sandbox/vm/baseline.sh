@@ -5,7 +5,7 @@
 # file of the same type. Run once per installed image, on the analysis host.
 #   baseline.sh [REPEAT]          (default 2 runs per program and file)
 # Env: VERSION/IMG as run-one.sh; BASELINE (default "$IMG.baseline");
-#      PARALLEL (runs at a time, default 4; UIDSLOTs 100+).
+#      PARALLEL (runs at a time, default 4; uid slots 100..999, see vmlib.sh).
 # The harmless files are made in a VM by the image's own programs (tool
 # mkbenign: video, audio, images, PDF, and zip/tar/7z/gz of them), so the
 # analysis host needs no media tools. Their item lists are merged per
@@ -54,7 +54,8 @@ done
 echo "$(wc -l <"$jobs") runs, $PARALLEL at a time ..."
 # shellcheck disable=SC2016
 xargs -P "$PARALLEL" -L 1 sh -c '
-  slot=$((100 + 2 * $0)); [ "$slot" -lt 60000 ] || slot=$((100 + 2 * ($0 % 1000)))
+  # uid slots 100..999 (vmlib.sh): 100 + 2n, wrapping; PARALLEL runs never meet in one
+  slot=$((100 + 2 * ($0 % 450)))
   UIDSLOT=$slot ITEMS_TO="'"$BL"'/runs/$1-$2-$0.items" "'"$HERE"'/run-one.sh" "$3" "$1" "$2" \
     >"'"$BL"'/runs/$1-$2-$0.log" 2>&1 || echo "run $0 ($1 on $2) failed" >&2
 ' <"$jobs"

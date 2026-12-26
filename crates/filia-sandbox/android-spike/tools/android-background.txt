@@ -21,3 +21,15 @@ http GET play.googleapis.com /generate_N
 # times, whatever file is opened (seen in benign runs of several types, 19 and 21 Dec 2026).
 proc ot-daemon
 proc android.hardware.threadnetwork-service
+# The Settings app's periodic battery-usage logging (its database and history file), seen at
+# random in benign runs of several types through filia (22 Dec 2026), likely due after the
+# restore's clock jump; it never reads the sample.
+file /data/user_de/N/com.android.settings/databases/battery-usage-db-vN-shm
+file /data/user_de/N/com.android.settings/databases/battery-usage-db-vN-wal
+file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_historical_logs.xml
+# servicemanager (binder's service registry, parses no media) listed as a reader at random in
+# benign runs (21 and 22 Dec 2026), in any phase.
+reader scan servicemanager
+reader thumbnail servicemanager
+reader view servicemanager
+reader helper servicemanager

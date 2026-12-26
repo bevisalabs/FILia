@@ -1,11 +1,11 @@
 # Detection rules
 
 The rules of the inspection add-on (`inspect.enabled = true` in a scan, `filia inspect`) live in their own
-repository, [FILia-detect](https://github.com/mrwiora/FILia-detect), which FILia includes as
+repository, [FILia-detect](https://github.com/bevisalabs/FILia-detect), which FILia includes as
 the git submodule **`detect/`**. There you find:
 
-- the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos, videos, PDFs and
-  archives by content) and `rulesets/names/` (`filia-names`, the names of all files);
+- the rulesets, one file per category: `rulesets/media/` (`filia-media`, photos, videos, audio,
+  PDFs and archives by content; audio since 0.2, category `audio`, FM-140…159) and `rulesets/names/` (`filia-names`, the names of all files);
 - the test cases for every rule (`tests/media/`, `tests/names/`);
 - the rule format, severity guide and how to add a rule (`docs/FORMAT.md`, `CONTRIBUTING.md`);
 - the signals, regions and types FILia produces (`schema/vocabulary.toml`).
@@ -17,7 +17,7 @@ the git submodule **`detect/`**. There you find:
 rule files or rulesets need no change in FILia's code. Building needs the submodule:
 
 ```sh
-git clone --recurse-submodules https://github.com/mrwiora/FILia
+git clone --recurse-submodules https://github.com/bevisalabs/FILia
 # or, in an existing clone:
 git submodule update --init
 ```
@@ -31,7 +31,7 @@ unknown signal, region or type fails with a message pointing to `min_filia`.
 ruleset of the same name:
 
 ```sh
-git clone https://github.com/mrwiora/FILia-detect ~/filia-detect
+git clone https://github.com/bevisalabs/FILia-detect ~/filia-detect
 filia rules list --set 'inspect.rules=["~/filia-detect"]'     # "replaces the bundled filia-media@…"
 filia rules test ~/filia-detect --set 'inspect.rules=["~/filia-detect"]'   # run its test cases
 filia scan ~/Pictures --set inspect.enabled=true --set 'inspect.rules=["~/filia-detect"]' -o photos.filia
@@ -68,7 +68,7 @@ no longer needed.
 ## File names (`filia-names`)
 
 With the inspection on, FILia checks the **name of every file**, including the files inside archives;
-content is checked for photos, videos, PDFs and archives (or every file with `inspect.scope = "all"`).
+content is checked for photos, videos, audio files, PDFs and archives (or every file with `inspect.scope = "all"`).
 `crates/filia-inspect/src/names.rs` gathers the facts and leaves the judgement to the rules:
 
 - **bash's view** (brush-parser): `name:shell-substitution`, `-chain`, `-pipe`, `-redirect`,

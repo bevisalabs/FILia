@@ -41,6 +41,16 @@
 #                      the installed image's folder + ".baseline". The report
 #                      shows only what is not in it.
 #   ITEMS_TO=FILE      also write the run's behaviour items there (baseline.sh)
+#   RESULT_DIR=DIR     also write the run's result for a program (FILia's VM
+#                      runner, `filia scan` phase 5 and `filia sandbox`) into
+#                      the existing folder DIR: "items" (every item), "new"
+#                      (what the baseline does not explain, the items no
+#                      baseline removes included; every item when there is no
+#                      baseline) and "status" (one "key value" per line:
+#                      complete 0|1, qemu_rc, program_exit (- if none), wall,
+#                      baseline yes|no, known, sink shared|own|none, tool,
+#                      type, mem, timeout). Written only when the run got that
+#                      far: a run that ends with exit 1 or 2 leaves none.
 #   OUTDIR=DIR         also unpack the results (the extraction folder) there
 #   SINK=shared|own    with NET=1: the shared sink of sink-pool.sh (default
 #                      when it runs), or a sink VM of this run's own (the
@@ -146,7 +156,7 @@ if [ "$MODELTOOL" = 1 ]; then
   # the image must have been bundled with the watermark runtime ([sandbox] watermark, bundle.sh);
   # bundles from before the switch have no line and always carry it
   case $(awk '$1 == "watermark" {print $2}' "$IMG/MANIFEST" 2>/dev/null) in
-    none) echo "the image $IMG was bundled without the watermark runtime ([sandbox] watermark = "off"): bundle it again with watermark "onnx" or "full"" >&2; exit 2 ;;
+    none) echo "the image $IMG was bundled without the watermark runtime ([sandbox] watermark = \"off\"): bundle it again with watermark \"onnx\" or \"full\"" >&2; exit 2 ;;
   esac
   # the steganalysis tool came with the image recipe of 21 Dec 2026 (stego-detect, jpeglib)
   if [ "$TOOL" = steganalysis ]; then case $(awk '$1 == "steganalysis" {print $2}' "$IMG/MANIFEST" 2>/dev/null) in ''|none)
@@ -414,6 +424,16 @@ if [ -f "$BL" ]; then
   cat -v "$W/items.new" | sed 's/^/  /'
 else
   echo "== no baseline for $TOOL on $TYPE ($BL): all $(wc -l <"$W/items") items are shown above (baseline.sh)"
+fi
+if [ -n "${RESULT_DIR:-}" ]; then
+  if [ -f "$BL" ]; then cp "$W/items.new" "$RESULT_DIR/new"; known=$(grep -vE "$NEVER" "$W/items" | comm -12 - "$BL" | wc -l); bl=yes
+  else cp "$W/items" "$RESULT_DIR/new"; known=0; bl=no; fi
+  cp "$W/items" "$RESULT_DIR/items"
+  { echo "complete $complete"; echo "qemu_rc $RC"; echo "program_exit ${pe:--}"
+    echo "wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}")"; echo "baseline $bl"; echo "known $known"
+    echo "sink $( [ "$NET" = 1 ] && echo "$SINK" || echo none)"; echo "tool $TOOL"; echo "type $TYPE"
+    echo "mem $MEM"; echo "timeout $TIMEOUT"; } >"$RESULT_DIR/status.part"
+  mv "$RESULT_DIR/status.part" "$RESULT_DIR/status"
 fi
 [ -n "${DEBUG:-}" ] && { echo "== debug (serial, last 15 lines)"; tail -15 "$W/debug.log" | cat -v; }
 [ "${KEEP:-0}" = 1 ] && echo "kept: $W"

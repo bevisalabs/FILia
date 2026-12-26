@@ -161,7 +161,7 @@ CF=$PWD/cf-filia SEASON=$PWD/seasoned/vb BT_OFF=1 LAUNCH_EXTRA="--userdata_forma
   --data_policy=always_create --blank_data_image_mb=4096 --enable_host_bluetooth=false \
   --enable_modem_simulator=false --secure_hals=guest_keymint_insecure,guest_gatekeeper_insecure,oemlock" \
   ./spike.sh season
-./vb-prepare.sh seasoned/vb                # raw disks + console in bootconfig, in /dev/shm/filia-vb
+./vb-prepare.sh seasoned/vb                # raw disks + console in bootconfig, in /run/filia-vb/spike
 export CF_HOST=$PWD/cf-filia               # sensors_simulator; QEMU with virtio-gpu (or the host package's:)
 export QEMU=$CF_HOST/bin/x86_64-linux-gnu/qemu/qemu-system-x86_64 QEMU_SHARE=$CF_HOST/usr/share/qemu/x86_64-linux-gnu
 NET=sink SINK_SOCK=<sink slot socket> SAMPLE=samples/sample.pdf ./own-qemu.sh start   # ~43 s
@@ -185,7 +185,7 @@ SNAP=1 NET=sink SINK_SOCK=... SAMPLE=samples/sample.pdf ./own-qemu.sh start     
 ```
 
 The phone variant (mobile + Wi-Fi): season with the modem on (`SEASON=seasoned/phone`, without
-`--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /dev/shm/filia-vb-phone`, then
+`--enable_modem_simulator=false`), `vb-prepare.sh seasoned/phone /run/filia-vb/phone`, then
 `MOBILE=1 NET=sink` with a sink started with `SINK_SAMPLE_IPS=192.168.144.2` (under its own uid,
 the default; `SINK_UIDSLOT=` is no longer needed). The templates are hashed once; afterwards a
 stamp of their size, times and inode in `~/.local/state/filia/checked` skips the hashing until
@@ -356,6 +356,11 @@ Measured (host QEMU 11.1.4 with `-sandbox`, phone variant, nested): about 33 s p
 `+ result thumbnail empty`, `- result thumbnail ok`, `- file /data/media/N/Pictures/.thumbnails/N.jpg`.
 
 **RAM folder.** Templates and snapshots belong in a tmpfs of their own, not `/dev/shm` (its
-per-user quota broke a snapshot): `sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs /run/filia-vb`.
+per-user quota broke a snapshot): `/run/filia-vb`, 14 GiB, owned by FILia's user, mode 0711.
+`sudo ../vm/setup-analysis-host.sh --role analysis --android --user USER --apply` makes it a systemd
+mount unit (`run-filia\x2dvb.mount`), so it is there after every boot (empty: activate again,
+`install-android.sh --activate DEST`); `--android-ram SIZE` for another size; `host-check.sh
+--android` checks it. By hand, until the next boot:
+`sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs /run/filia-vb`.
 `mode=0711`: the VM and helper uids must be able to pass through the folders above `$VB`
 (nothing can be listed); `own-qemu.sh start` refuses a parent without it.

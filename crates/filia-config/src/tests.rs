@@ -121,6 +121,8 @@ fn every_key_is_listed() {
     let mut c = Config::default();
     c.inspect.models = Some("m.tar".into());
     c.inspect.models_manifest = Some("m.toml".into());
+    c.sandbox.vm_version = "1".into();
+    c.sandbox.vm_scripts = "s".into();
     let t = toml::Table::try_from(c).unwrap();
     fn walk(prefix: &str, t: &toml::Table, out: &mut Vec<String>) {
         for (k, v) in t {
@@ -395,8 +397,7 @@ fn preset_config(p: Preset) -> Config {
             c.sandbox.enabled = true;
             c.sandbox.select = SandboxSelect::InScope;
             c.sandbox.max_time = 8 * 3600;
-            c.sandbox.engine = "docker".into();
-            c.sandbox.runtime = "kata".into();
+            c.sandbox.engine = "vm".into();
         }
     }
     c
@@ -430,7 +431,7 @@ fn the_analysis_profile_is_the_one_of_the_review() {
     assert!(s.enabled && !s.allow_shared_kernel);
     assert_eq!(s.select, SandboxSelect::InScope);
     assert_eq!(s.max_time, 8 * 3600);
-    assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("docker", "kata"));
+    assert_eq!((s.engine.as_str(), s.runtime.as_str()), ("vm", "auto"));
     assert_eq!(s.parallel, 0);
     assert!(!c.serve.enabled);
     // and the starter file of `config init` says the same
@@ -596,6 +597,7 @@ fn sandbox_and_serve_values_are_checked() {
             "sandbox.engine: \"lxc\" is not an engine",
         ),
         ("[sandbox]\nruntime = \"\"", "sandbox.runtime"),
+        ("[sandbox]\nvm_version = \"../x\"", "sandbox.vm_version"),
         ("[sandbox]\nruntime = \"a b\"", "sandbox.runtime"),
         (
             "[sandbox]\ntools = [\"winrar\"]",
@@ -754,5 +756,22 @@ fn models_keys_parse_resolve_and_change_the_hash() {
             .any(|p| p.contains("only used with inspect.models")),
         "{:?}",
         c.models_problems()
+    );
+}
+
+#[test]
+fn the_vm_keys_keep_older_hashes_while_empty() {
+    // the canonical form leaves out sandbox.vm_version and vm_scripts while they are empty, so
+    // a configuration from before them keeps its config.sha256 (results compare on it)
+    let c = Config::default();
+    assert!(!c.to_toml().contains("vm_version"), "{}", c.to_toml());
+    let mut d = c.clone();
+    d.sandbox.vm_version = "0.1".into();
+    assert_ne!(c.sha256(), d.sha256());
+    assert!(
+        ok("version = 1\n[sandbox]\nengine = \"vm\"\nvm_version = \"0.1\"")
+            .sandbox
+            .engine
+            == "vm"
     );
 }

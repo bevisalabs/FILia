@@ -119,6 +119,15 @@ impl Tracker {
                 "the content is not a format FILia can follow: only its type was checked",
             );
         }
+        // audio formats FILia knows by type but does not walk yet
+        if let Some(t @ ("amr" | "caf" | "ape" | "au" | "asf")) = a.detected {
+            self.reason(
+                None,
+                &format!(
+                    "the content is {t} audio, whose structure FILia does not follow yet: only its type and name were checked"
+                ),
+            );
+        }
         if self.more > 0 {
             let more = self.more;
             self.reasons.push(format!("… and {more} more"));

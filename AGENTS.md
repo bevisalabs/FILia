@@ -2,8 +2,8 @@
 
 FILia is the **main project**. It holds the architecture, the test plan, the open points and the
 roadmap for itself and its two sister repositories,
-[FILia-detect](https://github.com/mrwiora/FILia-detect) (detection rules, submodule `detect/`)
-and [filia-detect-train](https://github.com/mrwiora/filia-detect-train) (models, evaluation
+[FILia-detect](https://github.com/bevisalabs/FILia-detect) (detection rules, submodule `detect/`)
+and [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) (models, evaluation
 corpus). Those keep only a README, a short `AGENTS.md`, the licence and the CLA. Do not start a
 second architecture, test plan or to-do list there; change the documents here.
 
@@ -56,8 +56,10 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    replacing the original), and FRAW kept as training data on the user's explicit opt-in
    ([docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md)).
 8. **Scope is media plus PDF**, and archives as containers of those. Office documents are out of
-   scope. Audio is in scope for the pixel/sample stage (AudioSeal, audio tracks of videos;
-   owner, 18 Dec 2026).
+   scope. **Audio is media**: its content is checked by default by the static stage (tags,
+   chunks, frames, pages, and the raw bytes of uncompressed WAV/AIFF samples counted on the host,
+   never decoded; owner, 23 Dec 2026), and by the pixel/sample stage later (AudioSeal, beacons,
+   audio tracks of videos; owner, 18 Dec 2026).
 9. **Platforms.** Linux is required. Duplicate finding and the static scan must keep working on
    macOS and Windows. The sandbox (`filia-sandbox`, phase 5, `filia sandbox`, and later the
    Windows VMs it drives) is **Linux-only**: do not port it, and do not add macOS- or
@@ -73,11 +75,27 @@ These are the owner's standing rules. A change that breaks one is wrong, even if
    attacker-controlled string (file names, archive member names, metadata, sandbox output)
    goes through the escaping helper (`visible()`) before it reaches a terminal; the UI never
    uses `{@html}`.
+11. **Licences never block testing or integrating** (owner, 23 Dec 2026). Any third-party tool,
+   library, model, weight file or dataset may be tested, evaluated and integrated, whatever its
+   licence (GPL, AGPL, non-commercial, unlicensed, proprietary freeware). Do not refuse, defer or
+   rewrite ("clean room") work because of a licence. Instead, record the licence where the
+   component is used (manifest, recipe, model card) and, if it is a problem for a hosted or paid
+   service, add a row to [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md) in the
+   same change. This rule governs FILia-detect and filia-detect-train too. Rule 2 (never ship
+   third-party models, rule sets or binaries) still applies.
+12. **No Windows tools in the toolchain** (owner, 23 Dec 2026), not even under Wine or in a
+   Windows VM: no Windows-only program is used to build, test, generate test data, analyse, train
+   or run CI in any of the three repositories. Where a Windows-only tool would be needed (for
+   example a steganography tool to produce positives), write the format in our own code instead
+   (e.g. FILia's own DeepSound-format generator). A future Windows **guest** in the sandbox, which
+   opens a suspicious file to see how Windows programs react to it, is an analysis target, not a
+   toolchain tool; it needs its own owner decision. This rule governs FILia-detect and
+   filia-detect-train too.
 
 ## Build
 
 ```sh
-git clone --recurse-submodules https://github.com/mrwiora/FILia.git   # detect/ is a submodule
+git clone --recurse-submodules https://github.com/bevisalabs/FILia.git   # detect/ is a submodule
 git submodule update --init                    # if you cloned without it
 cargo build --release                          # single binary target/release/filia, UI embedded
 cargo build --release --no-default-features --features yara   # the offline-only build (no downloader)
@@ -116,6 +134,11 @@ Re-run only what failed while you fix it. Run the full suite again before you co
   upload, names, contact data, device ids, GPS, per-recipient watermarks). Research and catalogue
   entries name what leaks and to whom it points, privacy-relevant markers first; the catalogue is
   [docs/PLATFORM-MARKERS.md](docs/PLATFORM-MARKERS.md) (ARCHITECTURE section 0.2).
+- **The VM sandbox** (`[sandbox] engine = "vm"`) is `crates/filia-sandbox/src/vm.rs` driving the
+  scripts of `vm/` and `android-spike/`, which `build.rs` builds into the binary. A script change
+  is a change of what `filia` runs: keep the result files (`RESULT_DIR`, `android-run.sh` OUT),
+  the item vocabulary (`vm.rs` classes, the `NEVER` list) and docs/ANALYSIS-HOST.md 6.2
+  (environment, uid slots, exit codes) in step, and never let a file name reach a shell.
 - **Record decisions** in `docs/ARCHITECTURE.md` (and the feature's own doc). If you change a
   default, a rule id, a key in the configuration or the result schema, say so in the PR.
 - **Configuration:** every setting lives in the TOML configuration (`filia-config`);
@@ -135,9 +158,11 @@ Re-run only what failed while you fix it. Run the full suite again before you co
 ## Licence
 
 AGPL-3.0-or-later ([LICENSE](LICENSE)); the owner plans dual licensing and a hosted service
-(ARCHITECTURE section 15). New dependencies must be compatible with the AGPL **and** with a
-proprietary licence: permissive only (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 at most), no GPL
-or AGPL crates or npm runtime packages. Outside contributions need the [CLA](CLA.md).
+(ARCHITECTURE section 15). Prefer permissive dependencies (MIT, Apache-2.0, BSD, ISC, Zlib,
+MPL-2.0), because they keep dual licensing simple. A GPL, AGPL or otherwise restricted crate,
+npm package, tool or model may still be tested and integrated (rule 11); list it in
+[docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md) with what has to happen
+before a hosted or paid service. Outside contributions need the [CLA](CLA.md).
 
 ## What not to do
 
@@ -145,8 +170,9 @@ or AGPL crates or npm runtime packages. Outside contributions need the [CLA](CLA
   path a scan, the web page or the export uses. Do not make a test depend on the internet
   (the `models` tests use a local HTTP server).
 - Do not commit or bundle third-party models, weights, YARA sets, sample malware, `unrar` or
-  other binaries. Do not change `crates/filia-models/models.toml` to point at anything that has
-  not passed the licence review in filia-detect-train.
+  other binaries. An entry in `crates/filia-models/models.toml` needs its original source, SHA-256,
+  licence and `licence_class` recorded; a restrictive licence is no reason to leave it out
+  (rule 11), it goes into [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md).
 - Do not add a size cut-off, a "skip files over N bytes", or a silent skip of a format.
 - Do not lower the severity of a "not inspected" finding below `medium`, and never let a quiet
   sandbox run lower or clear a static finding.

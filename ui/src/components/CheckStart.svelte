@@ -95,11 +95,10 @@
       <legend class="px-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">Engines</legend>
       <label class="flex min-h-7 items-center gap-2.5 text-sm"><input type="checkbox" checked disabled /> Static checks <span class="text-zinc-500">(always)</span></label>
       <label class="flex min-h-7 items-center gap-2.5 text-sm {sandboxReady ? '' : 'text-zinc-500'}">
-        <input type="checkbox" bind:checked={sandbox} disabled={!sandboxReady} data-testid="check-sandbox" /> Sandbox · container
+        <input type="checkbox" bind:checked={sandbox} disabled={!sandboxReady} data-testid="check-sandbox" /> Sandbox
         {#if !sandboxReady}<span>(not available)</span>{/if}
       </label>
-      <label class="flex min-h-7 items-center gap-2.5 text-sm text-zinc-500"><input type="checkbox" disabled /> Sandbox · Linux VM <span>(not available yet)</span></label>
-      <label class="flex min-h-7 items-center gap-2.5 text-sm text-zinc-500"><input type="checkbox" disabled /> Sandbox · Android <span>(planned)</span></label>
+      <p class="pl-6 text-xs text-zinc-500">The VM sandbox (<code>engine = "vm"</code>, the phone too when selected) or containers, as <code>[sandbox]</code> says; the host panel names it.</p>
     </fieldset>
     <div class="space-y-1.5 rounded-xl border border-zinc-200 bg-white p-4 text-sm dark:border-zinc-800 dark:bg-zinc-900" data-testid="check-host">
       <div class="text-xs font-semibold uppercase tracking-wide text-zinc-500">This analysis host</div>

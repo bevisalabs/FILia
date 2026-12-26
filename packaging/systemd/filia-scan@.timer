@@ -7,7 +7,7 @@
 
 [Unit]
 Description=Scheduled FILia scan of the configuration %i
-Documentation=https://github.com/mrwiora/FILia
+Documentation=https://github.com/bevisalabs/FILia
 
 [Timer]
 OnCalendar=daily

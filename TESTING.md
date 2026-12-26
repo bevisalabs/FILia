@@ -3,12 +3,12 @@
 The single test plan of the FILia project: FILia itself (parts A to I), its rules in
 FILia-detect (part J) and the models and evaluation corpus in filia-detect-train (part K), in the
 order to run them, with the exact commands and the expected results. Part A is what CI runs on
-every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no KVM, no Kata Containers,
-no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
+every pull request and push to `dev` and `main`. Most of the rest could **not** run where FILia was built (no bare-metal KVM, no x86-64-v3 CPU for
+Android, no Kata Containers, no HDD, no real samples) and must be run on the analysis machine. Write every result into the report template at the end (section L).
 
 Related: [AGENTS.md](AGENTS.md) (rules for agents), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 (design and decisions), [docs/SANDBOX.md](docs/SANDBOX.md) (sandbox design; its last section
-lists the same Kata tests as part C here), [docs/ROADMAP.md](docs/ROADMAP.md) (open points of
+lists the same Kata tests as part C here; the VM sandbox is part CV), [docs/ROADMAP.md](docs/ROADMAP.md) (open points of
 all three repositories). The other two repositories keep no test plan of their own.
 
 ## 0. The test machine
@@ -46,9 +46,9 @@ docker run --rm --runtime io.containerd.kata.v2 busybox uname -r   # prints the 
 Get the code (all three repositories next to each other):
 
 ```sh
-git clone --recurse-submodules -b dev https://github.com/mrwiora/FILia.git
-git clone https://github.com/mrwiora/FILia-detect.git
-git clone https://github.com/mrwiora/filia-detect-train.git
+git clone --recurse-submodules -b dev https://github.com/bevisalabs/FILia.git
+git clone https://github.com/bevisalabs/FILia-detect.git
+git clone https://github.com/bevisalabs/filia-detect-train.git
 cd FILia
 cargo build --release -p filia-cli
 F=$PWD/target/release/filia
@@ -67,11 +67,13 @@ Keep hostile samples out of the repositories, in password-protected archives
 | A3 | `cargo test --all` | all pass; 1 ignored (the opt-in `scale` test). About 285 tests at the time of writing; a lower count than the last report means tests were lost |
 | A4 | `FILIA_FUZZ_SEEDS=300 cargo test --release -p filia-core --test generated_library randomized` | passes (randomized trees around the 50 KiB boundary against the byte-wise oracle) |
 | A5 | `FILIA_FUZZ_ROUNDS=2000 cargo test --release -p filia-inspect --test stages` | passes (damaged archives and PDFs never panic, never hang past the time limit) |
-| A6 | `$F rules test detect/` | every FILia-detect test case passes with the real engine (332/332 or more) |
+| A6 | `$F rules test detect/` | every FILia-detect test case passes with the real engine (348/348 or more) |
 | A7 | `cd ui && npm ci --ignore-scripts && npm run check && npm run build && git diff --exit-code -- dist/index.html` | type check clean; the committed bundle is current |
 | A8 | `cargo build -p filia-cli && cd ui && npx playwright install chromium && npx playwright test` | all pass (about 55, a few skipped; `e2e/check.spec.ts` uploads a file through **Check a file** and checks every engine row) |
 | A9 | the `systemd-analyze verify` step of `.github/workflows/ci.yml` | no errors |
 | A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F sandbox build`) | 6 pass on runc (CI job `sandbox`) |
+| A18 | `cargo test -p filia-inspect --test audio` | 16 or more pass: generated clean WAV, AIFF, MP3, AAC, FLAC, Ogg Opus and M4A raise nothing; every hidden-data variant (Base64 samples, DeepSound header, noise, LSB-only, filler, unknown chunks, second streams, gaps between frames, header bits, appended data) gets its rule; 9,000 mutated audio files never panic or hang |
+| A19 | `cargo test -p filia-audio` | 15 or more pass: DeepSound-format round trips in all modes (encrypted: key check only), chi-square and RS on LSB embedding, FSK beacon, infrasound, echo hiding, PNG; `tests/positives.rs`: every file of `filia-audio-gen` gets its rule or analysis result, clean files nothing |
 
 Checks by hand in a real terminal (not covered by CI):
 
@@ -82,11 +84,13 @@ Checks by hand in a real terminal (not covered by CI):
 | A13 | bare `$F`, and `$F scan` in a folder without `filia.toml` and without paths | helpful messages that say what to do, exit status not 0, no stack trace |
 | A14 | `./filia.toml` present: `$F scan` uses it; `$F scan --no-config ~/x` ignores it; `$F scan` with no file finds duplicates only | as described; `config show` names the source |
 | A15 | `$F scan -c lib.toml --rescan`, change `inspect.open_archives`, `time_limit`, `temp_limit`, `inspect.models` or `scope` in `lib.toml`, rescan again | the second rescan re-inspects every file instead of reusing findings (and says why); an unchanged setting reuses them |
-| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs), Linux VM *not available yet*, ClamAV and Android *planned*; "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
+| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
 | A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
-CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort and scan-only
-(no sandbox); a failure there is still a bug, but it does not block the Linux release.
+CI runs A1–A3 on Linux and Windows on every PR and push; macOS only when CI is started by hand
+(Actions → CI → Run workflow), because GitHub's hosted macOS runners were often not assigned at
+all (23 Dec 2026). Run it by hand before a release. macOS and Windows are best effort and
+scan-only (no sandbox); a failure there is still a bug, but it does not block the Linux release.
 
 ## B. Offline proof (rule 1, nothing may leave the machine)
 
@@ -101,7 +105,7 @@ CI runs A1–A3 on Linux, macOS and Windows. macOS and Windows are best effort a
 | B7 | `$F sandbox build` inside `unshare -n` | fails with a clear message (it is one of the two commands allowed to need the network); every other `sandbox` command works offline (part C) |
 | B8 | `$F serve /tmp/s.filia --no-open` and `$F check FILE --serve` inside `unshare -n`, upload a file on the page | the upload, the live engines and the result work; devtools show only requests to 127.0.0.1; `curl -X POST` from another page or without the `X-Filia-Token` header, or with another `Origin`, gets 403 |
 
-## C. Sandbox on KVM with Kata Containers (never run yet)
+## C. Sandbox on KVM with Kata Containers (container back end; never run yet)
 
 Needs part 0 with Kata. The engine is Docker (Kata does not support Podman). Run the image build
 once with network, then cut the network of the analysis machine (host firewall: drop all outbound
@@ -132,6 +136,26 @@ traffic except what you need to administer it) before C3.
 | C21 | `$F scan … --set sandbox.enabled=true --set sandbox.runtime=kata` with the Kata shim moved off PATH (as in C6) | "the sandbox (phase 5) will not run" at the start; status `not-run`; exit status 1; the static result still written and complete |
 | C22 | Live page during phase 5: `$F scan … --set sandbox.enabled=true --serve` | the page shows the sandbox step with files done, rate and ETA, then the result with the Sandbox card |
 | C18 | Escaping: an archive whose member names contain `\e[31m`, a bidi override and a newline | the terminal shows `\u{…}` escapes, never raw control characters; the web page shows them as text |
+
+### CV. The VM sandbox through `filia` (`[sandbox] engine = "vm"`)
+
+On an analysis host prepared as in docs/ANALYSIS-HOST.md (setup, `filia sandbox install`, a
+baseline). `S='--set sandbox.engine=vm'`; a real disk for the work folders
+(`export TMPDIR=~/.cache/filia/tmp`). The hostile samples as in part C (C7), the benign ones from
+the baseline's `samples/` or made with `ffmpeg`.
+
+| # | Command | Expected |
+|---|---|---|
+| CV1 | `$F sandbox check $S` (`--set 'sandbox.guests=["linux","android"]'` on an Android host) | `Scripts:` the built-in copy in `~/.local/share/filia/scripts/VERSION-ID`; `Host:` host-check.sh's WARN/FAIL lines; the bundles, the baseline (program/type pairs), the sink; Android: activated, its baselines; `Phase 5: ready`, exit 0 (1 with a FAIL) |
+| CV2 | `$F sandbox install filia-sandbox-vm-V.tar $S` with `FILIA_HOME` set to an empty folder, then `$F sandbox baseline --repeat 1 $S` with two files in `$FILIA_HOME/vm/V.baseline/samples/`, then CV1 | installed read-only under `$FILIA_HOME/vm/V`; a baseline of the programs of those two types; nothing written under `~/.local/share/filia` |
+| CV3 | `$F sandbox open $S photo.jpg doc.pdf archive.zip evil.zip evil.tar` (benign files the baseline knows; a zip and a tar with links out of the folder) | the benign ones: nothing above info; evil.zip, evil.tar: FM-103 high (and FM-102 for refused writes through the link) on each extractor; the same items as `run-one.sh FILE TOOL TYPE` prints under "new this time" |
+| CV4 | A sample named `x; touch PWNED $(touch PWNED2) \`touch PWNED3\`.jpg` through CV3 | opened, no file `PWNED*` anywhere: the name is an argument, never shell text |
+| CV5 | `FILIA_VM_TESTS=1 FILIA_VM_VERSION=V cargo test -p filia-sandbox --test vm -- --test-threads=1` (build the test binary where a C compiler is, run it on the host) | 3 pass: fsprobe (FM-100 canary, FM-103 link, FM-112 /etc/shadow), netprobe (FM-105), the hostile name |
+| CV6 | Phase 5: `$F scan DIR -o r.filia --set inspect.enabled=true --set sandbox.enabled=true $S --set sandbox.select=all` | `Opened N of N files with the VM sandbox (linux V)…`; status done; findings from rule set `filia-sandbox@VERSION`; `$F sandbox run r.filia $S` replaces them |
+| CV7 | Interrupt: CV6 on a folder of PDFs, Ctrl-C (or `kill -TERM` the `filia` process) during the runs | "stopped N VM run(s)"; no `qemu-system-x86_64` of the user left (`pgrep -u $USER -f qemu-system`), no `filia-batch.*` or `filia-vm.*` folder left in `$TMPDIR`, the sink FILia started stopped (`sink-pool.sh status`: not running) |
+| CV8 | A caller's shell with `LIMITS=0 NET=0 HARDEN= KEEP=1 VIEW=usr` exported, then CV3 | the runs are the same (FILia passes none of them: every run has its systemd scope, network card, hardened kernel line), no kept work folders |
+| CV9 | Android (x86-64-v3 host, Android installed and activated): `$F sandbox open $S --set 'sandbox.guests=["linux","android"]' photo.jpg truncated.mp4` | each file also runs on the phone (tool `android`); the truncated MP4 gives FM-114 (`result thumbnail empty` new, `… ok` missing); a benign one only background; one phone at a time |
+| CV10 | `max_time`: CV6 with `--set sandbox.max_time=30s` on 20 PDFs | status `partial`; no run starts after 30 s; a file with some programs run has FM-108 for the rest |
 
 ## D. Real HDD-scale scans (300,000 files, 1 TB)
 
@@ -229,14 +253,14 @@ sandbox rows of G and JB are Linux only.
 
 | # | Command | Expected |
 |---|---|---|
-| I1 | CI A1–A3 on macOS and Windows | pass (the `filia-sandbox` tests do not run there) |
+| I1 | CI A1–A3 on Windows (every run) and macOS (CI started by hand) | pass (the `filia-sandbox` tests do not run there) |
 | I2 | `filia scan`, `inspect`, `serve`, `export` on a real folder on each | work; same duplicates and static findings as on Linux for the same files |
 | I4 | Windows: `filia serve r.filia` while `filia scan -c lib.toml --rescan` replaces `r.filia` | `serve` reads a private copy of the result, so the rescan can replace it; the page shows the new result within about 1 s |
 | I3 | `filia sandbox check` and `filia scan … --set sandbox.enabled=true` on each | a clear message that the sandbox needs Linux; the scan still finishes and records phase 5 as not available, never a crash |
 
 ## J. FILia-detect: the rules
 
-Run in a checkout of [FILia-detect](https://github.com/mrwiora/FILia-detect) next to FILia
+Run in a checkout of [FILia-detect](https://github.com/bevisalabs/FILia-detect) next to FILia
 (`F` as in part 0). Python 3.11 or newer, no packages. Parts JA run in its CI; JB and JC have not
 run yet.
 
@@ -260,6 +284,7 @@ from a real file, so that the rule fires on the file.
 | JB1 | One real sample per rule: `$F inspect /srv/filia-samples/per-rule --set inspect.rules='["'$PWD'"]' --set inspect.open_archives=true --json > b1.jsonl` (samples named `<rule-id>-*.ext`) | every sample produces its rule id. Record the rules without a sample |
 | JB2 | Evasion set (padding past 64 MiB, other zlib windows and filters, `#xx` and split keywords, encrypted and damaged variants, wrong extensions, the payload inside a zip inside a tar) | every file still has a finding of at least medium (the attack rule, or a "not inspected" rule). A file with no finding or only info is a bug: record it |
 | JB3 | Clean files: 10,000 or more real camera, phone and editor photos and videos, real PDFs and archives (the clean corpus of part KD) | false alarms at medium or more ≤ 10 per 100,000 files; list every rule that fired with the files |
+| JB6 | Clean audio (≥ 30,000 files: LibriSpeech, MUSAN, Common Voice, FMA, own recordings, voice notes; see reports "Hidden audio signatures static checks" §7): `cargo run --release -p filia-inspect --example audio-stats -- /srv/filia-corpus/clean-audio > audio-stats.tsv` | per-rule hit counts on stderr; FM-140…148 and FM-153 at 0 hits before they stay above info; the columns of the TSV fix the provisional thresholds of FM-140, FM-142 and FM-143 (`formats::pcm::Thresholds`) |
 | JB4 | Bitstream rules FM-090…092 on clean files from real cameras and phones (not only Pillow, ImageMagick, ffmpeg output) | no hits; any hit is a false alarm to record with the camera model |
 | JB5 | Sandbox rules FM-100…119 (with FILia's sandbox, part C above) | each rule fires on the hostile sample of its signal; ids and severities in the result match FILia-detect |
 
@@ -273,12 +298,12 @@ from a real file, so that the rule fires on the file.
 
 ## K. filia-detect-train: features, models, evaluation corpus, AWS
 
-Run in a checkout of [filia-detect-train](https://github.com/mrwiora/filia-detect-train) next to
+Run in a checkout of [filia-detect-train](https://github.com/bevisalabs/filia-detect-train) next to
 FILia, with Python 3.13 via [uv](https://docs.astral.sh/uv/):
 `uv sync --frozen --group cpu --group prep --group train --group export --group dev`. Run Python
 with `-I` when it reads downloaded data. KA and KB run anywhere in minutes. KC and KD are built
 and ran once at small scale (5,916 files); the full-scale runs are in
-[docs/EVALUATION.md §8](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
+[docs/EVALUATION.md §8](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/EVALUATION.md#8-tests-to-run-on-a-kvm-machine--at-full-scale)
 of filia-detect-train (K1 to K7 there). KE and KF have not run.
 
 ### KA. Code checks (minutes, no data)
@@ -313,7 +338,7 @@ of filia-detect-train (K1 to K7 there). KE and KF have not run.
 Built in filia-detect-train: `corpus/` (sources with licences, `fetch.py`), `gen/` (seeded,
 harmless bad samples), `eval/matrix.py` (the matrix below) and `eval/engines.py` (ClamAV and
 sandbox results as extra engines). Commands and the first small-scale result:
-[docs/EVALUATION.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/EVALUATION.md);
+[docs/EVALUATION.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/EVALUATION.md);
 the full-scale runs are its §8. The text below is the original specification.
 
 This is the most important missing piece. Every component of FILia (static rules, bitstream
@@ -354,7 +379,7 @@ each model), cell = highest severity found.
 
 ### KE. CPU inference (per model release)
 
-Follow [docs/CPU-INFERENCE-TEST-PLAN.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/CPU-INFERENCE-TEST-PLAN.md) in filia-detect-train section 5: reference
+Follow [docs/CPU-INFERENCE-TEST-PLAN.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/CPU-INFERENCE-TEST-PLAN.md) in filia-detect-train section 5: reference
 benchmark, int8 variants, tile budget sweep, a false-alarm run on ≥ 10,000 clean phone photos,
 cross-platform runs and FILia's tract runtime against the frozen test vectors (scores to 1e-4).
 Expected: only a variant with every rule PASS goes into FILia; a slowdown > 10 % blocks a release.
@@ -362,7 +387,7 @@ Expected: only a variant with every rule PASS goes into FILia; a slowdown > 10 %
 ### KF. AWS GPU benchmark and training (costs money)
 
 Only with the owner's go-ahead and an AWS account prepared by the owner. Follow
-[docs/AGENT-TRAINING-INSTRUCTIONS.md](https://github.com/mrwiora/filia-detect-train/blob/dev/docs/AGENT-TRAINING-INSTRUCTIONS.md) in filia-detect-train exactly; its rules
+[docs/AGENT-TRAINING-INSTRUCTIONS.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/AGENT-TRAINING-INSTRUCTIONS.md) in filia-detect-train exactly; its rules
 (no credentials in files, budget at most US$60 in total and US$15 per run, region eu-north-1,
 nothing left running) always apply.
 

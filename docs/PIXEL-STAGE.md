@@ -80,12 +80,17 @@ the Linux sub-bundle again (`crates/filia-sandbox/bundle.sh --guests linux --wat
 **3. One photo, or a folder.**
 
 ```sh
-VERSION=<v> CPUS=4 crates/filia-sandbox/vm/run-one.sh photo.jpg steganalysis jpg
-VERSION=<v> CPUS=2 JOBS=2 crates/filia-sandbox/vm/stego-batch.sh ~/Pictures/test /tmp/m6-out
+S="$(filia sandbox scripts)/vm"                               # the scripts this filia carries
+VERSION=<v> CPUS=4 UIDSLOT=2000 "$S/run-one.sh" photo.jpg steganalysis jpg
+VERSION=<v> CPUS=2 JOBS=2 UIDSLOT=2000 "$S/stego-batch.sh" ~/Pictures/test /tmp/m6-out
 ```
 
 Each file runs in a fresh single-use VM (no network but the sink, the models disk read-only, the
-eBPF sensor on, as for the watermark tool). `stego-batch.sh` takes every regular file below the
+eBPF sensor on, as for the watermark tool). The scripts are the ones built into `filia`
+(`filia sandbox scripts`, checked byte for byte before use; from a clone,
+`crates/filia-sandbox/vm/` works the same). `UIDSLOT=2000` runs QEMU as a host uid of its own;
+`stego-batch.sh` takes the slots 2000 … 2000+JOBS−1, one per running VM, held by a lock, so
+parallel runs never share a uid (the range 2000–2999 is kept for it, ANALYSIS-HOST section 6.2). `stego-batch.sh` takes every regular file below the
 folder (JPEGs by their first bytes; others are listed as `not-jpeg`), and writes into the output
 folder `summary.csv` and `summary.json` (path, size, status, size in pixels, QF estimate, tiles,
 skipped tiles, S_spread, S_local, max p_stego, method guess, payload bin, CPU and wall time;
@@ -206,8 +211,8 @@ files only, never the default image, never for scans).
 | Hostile pixel values against numpy, OpenCV, PyTorch | Single-use analysis guest without a network card; fixed types and ranges; one process per tool |
 | Hostile model files (pickle, ONNX path traversal, custom operators) | No model is loaded on the host; ONNX and safetensors preferred; pickles only in the guest; hashes pinned to the vendor's file; no custom operators |
 | Resource exhaustion (pixel bombs, endless video) | Streaming decode; guards on time, memory, disk and host temp space, each a finding; declared-pixels-to-size ratio reported |
-| Supply chain of the tools | Archive date and base image pinned; PyPI and GitHub sources pinned by SHA-256; licence review per entry; image built by the user |
-| Licence traps | Non-commercial and unlicensed entries only user-fetched, marked, excluded from paid or hosted services |
+| Supply chain of the tools | Archive date and base image pinned; PyPI and GitHub sources pinned by SHA-256; licence recorded per entry; image built by the user |
+| Licence traps | Non-commercial and unlicensed entries only user-fetched and marked; listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) and kept out of a paid or hosted service, never out of testing (AGENTS rule 11) |
 | Privacy | Nothing leaves the machine; FRAW deleted after the run unless kept on opt-in; a payload can itself be personal data, so it is shown locally, marked private, and can be left out of an export |
 
 **Phase Q accepts one gap**: decoding and analysis share one guest, so a decoder exploit could also

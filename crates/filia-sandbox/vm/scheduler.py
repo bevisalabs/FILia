@@ -482,7 +482,8 @@ def main():
     ap.add_argument("--short-share", type=float, default=0.34, help="share of slots kept for short jobs")
     ap.add_argument("--sink", default="own", help="SINK for run-one.sh (own|shared|'' = its default)")
     ap.add_argument("--sink-cpu", type=float, default=0.25, help="vCPU charged for an own sink VM")
-    ap.add_argument("--slot-base", type=int, default=3000)
+    ap.add_argument("--slot-base", type=int, default=3000,
+                    help="first uid slot (Linux sample VMs: 3000..31999, vmlib.sh)")
     ap.add_argument("--max-timeout", type=int, default=600)
     ap.add_argument("--infra-retries", type=int, default=6, help="retries when the image/sink is at fault")
     ap.add_argument("--tmpdir", default=os.environ.get("TMPDIR", "/tmp"))
@@ -522,6 +523,8 @@ def main():
         a.max_jobs = max(1, int(a.vcpus // per_job_cpu))
     if a.policy == "fifo":
         a.max_jobs = max(a.max_jobs, a.parallel)
+    if a.slot_base < 3000 or a.slot_base + 4 * a.max_jobs + 8 > 32000:
+        ap.error("--slot-base: the slots of Linux sample VMs are 3000..31999 (vmlib.sh)")
     if a.out:
         os.makedirs(a.out, exist_ok=True)
     os.makedirs(a.tmpdir, exist_ok=True)

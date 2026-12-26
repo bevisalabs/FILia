@@ -2,6 +2,11 @@
 //! the runner of phase 5 of a scan ([`runner`]). Every option comes from the
 //! `[sandbox]` table of the configuration (`-c FILE`, ./filia.toml,
 //! `--set sandbox.…=…`), so a one-off command and a scan run the same way.
+//!
+//! Two back ends: `engine = "vm"`, FILia's own KVM VMs on the analysis host
+//! ([`filia_sandbox::vm`]: the installed sub-bundles, the scripts this binary
+//! carries; `install`, `activate`, `baseline` set it up offline), and the
+//! container engines (podman/docker, Kata Containers, gVisor).
 
 use crate::config::ConfigArgs;
 use crate::phase5::{self, Opened};
@@ -22,9 +27,22 @@ enum SandboxCommand {
     /// Show what this system offers (engine, rootless or not, runtimes, the
     /// image) and whether phase 5 can run with the `[sandbox]` settings.
     Check(Cfg),
-    /// Build the sandbox image (needs the network once; every run after that is offline), and
-    /// say how to build the sub-bundles selected in `[sandbox] guests` and `watermark`.
-    Build(Cfg),
+    /// Online, once: engine "vm": build the sub-bundles selected in `[sandbox] guests` and
+    /// `watermark` from FILia's source (`bundle.sh`; `--source DIR`, or run it in a checkout),
+    /// else print the command. Container engines: build the image.
+    Build(BuildArgs),
+    /// Offline, on the analysis host: install a sub-bundle (`filia-sandbox-vm-V.tar` or
+    /// `filia-sandbox-android-V.tar`): checked, read-only; Android is activated too.
+    Install(InstallArgs),
+    /// Android, after every reboot: copy the templates into the RAM folder and take the
+    /// snapshot runs restore (`install-android.sh --activate`).
+    Activate(ActivateArgs),
+    /// Learn what each program always does on harmless files (the baseline): Linux
+    /// (`baseline.sh`), or with `--android` the phone's (`android-relearn.sh`).
+    Baseline(BaselineArgs),
+    /// Print the folder of the sandbox scripts this binary carries (written read-only and
+    /// checked on first use), e.g. for `sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh"`.
+    Scripts(Cfg),
     /// Open files with the real programs in throw-away containers and report
     /// what they tried to change, start or connect to.
     Open(OpenArgs),
@@ -32,8 +50,59 @@ enum SandboxCommand {
     /// (`select`, `min_severity`, `also_signals`, `max_time`) and add the
     /// findings to it.
     Run(RunArgs),
-    /// Remove containers left behind by an interrupted run (Ctrl-C).
+    /// Remove containers left behind by an interrupted run (Ctrl-C); engine "vm": stop the
+    /// sink VMs.
     Clean(Cfg),
+}
+
+#[derive(clap::Args)]
+struct BuildArgs {
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Engine "vm": FILia's source tree (a clone with `crates/filia-sandbox/bundle.sh`);
+    /// default: the current folder if it is one.
+    #[arg(long, value_name = "DIR")]
+    source: Option<PathBuf>,
+    /// Engine "vm": where the bundles go.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    out: PathBuf,
+    /// Engine "vm": the bundles' version (default: FILia's).
+    #[arg(long)]
+    version: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct InstallArgs {
+    /// `filia-sandbox-vm-V.tar` or `filia-sandbox-android-V.tar` (from `filia sandbox build`).
+    bundle: PathBuf,
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Android: install only; activate later (`filia sandbox activate`).
+    #[arg(long)]
+    no_activate: bool,
+}
+
+#[derive(clap::Args)]
+struct ActivateArgs {
+    /// The Android sub-bundle's version (default: the newest installed).
+    version: Option<String>,
+    #[command(flatten)]
+    cfg: ConfigArgs,
+}
+
+#[derive(clap::Args)]
+struct BaselineArgs {
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Runs per program and file (Linux, default 2) or per file (Android, default 2).
+    #[arg(long, default_value_t = 2)]
+    repeat: u32,
+    /// The phone's baselines, from the benign files in DIR (default
+    /// ~/.local/share/filia/android-samples), for the activated snapshot.
+    /// (`--android` alone: the default folder; an empty default_missing_value was refused by
+    /// the path parser, "a value is required", 22 Dec 2026.)
+    #[arg(long, value_name = "DIR", num_args = 0..=1)]
+    android: Option<Option<PathBuf>>,
 }
 
 #[derive(clap::Args)]
@@ -188,32 +257,162 @@ pub fn options(s: &filia_config::Sandbox, command: &[String]) -> Result<Options,
     Ok(opts)
 }
 
-/// The sandbox as the runner of phase 5.
+/// The sandbox as the runner of phase 5: the VM sandbox or a container engine.
 pub struct SandboxRunner {
-    opts: Options,
-    parallel: usize,
+    inner: Inner,
+}
+
+enum Inner {
+    Containers { opts: Options, parallel: usize },
+    Vm(filia_sandbox::vm::VmOptions),
 }
 
 /// The runner of phase 5 for `[sandbox]`, or why the sandbox cannot run.
 pub fn runner(s: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
-    Ok(SandboxRunner {
-        opts: options(s, &[])?,
-        parallel: parallel(s),
+    let inner = if s.engine == "vm" {
+        Inner::Vm(vm_options(s)?)
+    } else {
+        Inner::Containers {
+            opts: options(s, &[])?,
+            parallel: parallel(s),
+        }
+    };
+    Ok(SandboxRunner { inner })
+}
+
+/// The Android RAM folder (`FILIA_ANDROID_VB`, as the scripts take it).
+fn ram_folder() -> PathBuf {
+    std::env::var_os("FILIA_ANDROID_VB")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/run/filia-vb".into())
+}
+
+fn data_dir() -> Result<PathBuf, String> {
+    crate::models::data_dir().ok_or_else(|| "no data folder (HOME is not set)".to_string())
+}
+
+/// The sandbox scripts: `[sandbox] vm_scripts`, or the ones built into this binary (written
+/// read-only to the data folder and checked against the built-in copy).
+fn scripts_dir(s: &filia_config::Sandbox, data: &std::path::Path) -> Result<PathBuf, String> {
+    if s.vm_scripts.as_os_str().is_empty() {
+        return filia_sandbox::scripts::installed(data).map_err(|e| e.to_string());
+    }
+    let d = std::path::absolute(&s.vm_scripts).map_err(|e| e.to_string())?;
+    if !d.join("vm/run-one.sh").is_file() {
+        return Err(format!(
+            "sandbox.vm_scripts = {:?}: no vm/run-one.sh in it (use FILia's crates/filia-sandbox, or \"\" for the built-in scripts)",
+            filia_sandbox::safe(&d.display().to_string())
+        ));
+    }
+    Ok(d)
+}
+
+/// The installed Linux sub-bundle `[sandbox] vm_version` names (or the newest).
+fn linux_bundle(
+    s: &filia_config::Sandbox,
+    inst: &[filia_sandbox::bundles::Installed],
+) -> Result<filia_sandbox::bundles::Installed, String> {
+    let mut linux = inst.iter().filter(|i| i.guest == "linux");
+    let found = if s.vm_version.is_empty() {
+        linux.next()
+    } else {
+        linux.find(|i| i.version == s.vm_version)
+    };
+    found.cloned().ok_or_else(|| {
+        format!(
+            "no Linux sub-bundle{} is installed: bundle it online (`filia sandbox build`), then `filia sandbox install filia-sandbox-vm-VERSION.tar`",
+            if s.vm_version.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", s.vm_version)
+            }
+        )
+    })
+}
+
+/// The options of the VM sandbox from `[sandbox]`, or why it cannot run.
+pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOptions, String> {
+    use filia_sandbox::bundles;
+    if !std::path::Path::new("/dev/kvm").exists() {
+        return Err(
+            "no /dev/kvm: the VM sandbox needs KVM (VT-x or AMD-V on, the kvm module loaded)"
+                .into(),
+        );
+    }
+    let data = data_dir()?;
+    let scripts = scripts_dir(s, &data)?;
+    let ram = ram_folder();
+    let inst = bundles::installed(&data, &ram);
+    let linux = linux_bundle(s, &inst)?;
+    let mut android = None;
+    let mut android_problem = None;
+    if s.guests.iter().any(|g| g == "android") {
+        match inst.iter().find(|i| i.guest == "android") {
+            Some(a) if a.active => android = Some(a.clone()),
+            Some(a) => {
+                android_problem = Some(format!(
+                    "the Android sub-bundle {} is not activated (after every reboot: filia sandbox activate)",
+                    filia_sandbox::safe(&a.version)
+                ))
+            }
+            None => {
+                android_problem = Some(
+                    "no Android sub-bundle is installed (filia sandbox install filia-sandbox-android-VERSION.tar)"
+                        .into(),
+                )
+            }
+        }
+    }
+    if !s.guests.iter().any(|g| g == "linux") {
+        // the Linux guest runs anyway: it is the sandbox of every file type, and the
+        // Android runs' sink comes from it
+        eprintln!(
+            "Note: sandbox.guests has no \"linux\": the Linux VM opens the files too (Android alone covers only the types the phone opens)"
+        );
+    }
+    let mut tools = filia_sandbox::vm::vm_tool_names(&s.tools);
+    tools.dedup();
+    Ok(filia_sandbox::vm::VmOptions {
+        scripts,
+        data,
+        linux,
+        android,
+        ram,
+        timeout: Duration::from_secs(s.timeout.max(1)),
+        tools,
+        parallel: s.parallel,
+        mem_mib: None,
+        baseline: None,
+        android_problem,
     })
 }
 
 impl phase5::Runner for SandboxRunner {
     fn name(&self) -> String {
-        let e = &self.opts.engine;
-        format!(
-            "{}{}, {} at a time",
-            e.program,
-            e.runtime
-                .as_deref()
-                .map(|r| format!(" (runtime {r})"))
-                .unwrap_or_default(),
-            self.parallel
-        )
+        match &self.inner {
+            Inner::Containers { opts, parallel } => {
+                let e = &opts.engine;
+                format!(
+                    "{}{}, {} at a time",
+                    e.program,
+                    e.runtime
+                        .as_deref()
+                        .map(|r| format!(" (runtime {r})"))
+                        .unwrap_or_default(),
+                    parallel
+                )
+            }
+            Inner::Vm(o) => format!(
+                "the VM sandbox ({}), {}",
+                filia_sandbox::safe(&o.describe()),
+                if o.parallel > 0 {
+                    format!("up to {} VMs at a time", o.parallel)
+                } else {
+                    "as many VMs at a time as RAM and CPUs allow".into()
+                }
+            ),
+        }
     }
 
     fn run(
@@ -237,12 +436,17 @@ impl phase5::Runner for SandboxRunner {
                 runs: o.report.as_ref().map(runs_of).unwrap_or_default(),
             }
         };
-        filia_sandbox::pool::run_until(&paths, &self.opts, self.parallel, deadline, &|o| {
-            done(&convert(o));
-        })
-        .iter()
-        .map(convert)
-        .collect()
+        let outcomes = match &self.inner {
+            Inner::Containers { opts, parallel } => {
+                filia_sandbox::pool::run_until(&paths, opts, *parallel, deadline, &|o| {
+                    done(&convert(o));
+                })
+            }
+            Inner::Vm(o) => filia_sandbox::vm::run_until(&paths, o, deadline, &|x| {
+                done(&convert(x));
+            }),
+        };
+        outcomes.iter().map(convert).collect()
     }
 }
 
@@ -275,11 +479,13 @@ pub fn runs_of(r: &filia_sandbox::Report) -> Vec<filia_core::SandboxRun> {
         .collect()
 }
 
-/// Ctrl-C or SIGTERM: remove this run's containers before leaving.
+/// Ctrl-C or SIGTERM: remove this run's containers, stop its VMs and the sinks it started,
+/// before leaving.
 pub fn remove_containers_on_interrupt() {
     let _ = ctrlc::set_handler(|| {
         let n = filia_sandbox::remove_live();
-        eprintln!("interrupted: removed {n} sandbox container(s)");
+        let v = filia_sandbox::vm::stop_live();
+        eprintln!("interrupted: removed {n} sandbox container(s), stopped {v} VM run(s)");
         std::process::exit(130);
     });
 }
@@ -291,35 +497,429 @@ fn settings(cfg: &ConfigArgs) -> Result<filia_config::Config> {
 pub fn sandbox(args: SandboxArgs) -> Result<()> {
     remove_containers_on_interrupt();
     match args.command {
-        SandboxCommand::Check(a) => check(&settings(&a.cfg)?.sandbox),
-        SandboxCommand::Build(a) => {
+        SandboxCommand::Check(a) => {
             let s = settings(&a.cfg)?.sandbox;
-            let e = find_engine(&s).map_err(anyhow::Error::msg)?;
-            let tag = filia_sandbox::build_image(&e).context("cannot build the sandbox image")?;
-            eprintln!("Built {tag}.");
-            // the VM sub-bundles are built from FILia's source (the recipes need the source
-            // tree; the VM back-end is not part of this build yet)
-            eprintln!(
-                "Selected for analysis: guests {}; watermark runtime \"{}\". Its sub-bundles ({}): on an online machine, from FILia's source:\n  {}\nthen install them on the analysis host as that command prints; `filia sandbox check` shows what is installed.",
-                filia_sandbox::safe(&s.guests.join(", ")),
-                s.watermark.as_str(),
-                filia_sandbox::bundles::needed(&s.guests).join(", "),
-                filia_sandbox::bundles::bundle_command(
-                    &s.guests,
-                    s.watermark.as_str(),
-                    env!("CARGO_PKG_VERSION")
-                )
-            );
+            if s.engine == "vm" {
+                check_vm(&s)
+            } else {
+                check(&s)
+            }
+        }
+        SandboxCommand::Build(a) => build(a),
+        SandboxCommand::Install(a) => install(a),
+        SandboxCommand::Activate(a) => activate(a),
+        SandboxCommand::Baseline(a) => baseline(a),
+        SandboxCommand::Scripts(a) => {
+            let s = settings(&a.cfg)?.sandbox;
+            let (_, scripts) = setup_paths(&s)?;
+            println!("{}", scripts.display());
             Ok(())
         }
         SandboxCommand::Open(a) => open(a),
         SandboxCommand::Run(a) => run(a),
         SandboxCommand::Clean(a) => {
             let s = settings(&a.cfg)?.sandbox;
+            if s.engine == "vm" {
+                let n = filia_sandbox::vm::stop_live();
+                let o = vm_options(&s).map_err(anyhow::Error::msg)?;
+                for dir in [None, Some("android")] {
+                    let mut c = std::process::Command::new(o.scripts.join("vm/sink-pool.sh"));
+                    filia_sandbox::vm::clean_env(&mut c);
+                    c.arg("stop").env("IMG", &o.linux.dir);
+                    if let Some(d) = dir {
+                        let tmp = std::env::var_os("TMPDIR")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| "/tmp".into());
+                        c.env(
+                            "FILIA_SINK_DIR",
+                            tmp.join(format!(
+                                "filia-sink-{d}-{}",
+                                filia_sandbox::scripts::my_uid().unwrap_or(0)
+                            )),
+                        );
+                    }
+                    let _ = c.status();
+                }
+                eprintln!("Stopped the sink VMs ({n} VM run(s) of this process).");
+                return Ok(());
+            }
             let e = find_engine(&s).map_err(anyhow::Error::msg)?;
             let n = filia_sandbox::clean(&e).context("cannot list the sandbox containers")?;
             eprintln!("Removed {n} sandbox container(s).");
             Ok(())
+        }
+    }
+}
+
+fn build(a: BuildArgs) -> Result<()> {
+    let s = settings(&a.cfg)?.sandbox;
+    let version = a
+        .version
+        .clone()
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    if !version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        || version.is_empty()
+    {
+        bail!("--version: letters, digits, \".\", \"_\", \"-\" only");
+    }
+    let cmd = filia_sandbox::bundles::bundle_command(&s.guests, s.watermark.as_str(), &version);
+    if s.engine != "vm" {
+        let e = find_engine(&s).map_err(anyhow::Error::msg)?;
+        let tag = filia_sandbox::build_image(&e).context("cannot build the sandbox image")?;
+        eprintln!("Built {tag}.");
+        eprintln!(
+            "Selected for analysis: guests {}; watermark runtime \"{}\". Its VM sub-bundles ({}), for engine = \"vm\": on an online machine, from FILia's source:\n  {cmd}",
+            filia_sandbox::safe(&s.guests.join(", ")),
+            s.watermark.as_str(),
+            filia_sandbox::bundles::needed(&s.guests).join(", "),
+        );
+        return Ok(());
+    }
+    // the recipes need FILia's source tree (the sensor is built from it): a clone
+    let source = a.source.clone().or_else(|| {
+        std::env::current_dir()
+            .ok()
+            .filter(|d| d.join("crates/filia-sandbox/bundle.sh").is_file())
+    });
+    let Some(source) = source else {
+        eprintln!(
+            "The VM sub-bundles are built from FILia's source on an online machine (Docker or Podman, KVM and an x86-64-v3 CPU for Android; docs/ANALYSIS-HOST.md section 2). In a clone of FILia (git clone --recurse-submodules https://github.com/bevisalabs/FILia.git), run\n  filia sandbox build --source . --out DIR\nor directly:\n  {cmd}\nthen, on the analysis host: filia sandbox install DIR/filia-sandbox-vm-{version}.tar{}",
+            if filia_sandbox::bundles::needed(&s.guests).contains(&"android") {
+                format!(" and DIR/filia-sandbox-android-{version}.tar")
+            } else {
+                String::new()
+            }
+        );
+        return Ok(());
+    };
+    let script = source.join("crates/filia-sandbox/bundle.sh");
+    if !script.is_file() {
+        bail!(
+            "{} is not FILia's source tree (no crates/filia-sandbox/bundle.sh)",
+            filia_sandbox::safe(&source.display().to_string())
+        );
+    }
+    std::fs::create_dir_all(&a.out).with_context(|| format!("cannot make {}", a.out.display()))?;
+    let out = std::path::absolute(&a.out)?;
+    eprintln!("Online bundle step: {cmd} (out: {})", out.display());
+    // the user's own online step: the environment stays (Docker, proxies, FILIA_ANDROID_WORK)
+    let st = std::process::Command::new(&script)
+        .args([
+            "--guests",
+            &filia_sandbox::bundles::needed(&s.guests).join(","),
+        ])
+        .args(["--watermark", s.watermark.as_str(), "--version", &version])
+        .arg("--out")
+        .arg(&out)
+        .status()
+        .context("cannot run bundle.sh")?;
+    if !st.success() {
+        bail!("bundle.sh failed ({st})");
+    }
+    eprintln!(
+        "Move the tar file(s) to the analysis host, compare the sha256 printed above, then: filia sandbox install FILE.tar"
+    );
+    Ok(())
+}
+
+/// The scripts and the data folder for `install`, `activate`, `baseline`.
+fn setup_paths(s: &filia_config::Sandbox) -> Result<(PathBuf, PathBuf)> {
+    let data = data_dir().map_err(anyhow::Error::msg)?;
+    let scripts = scripts_dir(s, &data).map_err(anyhow::Error::msg)?;
+    Ok((data, scripts))
+}
+
+fn finished(what: &str, st: std::process::ExitStatus) -> Result<()> {
+    if st.success() {
+        Ok(())
+    } else {
+        bail!("{what} failed ({st})")
+    }
+}
+
+fn install(a: InstallArgs) -> Result<()> {
+    use filia_sandbox::vm::{Guest, bundle_name, foreground};
+    use std::ffi::OsStr;
+    let s = settings(&a.cfg)?.sandbox;
+    let Some((guest, version)) = bundle_name(&a.bundle) else {
+        bail!(
+            "{}: not a sub-bundle's name (filia-sandbox-vm-VERSION.tar or filia-sandbox-android-VERSION.tar)",
+            filia_sandbox::safe(&a.bundle.display().to_string())
+        );
+    };
+    let (data, scripts) = setup_paths(&s)?;
+    let tar = std::path::absolute(&a.bundle)?;
+    match guest {
+        Guest::Linux => {
+            let dest = data.join("vm").join(&version);
+            finished(
+                "install-image.sh",
+                foreground(
+                    &scripts.join("vm/install-image.sh"),
+                    &[tar.as_os_str(), dest.as_os_str()],
+                    &[],
+                )?,
+            )?;
+            eprintln!(
+                "Next: `filia sandbox baseline` (once per image: what each program always does on harmless files), then `filia sandbox check`."
+            );
+        }
+        Guest::Android => {
+            let dest = data.join("android").join(&version);
+            let ram = ram_folder();
+            let inst = filia_sandbox::bundles::installed(&data, &ram);
+            let linux = linux_bundle(&s, &inst).map_err(|e| {
+                anyhow::anyhow!("{e} (the Android runs' sink comes from it: install it first)")
+            })?;
+            let mut env: Vec<(&str, &OsStr)> = vec![
+                ("FILIA_ANDROID_VB", ram.as_os_str()),
+                ("SINK_VERSION", OsStr::new(&linux.version)),
+                ("IMG", linux.dir.as_os_str()),
+            ];
+            let bl = data.join("android-baseline");
+            let samples = data.join("android-samples");
+            env.push(("ANDROID_BASELINE", bl.as_os_str()));
+            env.push(("ANDROID_SAMPLES", samples.as_os_str()));
+            if a.no_activate {
+                env.push(("NO_ACTIVATE", OsStr::new("1")));
+            }
+            finished(
+                "install-android.sh",
+                foreground(
+                    &scripts.join("android-spike/install-android.sh"),
+                    &[tar.as_os_str(), dest.as_os_str()],
+                    &env,
+                )?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn newest_android(
+    data: &std::path::Path,
+    version: Option<&str>,
+) -> Result<filia_sandbox::bundles::Installed> {
+    let inst = filia_sandbox::bundles::installed(data, &ram_folder());
+    inst.into_iter()
+        .filter(|i| i.guest == "android")
+        .find(|i| version.is_none_or(|v| i.version == v))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no Android sub-bundle{} is installed (filia sandbox install filia-sandbox-android-VERSION.tar)",
+                version.map(|v| format!(" {v}")).unwrap_or_default()
+            )
+        })
+}
+
+fn activate(a: ActivateArgs) -> Result<()> {
+    use std::ffi::OsStr;
+    let s = settings(&a.cfg)?.sandbox;
+    let (data, scripts) = setup_paths(&s)?;
+    let android = newest_android(&data, a.version.as_deref())?;
+    let inst = filia_sandbox::bundles::installed(&data, &ram_folder());
+    let linux = linux_bundle(&s, &inst).map_err(anyhow::Error::msg)?;
+    let ram = ram_folder();
+    let bl = data.join("android-baseline");
+    let samples = data.join("android-samples");
+    finished(
+        "install-android.sh --activate",
+        filia_sandbox::vm::foreground(
+            &scripts.join("android-spike/install-android.sh"),
+            &[OsStr::new("--activate"), android.dir.as_os_str()],
+            &[
+                ("FILIA_ANDROID_VB", ram.as_os_str()),
+                ("SINK_VERSION", OsStr::new(&linux.version)),
+                ("IMG", linux.dir.as_os_str()),
+                ("ANDROID_BASELINE", bl.as_os_str()),
+                ("ANDROID_SAMPLES", samples.as_os_str()),
+            ],
+        )?,
+    )
+}
+
+fn baseline(a: BaselineArgs) -> Result<()> {
+    use std::ffi::OsStr;
+    let s = settings(&a.cfg)?.sandbox;
+    let (data, scripts) = setup_paths(&s)?;
+    let inst = filia_sandbox::bundles::installed(&data, &ram_folder());
+    let linux = linux_bundle(&s, &inst).map_err(anyhow::Error::msg)?;
+    let repeat = a.repeat.max(1).to_string();
+    if let Some(samples) = &a.android {
+        let android = newest_android(&data, None)?;
+        let samples = match samples {
+            None => data.join("android-samples"),
+            Some(d) => std::path::absolute(d)?,
+        };
+        let ram = ram_folder();
+        let bl = data.join("android-baseline");
+        return finished(
+            "android-relearn.sh",
+            filia_sandbox::vm::foreground(
+                &scripts.join("android-spike/android-relearn.sh"),
+                &[samples.as_os_str(), OsStr::new(&repeat)],
+                &[
+                    ("FILIA_ANDROID", android.dir.as_os_str()),
+                    ("FILIA_ANDROID_VB", ram.as_os_str()),
+                    ("SINK_VERSION", OsStr::new(&linux.version)),
+                    ("IMG", linux.dir.as_os_str()),
+                    ("ANDROID_BASELINE", bl.as_os_str()),
+                ],
+            )?,
+        );
+    }
+    let par = (if s.parallel > 0 { s.parallel } else { 4 }).to_string();
+    finished(
+        "baseline.sh",
+        filia_sandbox::vm::foreground(
+            &scripts.join("vm/baseline.sh"),
+            &[OsStr::new(&repeat)],
+            &[
+                ("IMG", linux.dir.as_os_str()),
+                ("VERSION", OsStr::new(&linux.version)),
+                ("PARALLEL", OsStr::new(&par)),
+            ],
+        )?,
+    )
+}
+
+/// `filia sandbox check` for engine "vm": the host (host-check.sh), the scripts, the
+/// sub-bundles, the baselines, the sink and Android's activation.
+fn check_vm(s: &filia_config::Sandbox) -> Result<()> {
+    use filia_sandbox::{safe, vm};
+    let shown = |p: &std::path::Path| safe(&p.display().to_string());
+    println!(
+        "Engine:   vm (FILia's own KVM VMs, a fresh jailed QEMU per program run; no container engine)"
+    );
+    let data = data_dir().map_err(anyhow::Error::msg)?;
+    let mut ready = true;
+    let scripts = match scripts_dir(s, &data) {
+        Ok(d) => {
+            println!(
+                "Scripts:  {} ({})",
+                shown(&d),
+                if s.vm_scripts.as_os_str().is_empty() {
+                    "built into this binary, checked"
+                } else {
+                    "sandbox.vm_scripts"
+                }
+            );
+            Some(d)
+        }
+        Err(e) => {
+            println!("Scripts:  {}", safe(&e));
+            ready = false;
+            None
+        }
+    };
+    let ram = ram_folder();
+    let android = s.guests.iter().any(|g| g == "android");
+    let mut android_host_ok = true;
+    if let Some(d) = &scripts {
+        match vm::host_check(d, android, &ram) {
+            Ok(lines) => {
+                let fails = lines.iter().filter(|l| l.level == "FAIL").count();
+                let warns = lines.iter().filter(|l| l.level == "WARN").count();
+                println!(
+                    "Host:     {} checks, {warns} warning(s), {fails} failure(s) (vm/host-check.sh{})",
+                    lines.len(),
+                    if android { " --android" } else { "" }
+                );
+                for l in &lines {
+                    if l.level != "OK" {
+                        println!("  {:<5} {}", l.level, l.text);
+                    }
+                }
+                // the Android checks' failures keep only the phone from running
+                ready &= !lines
+                    .iter()
+                    .any(|l| l.level == "FAIL" && !l.text.starts_with("Android:"));
+                if lines
+                    .iter()
+                    .any(|l| l.level == "FAIL" && l.text.starts_with("Android:"))
+                {
+                    android_host_ok = false;
+                }
+            }
+            Err(e) => {
+                println!("Host:     host-check.sh did not run: {e}");
+                ready = false;
+            }
+        }
+    }
+    sub_bundles(s);
+    let inst = filia_sandbox::bundles::installed(&data, &ram);
+    match linux_bundle(s, &inst) {
+        Ok(l) => {
+            println!("Image:    linux {} in {}", safe(&l.version), shown(&l.dir));
+            match vm::linux_baseline(&l) {
+                Some((info, n)) => {
+                    println!("Baseline: linux: {n} program/type pairs ({})", safe(&info))
+                }
+                None => println!(
+                    "Baseline: linux: none: run `filia sandbox baseline` once (without it only the items no baseline removes make findings)"
+                ),
+            }
+            if let Some(d) = &scripts {
+                println!("Sink:     {}", vm::sink_status(d, &l));
+            }
+        }
+        Err(e) => {
+            println!("Image:    {e}");
+            ready = false;
+        }
+    }
+    if android {
+        match inst.iter().find(|i| i.guest == "android") {
+            Some(a) if a.active => {
+                let bl = vm::android_baseline(&data, &ram, a);
+                println!(
+                    "Android:  {} activated in {}{}",
+                    safe(&a.version),
+                    shown(&ram),
+                    match bl {
+                        Some((id, t)) if !t.is_empty() =>
+                            format!("; baselines of snapshot {id}: {}", t.join(", ")),
+                        Some((id, _)) => format!(
+                            "; no baselines for snapshot {id} yet: filia sandbox baseline --android"
+                        ),
+                        None => String::new(),
+                    }
+                );
+            }
+            Some(a) => println!(
+                "Android:  {} installed, not activated: filia sandbox activate (after every reboot)",
+                safe(&a.version)
+            ),
+            None => println!(
+                "Android:  selected, not installed: filia sandbox install filia-sandbox-android-VERSION.tar"
+            ),
+        }
+    }
+    match vm_options(s) {
+        Ok(o) if ready => {
+            let android_not = o.android_problem.clone().or_else(|| {
+                (android && !android_host_ok)
+                    .then(|| "the host fails the Android checks above".to_string())
+            });
+            println!(
+                "Phase 5:  ready (the VM sandbox: {}{})",
+                safe(&o.describe()),
+                android_not
+                    .map(|p| format!("; Android not: {}", safe(&p)))
+                    .unwrap_or_default()
+            );
+            Ok(())
+        }
+        Ok(_) => {
+            println!("Phase 5:  not ready: see the failures above");
+            std::process::exit(1);
+        }
+        Err(why) => {
+            println!("Phase 5:  not ready: {}", safe(&why));
+            std::process::exit(1);
         }
     }
 }
@@ -424,8 +1024,18 @@ fn sub_bundles(s: &filia_config::Sandbox) {
 
 fn open(a: OpenArgs) -> Result<()> {
     let s = settings(&a.cfg)?.sandbox;
-    let opts = options(&s, &a.command).map_err(anyhow::Error::msg)?;
-    let outcomes = filia_sandbox::pool::run_all(&a.files, &opts, parallel(&s), &|_| {});
+    let outcomes = if s.engine == "vm" {
+        if !a.command.is_empty() {
+            bail!(
+                "a command of your own (-- COMMAND) runs only with a container engine; engine \"vm\" runs the programs of each file type"
+            );
+        }
+        let o = vm_options(&s).map_err(anyhow::Error::msg)?;
+        filia_sandbox::vm::run_until(&a.files, &o, None, &|_| {})
+    } else {
+        let opts = options(&s, &a.command).map_err(anyhow::Error::msg)?;
+        filia_sandbox::pool::run_all(&a.files, &opts, parallel(&s), &|_| {})
+    };
     let mut worst: Option<Severity> = None;
     let mut failed = false;
     for o in outcomes {

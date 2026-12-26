@@ -37,7 +37,7 @@
 <div bind:this={box} class="max-h-80 overflow-auto rounded-lg border font-mono text-[12.5px]" style="background:var(--n-bg);border-color:var(--n-line)" data-testid={testid}>
   <div class="min-w-[620px] py-1">
     {#each rows as r (r.off)}
-      {@const hit = r.cells.some((b, k) => b !== null && on(r.off + k))}
+      {const hit = $derived(r.cells.some((b, k) => b !== null && on(r.off + k)))}
       <div class="grid gap-x-4 px-2 py-px" style="grid-template-columns: 76px 368px 132px;{hit ? 'background:var(--t-other-bg)' : ''}" data-marked={hit || undefined} data-testid="hex-row">
         <span class="text-[var(--n-dim)]">{label(r.off)}</span>
         <span class="flex gap-x-1.5">

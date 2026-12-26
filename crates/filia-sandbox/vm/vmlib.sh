@@ -69,6 +69,22 @@ check_templates() {
 check_image() { check_templates "$IMG"; }
 
 # --- the subordinate ids (for slots) ----------------------------------------
+# A slot n is host uid (subordinate base + n - 1). The one allocation of slots
+# for every script and for FILia itself (docs/ANALYSIS-HOST.md section 6.2), so
+# that parallel Linux and Android runs, their sinks and helpers never share a uid:
+#       10 ..    99  Android VMs (own-qemu.sh SLOT, default 40; FILia: 40);
+#                    99 is baseline.sh's mkbenign run
+#      100 ..   999  baseline.sh's runs (100 + 2n, wrapping inside the range)
+#     1010 ..  1099  Android helpers (own-qemu.sh HSLOT = SLOT + 1000)
+#     2000 ..  2999  stego-batch.sh (UIDSLOT .. UIDSLOT+JOBS-1, locked) and
+#                    run-one.sh runs started by hand
+#     3000 .. 31999  Linux sample VMs of FILia (`filia scan`, `filia sandbox`)
+#                    and of scheduler.py (--slot-base 3000)
+#   s + 32768        the own sink VM of a Linux run in slot s (run-one.sh SINK=own)
+#    65000           the shared sink of Linux runs (sink-pool.sh SINK_UIDSLOT)
+#    65001           the sink of Android runs (install-android.sh --activate,
+#                    android-relearn.sh, FILia's Android runs)
+# The range must hold 65536 ids (setup-analysis-host.sh gives every user that).
 U=$(id -u); G=$(id -g)
 SUB=$(awk -F: -v u="$(id -un)" -v id="$U" '$1==u||$1==id {print $2":"$3; exit}' /etc/subuid 2>/dev/null)
 SUBG=$(awk -F: -v u="$(id -un)" -v id="$U" '$1==u||$1==id {print $2":"$3; exit}' /etc/subgid 2>/dev/null)

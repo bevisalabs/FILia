@@ -35,12 +35,14 @@ section wins and the other one is out of date. The test plan for all of it is
 | **No size limits** | No file is skipped or cut because of its size. Checks stream through the whole file; guards are time per file, memory per structure and temporary disk per file, and a guard that stops a check is a finding |
 | **Never skip compressed formats** | Every archive and compressed file gets its own container warning. A check that could not look inside is a finding of at least medium, never silence. The sandbox (phase 5) opens what FILia's own code cannot |
 | **Identification only** | FILia never modifies, moves or deletes scanned files; it writes only its own result file. Two exceptions, off by default (owner, 18 Dec 2026): a clean re-encoded copy written by the host from validated FRAW into FILia's own output folder (never into a scanned tree), and FRAW kept as training data on explicit user opt-in |
+| **Licences never block** | Any third-party tool, library, model, weight file or dataset may be tested, evaluated and integrated whatever its licence; nothing is refused, deferred or rewritten "clean room" because of a licence. The licence is recorded where the component is used, and a component that is a problem for a hosted or paid service is listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) with what to do before such a service (owner, 23 Dec 2026; AGENTS rule 11). Not shipping third-party models, rule sets and binaries stays a rule of its own |
+| **No Windows tools in the toolchain** | Owner, 23 Dec 2026: no Windows-only program, not even under Wine or in a Windows VM, is used to build, test, generate test data, analyse, train or run CI in FILia, FILia-detect or filia-detect-train. What such a tool would produce (e.g. DeepSound, OpenPuff or Xiao positives) is written in our own code instead. A Windows **guest** in the sandbox (an analysis target that shows how Windows programs react to a file, section 0.2 *Later*) is not a toolchain tool and needs its own owner decision (AGENTS rule 12) |
 
 ### 0.2 Decisions
 
 | Area | Decision |
 |---|---|
-| Scope | Duplicate files and folders; anomaly inspection of **media plus PDF** (photos, videos, PDFs with active content), and archives as containers of those. **Office** documents are out of scope. **Audio** is in scope for the pixel/sample stage (owner, 18 Dec 2026; see *Pixel stage: audio* below) |
+| Scope | Duplicate files and folders; anomaly inspection of **media plus PDF** (photos, videos, PDFs with active content), and archives as containers of those. **Office** documents are out of scope. **Audio** is media: checked by default by the static stage (owner, 23 Dec 2026; see *Audio: static checks* below) and by the pixel/sample stage (owner, 18 Dec 2026; see *Pixel stage: audio* below) |
 | Platforms | **Linux is required.** Duplicate finding and the static scan (inspection stages 1–3, rules, serve, export) also run on **macOS and Windows**, best effort. The **sandbox** (phase 5, `filia sandbox`) and the future Windows-VM analysis it will drive are **Linux-only** (owner, 17 Dec 2026), which keeps what must be programmed, reviewed and tested for macOS and Windows small; there the sandbox commands say that they need Linux |
 | Where it runs | Inspection with the sandbox runs on a **dedicated analysis machine** (at least 2 modern multi-core CPUs, 32 GB RAM, KVM), never on the machine whose files are checked; files are copied in, results leave as text |
 | Configuration | Every setting lives in one **TOML configuration** (`version = 1`; unknown keys are errors; `filia config init`, `-c`, `./filia.toml`, `--set`); the CLI keeps only per-run options. Precedence: defaults < file < `--set` < `PATHS` and `-o`. Each result stores its resolved configuration and hashes, and `serve` shows them (section 6.5). **`scan` without a configuration finds duplicates only; `config init` defaults to the analysis profile** (inspection on) |
@@ -53,7 +55,7 @@ section wins and the other one is out of date. The test plan for all of it is
 | Watermarks (quick start) | Before the two-guest pixel stage of the plan, one sandbox VM runs the installed watermark decoders (`watermark` tool, `vm/wm-detect`; TrustMark, invisible-watermark, Video Seal, Stable Signature) on the image's own decoders; the weights reach it as a read-only disk; the detectors' Python runtime is pinned by version and SHA-256 in the image recipe (owner, 18 Dec 2026). A detected mark is neutral information while only presence is known; a decoded payload is rated by what it reveals (privacy section if it can identify the sender or the recipient's account). Video: a few sampled frames, coverage stated |
 | YARA | Installed rule sets run through the built-in yara-x engine (cargo feature `yara`); a match is FM-080. No rule set ships with FILia |
 | Steganography | Optional: a steganalysis model may be part of a user's bundle, and is **off by default** on scans (explicit opt-in, at most a low finding). **FILia's own M6 JPEG model (owner, 21 Dec 2026)** is bundled as a *local manifest entry* (`url = "file:model.onnx"` next to the user's manifest, `filia models fill` writes its SHA-256 and size; no network, checked and licence-accepted like any entry; template `models/m6/`) and runs only in the sandbox VM, as the opt-in tool `steganalysis` (`vm/stego-detect`, onnxruntime and jpeglib in the image's venv; never part of a `watermark` run; the host never loads it). Input exactly as in training (luminance DCT coefficients × quantisation table, 256-px tiles of whole blocks; the IDCT without rounding in the graph); grid plus three passes shifted by 128 px, tiles under 256 non-zero AC skipped; per file S_spread, S_local, method guess, payload bin, heatmap. Experimental and uncalibrated: raw scores, wording "statistical traces typical of steganography", no threshold until a calibration on real photos ([PIXEL-STAGE.md](PIXEL-STAGE.md)) |
-| Sandbox | `filia sandbox` (crate `filia-sandbox`): opens files with the real programs (archive tools, PDF and media decoders) offline, in a **Kata Containers VM per run** on KVM, with Docker as the engine (Kata does not support Podman). Without Kata it refuses unless `sandbox.allow_shared_kernel = true`. Runs after the static scan as phase 5 (`[sandbox] enabled`) or later with **`filia sandbox run RESULT`**, on a selection (`sandbox.select = suspicious\|containers\|in-scope\|all`) within a time budget (`sandbox.max_time`); all its settings live in `[sandbox]`. Linux only. Each run is a fresh VM used once; Kata's VM cache keeps VMs booted ahead (no shared memory, unlike VM templating). The image is built by the user (`filia sandbox build`, the only step with network) and never bundled. Nothing extracted is written to the host. A quiet sandbox result **never lowers or clears a static finding**. Sandbox rule ids FM-100…119 are reserved in FILia-detect |
+| Sandbox | `filia sandbox` (crate `filia-sandbox`): opens files with the real programs (archive tools, PDF and media decoders) offline. **On the analysis host: the VM sandbox, `[sandbox] engine = "vm"`** (owner, 22 Dec 2026: "fix the integration of all the scripts"; the `analysis` profile's engine): FILia's own single-use KVM VMs from the installed sub-bundles, without Docker or any container engine; `filia` drives the reviewed scripts of `vm/` and `android-spike/` (carried in the binary, written read-only to `~/.local/share/filia/scripts/VERSION-ID` and compared byte for byte before every use; `filia sandbox install|activate|baseline|scripts`), with each file name as an argument of its own, a cleared environment and `setpriv --pdeathsig`, and reads their result files into FM-100 … FM-114 (section 6.7); their Rust port stays open (ANALYSIS-HOST section 9). The container back end below remains for other machines: a **Kata Containers VM per run** on KVM, with Docker as the engine (Kata does not support Podman). Without Kata it refuses unless `sandbox.allow_shared_kernel = true`. Runs after the static scan as phase 5 (`[sandbox] enabled`) or later with **`filia sandbox run RESULT`**, on a selection (`sandbox.select = suspicious\|containers\|in-scope\|all`) within a time budget (`sandbox.max_time`); all its settings live in `[sandbox]`. Linux only. Each run is a fresh VM used once; Kata's VM cache keeps VMs booted ahead (no shared memory, unlike VM templating). The image is built by the user (`filia sandbox build`, the only step with network) and never bundled. Nothing extracted is written to the host. A quiet sandbox result **never lowers or clears a static finding**. Sandbox rule ids FM-100…119 are reserved in FILia-detect |
 | Later | Windows guests (QEMU/KVM with libvirt, snapshot plus overlay per run, outside diff with libguestfs) and **CAPEv2** for in-guest monitoring come later; the Windows image and licence come from the user. A Firecracker snapshot pool only if the Kata VM cache is too slow |
 | Sandbox bundles and the Android guest | **Project definition (owner, 18 Dec 2026).** FILia ships **recipes, never guest images**. The online bundle step (`filia sandbox build`) is divided into **sub-bundles** the researcher chooses, one per guest kind (the Linux guest; Android; later others); each is built by the user on an online machine and installed offline. Whoever wants to analyse Android runs the Android sub-bundle and does that work (download, licence/terms, preparation) on their own machine; FILia contributes how. The **Android sub-bundle** needs no AOSP source build: it downloads a pinned Cuttlefish prebuilt from ci.android.com (`aosp_cf_x86_64_only_phone-userdebug`, build id and SHA-256 pinned, cached because old builds are not guaranteed to stay available) and prepares it: userdata encryption off (fbe-off: the vendor fstab options `fileencryption=`/`keydirectory=` replaced in place in `super.img`, top-level vbmeta with verity and verification disabled), radio, Wi-Fi, Bluetooth and audio off by launch flags, keymint/gatekeeper in the guest, and (to be built) a seasoned userdata with settings, the helper app and the sensor. Proven on 18 Dec 2026: the prepared prebuilt boots (`ro.crypto.state=unsupported`) and the host reads Download, the tombstones and file contents from the ext4 userdata with `debugfs -c`. Android analysis hosts need an x86-64-v3 CPU (Intel Haswell+, AMD Excavator/Zen+). Runs use **FILia's own QEMU launcher in FILia's jail** (subordinate uid, systemd scope, bubblewrap, seccomp, QEMU `-sandbox`, helpers jailed too) and start from a **snapshot of the booted, preconfigured phone** (restore 3.9 s, fresh entropy and time after each restore; boot from the saved state: 44 s); console control; sample hot-plugged as a read-only disk; results read from the disk by the host; analysis per file 20–29 s; the phone has a simulated Wi-Fi (and, with the Cuttlefish launcher, a mobile) connection into the sink. The host's QEMU needs virtio-gpu (Arch: `qemu-hw-display-virtio-gpu-pci`). **Review of 19 Dec 2026** (`docs/research/Fable review 2026-12-19 – sandbox security and performance.md`), decided with it: (1) the Android VM runs on the **host's QEMU with `-sandbox`** only; the Cuttlefish host package supplies the simulators, never the VMM. (2) Every **host helper that reads guest data runs under a subordinate uid of its own** (not the caller's, not QEMU's), without groups, in a systemd scope with memory, task and CPU caps and the run's time limit, and sees only the folder it shares with QEMU (never QEMU's disks or QMP). (3) **The machine has only devices the phone uses**: no AC97, xHCI, balloon, virtio mouse/keyboard, no PMU; fixed PCI addresses; a device is added only with a use and a boot test. (4) A **snapshot is taken only from a run that never got a sample** and records the device set and QEMU version it restores into. (5) **Templates must be the caller's alone** (checked on every start); hashes once, then a stamp of size, times and inode. (6) The **sample's name never reaches a guest shell or a terminal** unescaped: in the guest the file is `sample.<ext>`. (7) In both sandboxes VM processes hold **no group but `kvm`** (none where `/dev/kvm` needs none), and the seccomp deny list also refuses **every system call newer than itself**. **Selection drives the bundle (owner, 21 Dec 2026):** `[sandbox] guests = ["linux", "android"]` and `watermark = "off"|"onnx"|"full"` name what is analysed; `crates/filia-sandbox/bundle.sh` (printed by `filia sandbox build`) builds exactly those sub-bundles (android brings linux for its sink; the watermark runtime only as selected), each a tar with MANIFEST and SHA256SUMS; `install-android.sh` installs read-only and **activates** on the analysis host (templates into the RAM folder, snapshot there, since a snapshot restores only into its own QEMU and machine; again after a reboot); `filia sandbox check` reports selected, installed and not fitting. Open: the guest's CRNG after a restore (no `CONFIG_VMGENID` in the GKI kernel), the shared sink's root catch-all, RAM-backed overlays as a possible size limit |
 | Single-file check | `filia serve` (and the live page) can take **one uploaded file** and run it through the whole investigation tree: name checks, static stages, bitstream, YARA and models if installed, and the sandbox with every viewer of its type, network and file-system reports and the baseline; the page shows it like a single file of a mass scan, with one row per engine (owner, 18 Dec 2026; design draft "FILia – single-file check"). The upload is the **only** endpoint that writes: `POST /api/check`, loopback, session cookie plus the token in an `X-Filia-Token` header and a matching `Origin` (no form can send it from another site), one file per request, streamed into FILia's work folder (never into a scanned tree; no size limit, a temp-space guard is a finding), deleted after the check unless the user keeps the result. Without a browser: `filia check FILE [--serve]` |
@@ -69,7 +71,8 @@ section wins and the other one is out of date. The test plan for all of it is
 | Pixel stage: clean copy and kept FRAW | Allowed as exceptions to "identification only", both off by default: the **host** writes a clean re-encoded copy from validated FRAW into FILia's own output folder, never into a scanned tree and never replacing the original; FRAW is kept as training data only on **explicit user opt-in** (owner, 18 Dec 2026; AGENTS rule 7) |
 | Watermark findings | **Neutral information** while only the presence of a watermark is known; once a payload is decoded it is **rated by what it reveals**, and it goes into the **privacy section** when it can identify the sender or the recipient. FILia never resolves a payload or a soft binding at a vendor (owner, 18 Dec 2026) |
 | Pixel stage: audio | **Audio is in scope now**: AudioSeal and the audio tracks of videos, through the same stage (owner, 18 Dec 2026; AGENTS rule 8) |
-| Non-commercial and unclear weights | Allowed only as **optional entries the user fetches** through `filia models bundle` (licence shown and accepted by the user, never shipped), each **marked** non-commercial or unclear in the manifest and **excluded from any paid or hosted service** until cleared (owner, 18 Dec 2026) |
+| Audio: static checks | **Owner decisions of 23 Dec 2026** on `reports/Hidden audio signatures static checks.md`: (1) the host may **count bytes and bit planes of uncompressed WAV/AIFF sample data** (FM-140…143: Base64 share, DeepSound header, high-byte entropy, low-bit planes); this is counting like the entropy profile, **no decoder**, and FLAC/MP3 samples stay in the sandbox; (2) audio rules are the category `audio`, **FM-140…159** in `filia-media`, signals `audio:*`; (3) audio files are **checked by default** (`inspect.scope = "media"` and the class `Audio` in stage 1: WAV/RF64, AIFF, MP3/MP2, ADTS AAC, M4A, FLAC, Ogg Opus/Vorbis/FLAC/Speex walked; AMR, CAF, APE, AU, ASF recognised, coverage `partial` until walked); (4) DeepSound positives under Wine were approved, then **withdrawn the same day** by rule 12 (no Windows tools in the toolchain): positives of every kind come from **our own Rust generators**, including an own implementation of the DeepSound format; (5) **stegseek** as a sandbox tool for **detection only**, no extraction; (6) **static first**, the sandbox audio path (beacons, LSB statistics, watermark decoders) later. Thresholds of FM-140/142/143 are provisional until measured on ≥ 30,000 clean files (`cargo run -p filia-inspect --example audio-stats`) |
+| Non-commercial and unclear weights | Allowed as **optional entries the user fetches** through `filia models bundle` (licence shown and accepted by the user, never shipped), each **marked** non-commercial or unclear in the manifest, and **listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md)**: kept out of a paid or hosted service until replaced or licensed, never kept out of testing or integration (owner, 18 and 23 Dec 2026) |
 | Vulnerable test image | A **test-only** sandbox image with an old vulnerable libwebp may be built to see a real exploit trigger, **only for public proof-of-concept files**, run only in the sandbox, never the default image and never used for scans (owner, 18 Dec 2026) |
 | Platform tests and contributed data | FILia does not make the platform test uploads itself: a contributed test list ([PLATFORM-TESTS.md](PLATFORM-TESTS.md)); results and training data come back through an opt-in, anonymous contribution path ([CONTRIBUTING-DATA.md](CONTRIBUTING-DATA.md), planned) (owner, 18 Dec 2026) |
 | Training | Models are trained and evaluated in **filia-detect-train** on features from `filia features` (the same Rust code FILia runs), against the rules-alone baseline |
@@ -78,8 +81,9 @@ section wins and the other one is out of date. The test plan for all of it is
 
 The benefit of the sandbox, the bitstream checks, YARA and every model over the static rules has
 not been measured on real samples. The evaluation corpus (TESTING.md part G, filia-detect-train)
-decides what stays. Kata Containers, its VM cache and HDD-scale scans have not run yet
-(TESTING.md parts C, D and E).
+decides what stays. The VM sandbox has run on a nested test host only (TESTING.md part CV);
+the Android guest has run end to end through `filia` once, on that host (23 Dec 2026); Kata Containers, its VM cache and
+HDD-scale scans have not run yet (TESTING.md parts C, D and E).
 
 **Android guests, Phase A (18 Dec 2026): go for Phase B (owner, 18 Dec 2026).** Stock AOSP
 (Cuttlefish build 17174557, Android 17) on a nested Broadwell host: cold boot crosvm median 53 s
@@ -158,6 +162,7 @@ filia/
 │   │   ├── model.rs           #   FileEntry, DupGroup, Variant, FolderPair        [M1]
 │   │   └── progress.rs        #   progress events (no UI dependency)              [M1]
 │   ├── filia-testkit/         # realistic test data generators + byte-wise oracle [M1]
+│   ├── filia-audio/           # decoded-sample analysis for the sandbox (LSB, beacons, echo, spectrogram, DeepSound format); not linked into `filia` [0.2]
 │   ├── filia-store/           # SQLite result file                                 [M2]
 │   │   ├── schema.rs          #   DDL + schema version
 │   │   ├── write.rs           #   ScanReport -> .filia (temp file + rename)
@@ -506,8 +511,8 @@ run to the next: `PATHS`, `-o`, `--update`/`--rescan`, `--rehash`, `--force`, `-
 **Profiles.** `analysis` is the default of `config init` (asked and unasked), because FILia runs
 on a dedicated analysis machine: `inspect.scope = "content"` (stage 1 identifies every file by
 its first bytes; a known format is read whatever its extension), archives unpacked, YARA on,
-`[sandbox]` on with `select = "in-scope"`, `max_time = "8h"`, `engine = "docker"`,
-`runtime = "kata"` (Kata Containers or no run; `allow_shared_kernel = false`), `parallel = 0`.
+`[sandbox]` on with `select = "in-scope"`, `max_time = "8h"`, `engine = "vm"` (the VM
+sandbox; until 22 Dec 2026 `"docker"` with `runtime = "kata"`), `parallel = 0`.
 `duplicates` (the desktop duplicate finder), `inspect` and `thorough` stay. The built-in defaults
 of `filia scan` without a file stay conservative (duplicates only): results and hashes of
 existing scans stay comparable, and a desktop user who never ran `config init` gets no engine
@@ -588,7 +593,8 @@ Code: `filia-web/src/live.rs`, `server.rs` (`Server::bind_live`, `/api/live`),
 
 The static checks (stages 1–3 of the inspection) never run the files. The sandbox
 (`crates/filia-sandbox`, `filia sandbox …`, [SANDBOX.md](SANDBOX.md); **Linux only**) opens
-archives, PDFs and media with the real programs, offline, in a Kata Containers VM per run. In a
+archives, PDFs and media with the real programs, offline, in a fresh VM per run (the VM
+sandbox, `engine = "vm"`; or a Kata Containers VM with the container back end). In a
 scan it is **phase 5**, after the duplicate scan and the inspection, on a selection:
 
 | `sandbox.select` | Files |
@@ -603,14 +609,23 @@ ids change. Identical copies (one member per full group) and hardlinks are opene
 files never; sandbox findings of an earlier run never select a file.
 
 Code: `filia-cli/src/phase5.rs` selects (`select`), runs a `Runner` with the time budget
-`max_time` (a deadline after which `filia_sandbox::pool::run_until` starts no file) and records
+`max_time` (a deadline after which `filia_sandbox::pool::run_until`, or `filia_sandbox::vm::run_until`
+for `engine = "vm"`, starts no file or program run) and records
 `ScanReport::sandbox`: `status` `done`, `partial` (budget reached), `not-run` (no engine, image or
 VM runtime; the reason in `message`) or `failed`, and every selected file with its reason and
 outcome (`opened`, `not-reached`, `error`). `filia-cli/src/sandbox.rs` implements `Runner` with
-`filia-sandbox` (options from `[sandbox]`: engine, runtime, `allow_shared_kernel`, tools,
-limits, `parallel`); the scan builds it before the static scan, so a missing engine is reported
+`filia-sandbox`: for `engine = "vm"` the VM sandbox (`filia_sandbox::vm`: the installed Linux
+sub-bundle of `vm_version`, the activated Android one when `guests` has `android`; per file the
+programs `vm/baseline.sh` learns, each a `vm/run-one.sh` run in a uid slot of its own (3000–31999),
+the phone through `android-run.sh`; runs scheduled by RAM and CPUs, an Android run counted with
+6 GiB and 4 CPUs, one at a time; the shared sink started for the batch; the result files read
+size-capped and as hostile text; items the baseline does not explain become findings, without a
+baseline only the items no baseline removes), else containers (options from `[sandbox]`: engine,
+runtime, `allow_shared_kernel`, tools, limits, `parallel`); the scan builds it before the static scan, so a missing engine is reported
 at the start, and exits 1 after writing the static result if phase 5 did not run. Sandbox
-findings (FM-100 … FM-110, `RuleInfo::ruleset = filia-sandbox@VERSION`) join
+findings (FM-100 … FM-114, `RuleInfo::ruleset = filia-sandbox@VERSION`; FM-111 guest kernel
+fault, FM-112 sensitive files read, FM-113 behaviour the baseline does not know, FM-114 the
+phone's deviations, added on 22 Dec 2026 inside the sandbox's reserved range) join
 the inspection's; `Inspection::rulesets` is unchanged, and a rescan reuses only findings of the
 loaded rules, so phase 5 renews its own. The live page shows phase 5 with files done / selected
 and each sandbox finding as it comes.
@@ -639,11 +654,11 @@ a single file of a mass scan (owner, 18 Dec 2026; design draft "FILia – single
   for JPEG, PNG and MP4/MOV, otherwise *not for this type*; YARA, *not installed* without a rule
   set or *not available* in a build without the engine; models, *not available*: no model runs
   in this build yet; ClamAV *planned*), `sandbox` (one row per program that ran; *off* when not
-  asked for; *not available* with the reason when there is no engine, image or VM runtime; the
-  VM sandbox, *not available yet*: its backend is not in Rust yet, and its rows will be filled
-  from `SandboxFile::runs` the same way), `observer` (what the runs left behind, over all runs:
-  network FM-105, file-system writes FM-100…103, programs and system calls FM-104/110, trace
-  integrity FM-108), and Android *planned*. Rule ids are mapped to engines by range
+  asked for; *not available* with the reason when there is no engine, image or VM runtime; with
+  `engine = "vm"` one row per VM run, the phone's included), `observer` (what the runs left
+  behind, over all runs: network FM-105, file-system writes FM-100…103, programs and system
+  calls FM-104/110/111/112, trace integrity and baseline FM-108/113/114), and Android (*planned*
+  with containers; with engine vm a row per phone run, or *not available* with the reason). Rule ids are mapped to engines by range
   (`check::engine_of`). States: `clean`, `findings`, `not-checked` (should have run, did not
   work: counted with the findings), `not-installed`, `not-available`, `off`, `not-applicable`,
   `planned`. **Only `clean` counts as clean**; "N of M engines reported findings" counts every
@@ -791,7 +806,7 @@ colors are always paired with a text label.
 | `Store` queries / exporters | Output formats | `.filia` (SQLite), JSON, HTML; CSV planned |
 | `meta.schema_version` + migrations | Forward-compatible result files | |
 | `Progress` trait | Progress events and findings as they are found, independent of the front-end | CLI bars [M1], the live page of `scan --serve` (6.6), a future TUI |
-| `phase5::Runner` | The sandbox of phase 5 (6.7) | `sandbox::SandboxRunner` (filia-sandbox: podman/docker, Kata, gVisor); later a Windows VM backend |
+| `phase5::Runner` | The sandbox of phase 5 (6.7) | `sandbox::SandboxRunner`: the VM sandbox (`engine = "vm"`, `filia_sandbox::vm`) or containers (podman/docker, Kata, gVisor); later a Windows VM backend |
 
 ---
 
@@ -811,14 +826,16 @@ filia bench   PATH... [-c FILE | --no-config] [--set KEY=VALUE]... [--rounds 3]
 filia models  list | bundle [--out FILE] [--only IDS] [--accept-licences IDS|all] [--from-file ID=PATH]
                      [--ca-cert FILE] [--install] | install BUNDLE      [--models DIR] [--manifest FILE]
 filia features PATH... [-c FILE] [-o FILE]          # hidden; JSON lines for FILia-detect-train
-filia sandbox check | build | clean  [-c FILE | --no-config] [--set KEY=VALUE]...   # build: the only step with network
+filia sandbox check | build | clean | scripts  [-c FILE | --no-config] [--set KEY=VALUE]...   # build: the only step with network
+filia sandbox build [--source DIR] [--out DIR] [--version V]          # engine vm: bundle.sh, online
+filia sandbox install BUNDLE.tar [--no-activate] | activate [VERSION] | baseline [--repeat N] [--android [DIR]]
 filia sandbox open FILE... [-c FILE] [--set ...] [--json] [--fail-on SEV] [-- COMMAND]
 filia sandbox run report.filia [-c FILE] [--set ...] [-o FILE] [--dry-run] [--fail-on SEV]
 filia check   FILE [-c FILE | --no-config] [--set ...] [--json] [-o out.filia|out.json] [--no-sandbox] [--serve] [--force]
 
 planned: filia models verify ; scan --verify ;
          export --csv ; filia verify report.filia ;
-         filia kit / filia setup (prepare an analysis machine: engine, Kata, image)
+         filia kit / filia setup (one step for setup-analysis-host.sh, install, baseline)
 ```
 
 ---
@@ -868,7 +885,8 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
   compares bytes directly; randomized trees around the 50 KiB boundary; store round-trip and
   query tests; web security tests; CLI end-to-end tests; Playwright tests that run the same
   UI checks against `filia serve` and the exported HTML; an opt-in scale test.
-* CI: fmt, clippy (`-D warnings`) and tests on Linux, macOS and Windows; a UI job runs
+* CI: fmt, clippy (`-D warnings`) and tests on Linux and Windows (macOS when started by hand:
+  the hosted macOS runners were often not assigned, 23 Dec 2026); a UI job runs
   svelte-check, rebuilds the bundle, checks the committed copy is current, and runs Playwright.
   Planned: cargo-deny.
 * **Releases** (`.github/workflows/release.yml`): pushing a tag `vX.Y.Z` checks that it
@@ -910,7 +928,7 @@ Out of scope for now: deleting, moving or linking files.
 
 1. **No size pre-filter.** Every file's prefix is hashed. Truncated copies are identified by full comparison (stage 2).
 2. **No file actions.** FILia is identification only.
-3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on all three); the sandbox is Linux-only.
+3. **Platforms:** Linux is required. macOS and Windows run duplicates and the static scan, best effort (CI on Linux and Windows, macOS by hand); the sandbox is Linux-only.
 4. **Scale:** about 300k files and 1 TB, reading at full speed with no throttling.
 5. **Rescan after changes** must be possible in the most efficient way (section 6.1). Unchanged
    files are reused without reading. Moved files are recognized by inode, or by size + mtime +
@@ -950,7 +968,12 @@ is free to run and license the code under other terms.
 * **Not distributed, so not affected:** the sandbox image is built by the user from Ubuntu
   packages (`unrar` is non-free, Ghostscript is AGPL; neither is shipped by FILia), and
   third-party models and YARA rule sets come only through the user's own bundle. Models trained
-  on non-commercial data are never published by the project (filia-detect-train, PLAN.md).
+  on non-commercial data are not part of the default build (filia-detect-train, PLAN.md).
+* **Components that are a problem for a hosted or paid service** (non-commercial or unlicensed
+  weights and data, AGPL and GPL programs, unRAR, codec patents, the Android prebuilts, …) are
+  listed in [HOSTED-SERVICE-LICENCES.md](HOSTED-SERVICE-LICENCES.md) with what has to happen
+  before such a service. A licence never blocks testing or integrating a component (section 0.1,
+  owner 23 Dec 2026).
 
 ---
 
@@ -963,7 +986,7 @@ reference material (rule format, training runbooks).
 
 ### 16.1 FILia-detect: the rules
 
-[FILia-detect](https://github.com/mrwiora/FILia-detect) holds the detection rules (TOML), their
+[FILia-detect](https://github.com/bevisalabs/FILia-detect) holds the detection rules (TOML), their
 test cases and the vocabulary. It contains no code that runs at scan time: FILia embeds every
 ruleset folder at build time (submodule `detect/`) and evaluates the rules with its own engine.
 
@@ -988,7 +1011,7 @@ stage 3  rule engine  ◄──────────── embedded at build 
 
 | Ruleset | Prefix | Categories (ranges) |
 |---|---|---|
-| `filia-media` | FM | disguised 001–009, appended 010–019, structure 020–029, embedded 030–039, code 040–049, filenames 050–059, containers 060–069, pdf 070–079, yara 080–089, bitstream 090–099, sandbox 100–119 |
+| `filia-media` | FM | disguised 001–009, appended 010–019, structure 020–029, embedded 030–039, code 040–049, filenames 050–059, containers 060–069, pdf 070–079, yara 080–089, bitstream 090–099, sandbox 100–119, (pixels and watermarks 120–139, planned), audio 140–159 |
 | `filia-names` | FN | shell 001–019, options 020–029, unicode 030–049, extensions 050–069, platform 070–089, tools 090–109, injection 110–129, secrets 130–139 |
 
 Severities: `info`, `low`, `medium`, `high`; high only for what a normal file never has and is a
@@ -997,9 +1020,9 @@ there (YARA sets come through the user's bundle; FM-080 reports their matches).
 
 ### 16.2 filia-detect-train: models and evaluation
 
-[filia-detect-train](https://github.com/mrwiora/filia-detect-train) prepares data, trains and
-**evaluates** the optional models, and owns the licence review of every entry of
-`crates/filia-models/models.toml`. Nothing there runs inside FILia.
+[filia-detect-train](https://github.com/bevisalabs/filia-detect-train) prepares data, trains and
+**evaluates** the optional models, and records source, SHA-256 and licence of every entry of
+`crates/filia-models/models.toml` (a record, not a gate: section 0.1, "Licences never block"). Nothing there runs inside FILia.
 
 ```
 data manifests (URL, SHA-256, licence) + generators

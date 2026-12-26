@@ -21,7 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS only when started by hand (Actions → CI → Run workflow): the hosted macOS arm64
+        # runners were often not assigned at all ("not acquired by Runner … capacity
+        # constraints"), so PR and dev runs were cancelled and raised alerts for nothing
+        # (23 Dec 2026). Release builds for macOS are unchanged (release.yml).
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

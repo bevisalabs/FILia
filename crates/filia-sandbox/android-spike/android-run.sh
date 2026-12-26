@@ -6,6 +6,12 @@
 #   android-run.sh FILE [OUTDIR]          run, items, comparison (exit 0; 3 if anything deviates)
 #   LEARN=1 android-run.sh FILE [OUTDIR]  run and add its items to the baseline (benign files only)
 #
+# OUTDIR keeps the run's result for programs (FILia's VM runner): items, new, missing, background
+# (one item per line) and status ("key value" lines: baseline yes|no, type, snapshot, run, items,
+# new, missing, background, runs (the baseline's learning runs)). Without a baseline "new" holds
+# every item. Exit: 0 nothing deviates, 3 something deviates (or no baseline), 1 the run failed,
+# 2 a usage or setup error (docs/ANALYSIS-HOST.md, "Scripts: environment and exit codes").
+#
 # The baseline is per snapshot (its SHA256SUMS) and per file type (extension):
 #   $ANDROID_BASELINE/<snapshot id>/<type>/runs/*.items, always, sometimes
 # (default ~/.local/share/filia/android-baseline). Items: see tools/android-items.py.
@@ -13,9 +19,10 @@
 # pool, slot 0: reset per run, its logs cut to the run) and FILIA_IMG_CHECKED.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
-F=$1; OUT=${2:-$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX")}
+F=$1; OUT=${2:-}; AUTO=0
+[ -n "$OUT" ] || { OUT=$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX"); AUTO=1; }
 . "$HERE/tools/android-env.sh"   # FILIA_ANDROID: VB, CF_HOST, HELPER_DEX of an installed bundle
-VB="${VB:-/dev/shm/filia-vb}"; export VB
+VB="${VB:-${FILIA_ANDROID_VB:-/run/filia-vb}/spike}"; export VB
 [ -f "$F" ] || { echo "no file $F" >&2; exit 2; }
 [ -f "$VB/snap/SHA256SUMS" ] || { echo "no snapshot in $VB/snap (own-qemu.sh snapshot)" >&2; exit 2; }
 mkdir -p "$OUT"; umask 077
@@ -55,11 +62,21 @@ if [ "${LEARN:-0}" = 1 ]; then
   cat "$BASE/runs"/*.items | sort | uniq -c | awk -v n="$n" '$1 == n {sub(/^ *[0-9]+ /, ""); print}' > "$BASE/always"
   cat "$BASE/runs"/*.items | sort | uniq -c | awk -v n="$n" '$1 <  n {sub(/^ *[0-9]+ /, ""); print}' > "$BASE/sometimes"
   echo "baseline $type ($snapid): $n runs, $(wc -l < "$BASE/always") always, $(wc -l < "$BASE/sometimes") sometimes; this run $(wc -l < "$OUT/items") items"
+  # a learning run's folder made here is not needed afterwards: its items are in the baseline
+  # (every learning run left one behind: 160 folders after two relearns, 23 Dec 2026)
+  [ "$AUTO" = 1 ] && rm -rf "$OUT"
   exit 0
 fi
 
+# status KEY VALUE...: the run's result for programs, written once at the end
+status() {
+  { echo "baseline $1"; echo "type $type"; echo "snapshot $snapid"; echo "run $run"
+    for f in items new missing background; do echo "$f $(cat "$OUT/$f" 2>/dev/null | wc -l)"; done
+    echo "runs $(find "$BASE/runs" -name '*.items' 2>/dev/null | wc -l)"; } > "$OUT/status.part" && mv "$OUT/status.part" "$OUT/status"
+}
 echo "== $name ($type), run $run: $(wc -l < "$OUT/items") items; analysis: $OUT/analysis.txt"
 if [ ! -s "$BASE/always" ] && [ ! -s "$BASE/sometimes" ]; then
+  cp "$OUT/items" "$OUT/new"; : > "$OUT/missing"; : > "$OUT/background"; status no
   echo "  no baseline for $type ($snapid): all items are shown"; sed 's/^/  /' "$OUT/items" | cat -v; exit 3
 fi
 sort -u "$BASE/always" "$BASE/sometimes" > "$OUT/known"
@@ -74,5 +91,6 @@ echo "  baseline: $(ls "$BASE/runs" | wc -l) benign runs of $type"
 echo "  new this time ($(wc -l < "$OUT/new")): what benign $type files never made the phone do"; sed 's/^/    + /' "$OUT/new" | cat -v
 [ -s "$OUT/background" ] && echo "  background ($(wc -l < "$OUT/background")): what the phone does on its own (tools/android-background.txt)" && sed 's/^/    . /' "$OUT/background" | cat -v
 echo "  missing ($(wc -l < "$OUT/missing")): what opening benign $type files always does, this one did not"; sed 's/^/    - /' "$OUT/missing" | cat -v
+status yes
 [ -s "$OUT/new" ] || [ -s "$OUT/missing" ] && exit 3
 exit 0

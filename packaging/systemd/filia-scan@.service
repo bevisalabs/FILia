@@ -16,7 +16,7 @@
 
 [Unit]
 Description=FILia scan of the configuration %i
-Documentation=https://github.com/mrwiora/FILia
+Documentation=https://github.com/bevisalabs/FILia
 
 [Service]
 Type=oneshot

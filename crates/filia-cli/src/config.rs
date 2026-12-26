@@ -239,7 +239,7 @@ enum Sub {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum PresetArg {
     /// A dedicated analysis machine: every file identified by content, archives unpacked, YARA,
-    /// then archives, PDFs and media opened in the sandbox (Docker, Kata Containers), 8 h at most.
+    /// then archives, PDFs and media opened in the VM sandbox (single-use KVM VMs), 8 h at most.
     Analysis,
     /// Duplicates only (the desktop duplicate finder).
     Duplicates,
@@ -388,9 +388,10 @@ fn init(a: InitArgs) -> Result<()> {
     };
     if starter.preset.settings().sandbox {
         eprintln!(
-            "The sandbox (phase 5) is on: once on this machine, `filia sandbox check` shows whether it can run \
-             (Docker with Kata Containers) and `filia sandbox build` makes its image. Without them the scan \
-             still writes the static result, says that the dynamic check did not run, and exits with status 1."
+            "The sandbox (phase 5) is on, engine \"vm\": once on this machine install the VM sub-bundles \
+             (`filia sandbox install`, bundled online with `filia sandbox build`) and run `filia sandbox baseline`; \
+             `filia sandbox check` shows whether it can run. Without them the scan still writes the static \
+             result, says that the dynamic check did not run, and exits with status 1."
         );
     }
     if starter.paths.is_empty() {

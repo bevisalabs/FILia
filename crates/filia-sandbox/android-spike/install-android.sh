@@ -23,10 +23,10 @@ activate() {
   V=$(awk 'NR == 1 && $1 == "filia-sandbox-android" {print $2}' "$D/MANIFEST" 2>/dev/null)
   [ -n "$V" ] || { echo "not an installed Android sub-bundle: $D" >&2; exit 2; }
   "$HERE/cpu-check.sh"
-  qemu-system-x86_64 -device help 2>/dev/null | grep -q '"virtio-gpu-pci"' \
+  grep -q '"virtio-gpu-pci"' <<<"$(qemu-system-x86_64 -device help 2>/dev/null)" \
     || { echo "the host QEMU has no virtio-gpu-pci (Arch: qemu-hw-display-virtio-gpu-pci)" >&2; exit 1; }
   local R=${FILIA_ANDROID_VB:-/run/filia-vb}
-  [ -d "$R" ] && [ -O "$R" ] || { echo "no RAM folder $R of yours: sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs $R" >&2; exit 1; }
+  [ -d "$R" ] && [ -O "$R" ] || { echo "no RAM folder $R of yours: sudo crates/filia-sandbox/vm/setup-analysis-host.sh --android --user $(id -un) --apply (a tmpfs mounted at every boot); once by hand: sudo mount -t tmpfs -o size=14G,mode=0711,uid=$(id -u),gid=$(id -g),nosuid,nodev tmpfs $R" >&2; exit 1; }
   local VB=$R/android-$V
   if [ -d "$VB" ]; then chmod -R u+w "$VB" 2>/dev/null || true; rm -rf "$VB"; fi
   mkdir -p "$VB"; chmod 0711 "$VB"
@@ -39,7 +39,8 @@ activate() {
   local SD; SD=$(mktemp -d "${TMPDIR:-/tmp}/filia-sink-activate.XXXXXX"); rmdir "$SD"
   export FILIA_SINK_DIR=$SD
   trap 'VB='"$VB"' FILIA_ANDROID='"$D"' "$HERE/own-qemu.sh" stop >/dev/null 2>&1 || true; VERSION='"$SV"' "$VMDIR/sink-pool.sh" stop >/dev/null 2>&1 || true' EXIT
-  VERSION=$SV SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
+  # the sink of Android runs: uid slot 65001, never the Linux runs' shared sink (65000, vmlib.sh)
+  VERSION=$SV SINK_UIDSLOT=65001 SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
   export FILIA_ANDROID=$D VB NET=sink MOBILE=1 SINK_SOCK=$SD/sock/slot0.sock
   MEM_SLACK=4864 "$HERE/own-qemu.sh" start | grep -v warning
   "$HERE/own-qemu.sh" deliver >/dev/null
