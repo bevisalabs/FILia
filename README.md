@@ -1,22 +1,38 @@
 # FILia
 
-**Finds malicious and hidden content in photos, videos, PDFs and archives, offline.**
+**Finds malicious and hidden content in photos, videos, audio, PDFs and archives, offline.**
 FILia looks at every file in layers, from its name and structure to what happens when a real
 program opens it in a throw-away virtual machine, and explains each finding. **Identification
 only:** FILia never modifies, moves or deletes anything, and a scan never touches the network.
 
-| Layer | What it finds |
-|---|---|
-| **Names** | disguised extensions (`invoice.pdf.exe`, right-to-left tricks), shell commands and control characters in file names (61 rules) |
-| **Type and structure** | a file that is not what its name says (a DjVu, SVG or script named `.jpg` or `.mp4`), data appended after the end of an image or video, polyglots (JPEG+ZIP, MP4+ELF), broken length fields, code or commands in metadata (24 media rules) |
-| **PDF** | active content: JavaScript, launch and submit actions, attached files, XFA forms |
-| **Archives** | every archive and compressed file is reported; optionally opened, and everything inside checked the same way |
-| **YARA** | rule sets you install yourself, run on every file and every file inside it |
-| **Sandbox** (Linux) | opens archives, PDFs and media with the real programs (unzip, 7-Zip, bsdtar, ffmpeg, ImageMagick, ExifTool, poppler, browsers, …) in a fresh, jailed KVM VM per program (network only into a fake sink VM), optionally on a stock Android phone too, and reports what harmless files of the type never cause: files changed, programs started, network use, crashes |
-| **Models** (optional, in training) | learned detectors for what rules cannot express, e.g. steganography in JPEGs; a model only adds findings, it never clears one |
+The static layers run in `filia` on any OS and never decode pixels or samples; whatever needs a
+real decoder runs in the sandbox (Linux, KVM). Rules: 61 name rules (`filia-names` 2026.12.1)
+and 56 content rules (`filia-media` 2026.12.4: 31 for images, video and general structure,
+11 audio, 10 PDF, 3 coded data, 1 YARA), from [FILia-detect](https://github.com/bevisalabs/FILia-detect),
+built into the binary; the sandbox's findings FM-100…114 are defined in FILia's code.
 
-`filia check FILE` runs one file through every layer and shows one row per engine, comparable to
-an online multi-scanner but entirely on your machine. As a side function FILia also finds
+| Layer | Where it runs | What it finds |
+|---|---|---|
+| **Names** | host, static | disguised extensions (`invoice.pdf.exe`, right-to-left tricks), shell commands, option injection and control characters in file names (61 rules, ruleset `filia-names`) |
+| **Type and structure** | host, static | a file that is not what its name says (a DjVu, SVG or script named `.jpg` or `.mp4`), data appended after the end of an image, video or audio file, polyglots (JPEG+ZIP, MP4+ELF), broken length fields, code or archives in metadata, coded data no encoder writes (JPEG and PNG entropy data walked without building the image, H.264/HEVC parameter sets) |
+| **Audio** (since 0.2) | host, static | WAV, RF64, AIFF, MP3/MP2, AAC (ADTS), M4A, FLAC and Ogg walked chunk by chunk, tag by tag, frame by frame: Base64 text or noise in place of PCM samples, DeepSound's header, an LSB-only bit plane (raw sample bytes counted, never decoded), filler that is not empty, unknown chunks and blocks, a second stream, data between frames, MP3 header bits used as a channel, chained Ogg (11 rules, FM-140…148, 153, 154; thresholds provisional until a 30,000-file calibration) |
+| **PDF** | host, static | active content: JavaScript, launch and submit actions, attached files, XFA forms (10 rules, FM-070…079) |
+| **Archives** | host, static; sandbox | every archive and compressed file is reported (FM-060…066); optionally opened on the host and everything inside checked the same way; the sandbox opens them with the real unpackers |
+| **YARA** | host, static | rule sets you install yourself, run on every file and every file inside it (FM-080) |
+| **Sandbox: Linux VMs** (Linux host) | sandbox | opens archives, PDFs, photos, videos and audio with the real programs (unzip, 7-Zip, bsdtar, unrar, ffmpeg, ImageMagick, ExifTool, poppler, VLC, browsers, …) in a fresh, jailed KVM VM per program (network only into a fake sink VM) and reports what harmless files of the type never cause: files changed, programs started, network use, crashes, kernel faults (FM-100…114) |
+| **Sandbox: Android guest** (experimental) | sandbox | a stock Android phone (Cuttlefish) opens the file too and reports what deviates from its baseline (FM-114) |
+| **Watermark decoders** (optional bundle) | sandbox VM, started by hand | open decoders you bundle yourself (TrustMark, invisible-watermark, Video Seal, Stable Signature) as the `watermark` tool of the VM scripts; not yet part of a scan or `filia check` |
+| **Steganalysis model M6** (opt-in, experimental) | sandbox VM, started by hand | FILia's own JPEG model as a local bundle entry, the `steganalysis` tool (one photo, or a folder with `stego-batch.sh`): raw, uncalibrated scores and a heatmap; no finding, never part of a scan |
+| **Audio sample analysis** (prototype) | separate program, started by hand | `filia-audio-analyze` (crate `filia-audio`) decodes the samples: LSB statistics, ultrasonic beacons, infrasound, echo hiding, DeepSound header and file table, spectrogram. Not linked into `filia` and **not yet in the sandbox image** |
+
+Details per layer: [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md) (static checks; audio in
+[section 10](docs/ANOMALY-SCANNING.md#10-audio-static-checks-02)), [docs/SANDBOX.md](docs/SANDBOX.md)
+and [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) (sandbox), [docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md)
+(watermarks, steganalysis, decoded pixels and samples).
+
+`filia check FILE` runs one file through every layer a scan runs (all but the three started by
+hand) and shows one row per engine, comparable to an online multi-scanner but entirely on your
+machine. As a side function FILia also finds
 [duplicate files and folders](#duplicate-files-and-folders).
 
 Runs on Linux, macOS and Windows; the sandbox needs Linux. Built for scans of about 300k files /
@@ -36,8 +52,10 @@ evaluation).
 
 **Status: early and experimental: expect rough edges.** Solid: the name and structure checks,
 PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux and Windows,
-macOS on demand). Prototype: the VM sandbox (tested on one nested-KVM development host). Experimental:
-the Android guest (integrated; run end to end once, on a nested x86-64-v3 test host). Every level below is identification
+macOS on demand). New in 0.2, thresholds provisional: the static audio checks. Prototype: the VM
+sandbox (tested on one nested-KVM development host). Experimental: the Android guest
+(integrated; run end to end once, on a nested x86-64-v3 test host), the M6 steganalysis tool and
+`filia-audio-analyze` (both started by hand, not part of a scan). Every level below is identification
 only: FILia changes none of your files and sends nothing anywhere.
 
 **1. Five minutes, any OS: your own files.** Download the binary for your system from the
@@ -81,8 +99,14 @@ baseline, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
 * **Models and watermark decoders**: third-party detectors you fetch yourself with
   `filia models bundle` and install offline
   ([below](#third-party-models-and-yara-rule-sets-optional),
-  [watermark quick start](docs/SANDBOX.md#quick-start-watermark-detectors)); FILia's own models
-  are still in training.
+  [watermark quick start](docs/SANDBOX.md#quick-start-watermark-detectors)); FILia's own M6 JPEG
+  steganalysis model can be tried opt-in in the sandbox VM
+  ([below](#test-the-m6-steganalysis-model-on-your-photos-opt-in-experimental)): raw,
+  uncalibrated scores.
+* **Audio sample analysis**: `cargo run --release -p filia-audio --bin filia-audio-analyze -- FILE
+  --png spec.png` prints LSB statistics, beacons, infrasound, echo and DeepSound facts as JSON
+  (prototype; it decodes the file, so use harmless files or a machine you do not mind until it is
+  in the sandbox image, [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md#10-audio-static-checks-02)).
 
 ## Tell us what FILia misses
 
@@ -117,17 +141,18 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 |---|---|---|---|---|---|
 | All | data after the end, polyglots, wrong type (`.mp4` that is a script or APK) | ✅ rules | new formats need rules | no, rules are exact | easy |
 | Images | script or Base64 in metadata (EXIF, XMP, PNG text, comments) | ✅ rules for clear markers | encoded or disguised payloads | **M4** metadata text | easy |
-| JPEG | academic steganography (J-UNIWARD, UERD, nsF5, J-MiPOD) | ⏳ **M6** in training | real photos: double compression, other qualities, platform images (false alarms) | **M6 v2** with double-compressed covers, quality 60–98, more methods | **hard** |
-| JPEG | real tools (Steghide, OutGuess, F5, JSteg, JPHide) | ❌ | everything | F5 encoder signature as a rule; the rest as M6 classes or targeted statistics | medium |
+| JPEG | academic steganography (J-UNIWARD, UERD, nsF5, J-MiPOD) | ⏳ **M6** v2 as an opt-in sandbox tool, started by hand: raw, uncalibrated scores and a heatmap, no finding | real photos: double compression, other qualities, platform images (false alarms) | **M6 v2** with double-compressed covers, quality 60–98, more methods | **hard** |
+| JPEG | real tools (Steghide, OutGuess, F5, JSteg, JPHide) | ⏳ prototype in filia-detect-train (`eval/extract`, [STEGO-EXTRACTION.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/STEGO-EXTRACTION.md)): jsteg extracted, Steghide header always and content without a passphrase, OutGuess/F5 with their default keys, F5 encoder fingerprint; not in FILia yet | the port into FILia (host part in Rust, default-key attempts with the tools in the sandbox); JPHide (no default key, nothing without the passphrase); FILia guesses no passwords | no: format logic and the tools themselves; M6 classes for the statistics | medium |
 | PNG, BMP, TIFF | LSB hiding | ❌ | everything | **M5** statistics + trees | easy |
 | PNG, BMP, TIFF | adaptive pixel-domain stego (HILL, S-UNIWARD, WOW) | ❌ | everything | pixel-domain CNN like M6 | hard |
 | GIF | palette and frame hiding | structure only | palette and frame tricks | small model or statistics | medium |
 | WebP, HEIC, AVIF, JPEG XL | steganography | ❌ | everything | not yet: hardly any tools or research | hard, low relevance |
 | Video | container hiding: unreferenced `mdat` areas, extra tracks or boxes, MKV attachments, reserved fields | partly (data after end, unknown boxes) | sample-table coverage, size accounting, attachments, walking NAL units | no: rules; **M7** for borderline cases | easy–medium |
 | Video | steganography in the video stream (motion vectors, prediction modes, coefficients) | ❌ | everything | **deliberately not built**: full decode, fragile, no benchmark | – |
-| Audio, video soundtracks | LSB in WAV/FLAC, MP3Stego, echo hiding, ultrasonic beacons (18–20 kHz) | ❌ (in scope since 18 Dec 2026, not built yet) | everything | LSB → M5; beacons → a signal rule; MP3 → targeted statistics | easy to medium |
+| Audio | hiding in the file structure: Base64 or noise in place of samples, DeepSound, LSB-only bit planes, filler, extra chunks or streams, data between frames, MP3 header bits | ✅ static rules FM-140…148, 153, 154 (0.2; thresholds provisional) | calibration on 30,000 clean files; MP3 ancillary data and LAME tag (FM-149/150), codec configurations (FM-151/152), Matroska audio, AMR/CAF/APE/AU/ASF walks | no, rules | easy |
+| Audio, video soundtracks | hiding in the samples: LSB in decoded audio, steghide in WAV/AU, MP3Stego, echo hiding, ultrasonic beacons (17.5–22 kHz), infrasound | ⏳ prototype `filia-audio-analyze` (LSB statistics, beacons, infrasound, echo, DeepSound), started by hand; not in the sandbox image; soundtracks of videos not read | sandbox wiring, false-alarm rates on music and lossy codecs, MP3Stego, steghide (stegseek in the sandbox) | LSB → M5; beacons → a signal rule; MP3 → targeted statistics | easy to medium |
 | All | invisible AI and platform watermarks (SynthID, Meta, TikTok) | ❌ | not detectable offline | **not feasible**: proprietary detectors, no data | – |
-| Images, video, audio | invisible watermarks with an open decoder (Stable Diffusion DWT-DCT, Adobe TrustMark, Meta Video Seal / PixelSeal / AudioSeal) and per-recipient marks | ❌ (planned: [pixel stage](docs/PIXEL-STAGE.md)) | everything: needs decoded pixels and samples, only inside the sandbox | no: existing decoders first (quick start), own watermark-presence model later | medium |
+| Images, video, audio | invisible watermarks with an open decoder (Stable Diffusion DWT-DCT, Adobe TrustMark, Meta Video Seal / PixelSeal / AudioSeal) and per-recipient marks | ⏳ TrustMark, invisible-watermark, Video Seal and Stable Signature run in the sandbox VM as the `watermark` tool, started by hand ([pixel stage](docs/PIXEL-STAGE.md)) | not part of a scan or `filia check` yet; PixelSeal, AudioSeal, per-recipient marks | no: existing decoders first (quick start), own watermark-presence model later | medium |
 | All | platform markers (Facebook `FBMD`, TikTok `vid:`, C2PA, messenger file names): 149 in the [catalogue](docs/PLATFORM-MARKERS.md), privacy first | metadata is read | not shown yet: FILia emits no field-level signals (catalogue section 7) | no, rules on the catalogue data | easy |
 | All | private data about the sender or the receiving account (GPS kept by "send as file", names, ids that resolve to a post) | metadata is read | not reported as privacy yet | no, rules plus a privacy finding kind | easy–medium |
 | PDF | obfuscated or encrypted streams, exploits in fonts and images inside the PDF, data after `%%EOF` | ✅ active content, attachments | what hides below the object level | rules; **M3** structure model | medium |
@@ -138,7 +163,7 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 | Media | Threat | Today | Blind spot | Own model? | Effort |
 |---|---|---|---|---|---|
 | All media, PDF | malformed files that exploit decoders (e.g. WebP CVE-2023-4863, WhatsApp MP4 CVEs, crafted H.264) | ✅ structure rules, ✅ Linux sandbox | unknown exploits that neither break the structure nor crash | **M3** structure, **M7** compressed segments, **M8** sandbox verdicts (need `filia features`) | medium–hard |
-| Images, video | exploits against Android, iOS or Windows decoders (e.g. Samsung Quram, ImageIO, Explorer) | ❌ (sandbox is Linux) | everything outside Linux | no: Android guests next; Windows and iOS open | hard (platform work) |
+| Images, video, audio | exploits against Android, iOS or Windows decoders (e.g. Samsung Quram, ImageIO, Explorer) | ⏳ experimental Android guest: a stock AOSP phone opens images, video, audio, PDF and ZIP, deviations from its baseline are findings | vendor decoders (Samsung, Pixel), iOS, Windows | no: more guests; Windows and iOS open | hard (platform work) |
 
 **Names and folders**
 
@@ -154,8 +179,8 @@ rate; `filia features` (exporting FILia's signals for training) is needed before
 M6 starts from ImageNet-pretrained weights, which is listed as an open point for a hosted service
 in [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md).
 
-**Order:** close the cheap blind spots with rules first (video container checks, the F5
-signature, platform markers, archive structure), then the easy models (M1, M2, M4, M5), then
+**Order:** close the cheap blind spots with rules first (calibrate the audio thresholds, video
+container checks, the F5 signature, platform markers, archive structure), then the easy models (M1, M2, M4, M5), then
 M6 v2 together with the clean corpus, then M3/M7/M8. Not planned: stego in the video stream,
 AI watermarks, AI-generated-content detection.
 
@@ -320,7 +345,9 @@ true` keeps both).
 
 FILia can check photos and videos for anomalies that can be dangerous for programs which
 process them: disguised formats (a DjVu or SVG file named `.jpg`), code or commands hidden in
-metadata, data appended after the end of the image, broken length fields. PDFs are checked for
+metadata, data appended after the end of the image, broken length fields; audio files (WAV, RF64,
+AIFF, MP3, AAC, M4A, FLAC, Ogg) are walked the same way, with checks of their own for data hidden
+in samples, filler and streams (see the layer table above). PDFs are checked for
 active content (JavaScript, launch and submit actions, attached files, XFA forms): most PDFs have
 none, and although each has legitimate uses, it is how a PDF attacks its reader, so it is
 reported for review. Archives and compressed files (ZIP, 7z, tar, gzip, bzip2, xz, zstd, RAR) get
@@ -332,7 +359,7 @@ opened gets a medium finding, so `--fail-on medium` does not pass it silently. T
 `inspect.time_limit` (default 5 minutes) bounds the time per file and `inspect.temp_limit`
 (default `"64GiB"`) the temporary disk space for what is unpacked from it; a file that hits either
 gets a finding. It only reports; it never changes files and never runs other programs on them.
-With `inspect.scope = "media"` (the built-in default) photos, videos, PDFs and archives are
+With `inspect.scope = "media"` (the built-in default) photos, videos, audio, PDFs and archives are
 recognised by extension and other files are checked by name only; `"content"` (the default of
 `config init`) also reads every file whose first bytes are a known format (a ZIP named
 `notes.dat` is checked as an archive); `"all"` reads every file. Every inspected file also gets a coverage

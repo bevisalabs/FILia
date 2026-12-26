@@ -86,11 +86,11 @@ detect-train PR #21, or stegseek in the sandbox).
 
 | Component | Where | Status | Licence | Why it is a problem | Before a hosted or paid service | Risk |
 |---|---|---|---|---|---|---|
-| Steghide 0.5.1 (Debian 0.5.1-15) | detect-train `tools/stego-gen` | in use | GPL-2.0-or-later | GPL if linked into a service component | separate program, or own implementation | low |
-| F5 (Westfeld, `matthewgao/F5-steganography` @ d08b5f8) | same | in use | GPL-2.0 (+ IJG / James R. Weeks encoder terms *[unverified]*) | GPL, extra encoder terms | as Steghide | low |
-| JPHide/JPSeek 0.3 (`h3xx/jphs` @ 33a11e1) | same | in use | GPL-3.0 | GPL | as Steghide | low |
-| OutGuess 0.4 | same | in use | BSD-4-Clause (advertising clause) | advertising clause | attribution in advertising material, or own implementation | low |
-| stegseek | audio proposal (B2: steghide in WAV/AU), JPEG research report R6 | planned, optional sandbox tool | GPL-2.0 | GPL | separate program in the guest | low |
+| Steghide 0.5.1 (Debian 0.5.1-15) | detect-train `tools/stego-gen`; `eval/extract` (`steghide extract -p ""` for the content of empty-passphrase files, docs/STEGO-EXTRACTION.md); planned for FILia's sandbox VM (default-key attempts) | in use | GPL-2.0-or-later | GPL if linked into a service component | separate program in the guest, unmodified; source offer if images are distributed | low |
+| F5 (Westfeld, `matthewgao/F5-steganography` @ d08b5f8) | detect-train `tools/stego-gen`; `eval/extract` (extraction with the default password `abc123`); planned for FILia's sandbox VM | in use | GPL-2.0 (+ IJG / James R. Weeks encoder terms *[unverified]*) | GPL, extra encoder terms | as Steghide | low |
+| JPHide/JPSeek 0.3 (`h3xx/jphs` @ 33a11e1) | detect-train `tools/stego-gen` (no default key, so not used for extraction) | in use | GPL-3.0 | GPL | as Steghide | low |
+| OutGuess 0.4 | detect-train `tools/stego-gen`; `eval/extract` (extraction with the built-in "Default key"); planned for FILia's sandbox VM | in use | BSD-4-Clause (advertising clause) | advertising clause | attribution in advertising material, or own implementation | low |
+| stegseek | audio proposal (B2: steghide in WAV/AU), JPEG research report R6, detect-train docs/STEGO-EXTRACTION.md (comparison and second Steghide oracle for the seed search) | planned, optional sandbox tool | GPL-2.0 | GPL | separate program in the guest | low |
 | MP3Stego 1.1.19 | audio proposal, test-data generator | planned | **no licence file**; ISO dist10 reference code | no permission granted | test data only; never in a service | high (only if used in a service) |
 | SilentEye 0.4.1 | audio proposal, generator | planned | GPL-3.0 | GPL | test data only | low |
 | SoniControl | audio proposal (method reference) | not used (method only) | GPL-3.0 plus the proprietary Superpowered SDK | proprietary dependency | not used | – |
