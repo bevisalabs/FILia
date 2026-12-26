@@ -26,6 +26,18 @@ RUN cd /src/filia-sensor \
  && cargo build --release \
  && cp target/release/filia-sensor /filia-sensor
 
+# --- build stage: the audio analyser (crate filia-audio, pure Rust: symphonia,
+# realfft); only the binary goes into the image, no compiler stays there
+FROM archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c AS audio-build
+ARG ARCHIVE_DATE=2026/12/16
+RUN echo "Server = https://archive.archlinux.org/repos/$ARCHIVE_DATE/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist \
+ && pacman -Syyuu --noconfirm && pacman -S --noconfirm --needed rust gcc
+COPY filia-audio-ws /src/filia-audio-ws
+RUN cd /src/filia-audio-ws \
+ && cargo build --release -p filia-audio --bin filia-audio-analyze \
+ && cp target/release/filia-audio-analyze /filia-audio-analyze \
+ && sed -n 's/^version = "\(.*\)"/filia-audio-\1/p' Cargo.toml | head -1 >/audio-version
+
 # --- the sample image
 FROM archlinux@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
 ARG ARCHIVE_DATE=2026/12/16
@@ -111,8 +123,9 @@ RUN rm -f /usr/lib/chromium/chrome-sandbox \
  && ! find / -xdev -perm /6000 -type f | grep -q .
 COPY run launch contents open-one init netprobe fsprobe mkbenign wm-detect stego-detect /opt/filia/
 COPY --from=sensor-build /filia-sensor /sensor.bpf.o /opt/filia/
+COPY --from=audio-build /filia-audio-analyze /audio-version /opt/filia/
 RUN mkdir -p /sandbox/models \
  && chmod 0755 /opt/filia/run /opt/filia/launch /opt/filia/contents /opt/filia/open-one /opt/filia/init \
       /opt/filia/netprobe /opt/filia/fsprobe /opt/filia/mkbenign /opt/filia/wm-detect /opt/filia/stego-detect \
-      /opt/filia/filia-sensor \
+      /opt/filia/filia-sensor /opt/filia/filia-audio-analyze \
  && chmod 0644 /opt/filia/sensor.bpf.o

@@ -50,7 +50,11 @@ the target, but the first step is to get something running with tools that alrea
 FILia's **own** JPEG steganalysis model (M6, trained in filia-detect-train) runs as the sandbox
 tool `steganalysis` (`vm/stego-detect`), owner 21 Dec 2026: *"prepare FILia to use this model in a
 bundle … so I can run a test on real data"*. It is **off by default**: it runs only when you ask
-for it with that tool or `stego-batch.sh`, never as part of a `watermark` run or a scan. It is
+for it, in a scan (`[sandbox] analyses = ["steganalysis"]`, or `["auto"]` of the `analysis`
+profile with the model installed; owner, 26 Dec 2026) or by hand with that tool or
+`stego-batch.sh`, never as part of a `watermark` run. In a scan each selected JPEG becomes finding
+FM-116 (low if S_local > 0, else info) with the raw scores, method guess and heatmap as evidence
+in the result, for later calibration. It is
 **experimental and uncalibrated**: the report shows raw scores and never a verdict; a finding made
 from it is at most `low` (ARCHITECTURE 0.2), and the wording is *statistical traces typical of
 steganography*, never "hidden message found".
@@ -137,6 +141,18 @@ photos use their luminance channel; partial blocks at the right and bottom edge 
 * Time: about 0.85 CPU-seconds per tile on the test host (Xeon E5-2630, no AVX2): a 12-MP photo has
   about 600 tiles, so 8–9 CPU-minutes, hence `CPUS` and a time limit of 1800 s for this tool; a
   current CPU with AVX2/AVX-512 is several times faster.
+
+## In a scan: watermark, steganalysis and audio (26 Dec 2026)
+
+`[sandbox] analyses` (engine `"vm"`) runs the quick start's tools as part of `filia scan` and
+`filia scan FILE`, each in its own single-use VM on the selected files it reads: `watermark` on
+photos and videos (FM-115, info: presence is neutral information; scheme, rating and payload bits
+in the detail), `steganalysis` on JPEGs (FM-116, at most low), `audio` on audio files (the
+`filia-audio-analyze` binary, built into the image by the recipe's build stage: FM-117 hidden data,
+FM-118 tracking signals). Their reports pass the parser jail and are checked again in Rust;
+`"auto"` takes every analysis the installed image and models can run. Still open: the soundtracks
+of videos, the spectrogram as an artifact of the result (the result format keeps no images yet),
+calibrated thresholds.
 
 ## The target design (as decided)
 

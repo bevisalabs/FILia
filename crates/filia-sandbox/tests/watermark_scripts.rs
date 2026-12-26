@@ -49,6 +49,7 @@ fn wm_report_escapes_and_counts_only_detections() {
         .arg(vm("wm-report.py"))
         .arg(&log)
         .arg(&items)
+        .arg(dir.path().join("analysis.json"))
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
@@ -69,6 +70,87 @@ fn wm_report_escapes_and_counts_only_detections() {
     assert!(out.contains("  ?  "), "{out}");
     let items = std::fs::read_to_string(&items).unwrap();
     assert_eq!(items, "watermark-detected trustmark-decoder-q\n");
+    // the checked records for `filia scan` (FM-115): known keys, escaped, bits only 0/1
+    let j: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("analysis.json")).unwrap()).unwrap();
+    let d = j["detectors"].as_array().unwrap();
+    assert_eq!(d.len(), 4, "{j}");
+    assert_eq!(d[0]["id"], "trustmark-decoder-q");
+    assert_eq!(d[0]["status"], "detected");
+    assert_eq!(d[0]["bits"], "0101");
+    assert!(!j.to_string().contains('\u{1b}'), "{j}");
+    assert_eq!(d[2]["status"], "?");
+}
+
+#[test]
+fn audio_report_checks_the_analysers_json() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("output.log");
+    std::fs::write(
+        &log,
+        concat!(
+            "warning: something\n",
+            "{\n  \"tool\": \"filia-audio-analyze\",\n  \"codec\": \"pcm\\u001b[2J\",\n  \"rate\": 44100,\n",
+            "  \"channels\": 2, \"seconds\": 3.5, \"cut\": false, \"decode_errors\": 0, \"bits\": 16,\n",
+            "  \"lsb\": [{\"samples\": 1000, \"chi_p\": 0.99, \"chi_p_head\": 1.0, \"rs_rate\": 0.95, \"mean_step\": 3.0, \"informative\": true}],\n",
+            "  \"deepsound\": {\"offset\": 0, \"mode\": \"aes\", \"encrypted\": true, \"layout\": \"filia\", \"damaged\": false, \"files\": [{\"name\": \"../../etc/x\\u0007\", \"size\": 12}]},\n",
+            "  \"beacons\": {\"possible\": true, \"reason\": \"\", \"bandwidth_hz\": 22000, \"carriers\": [{\"hz\": 18500, \"start_s\": 0, \"duration_s\": 1, \"peak_db\": 20}], \"fsk_tones\": [18000, 19000], \"fsk_changes\": 9, \"fsk\": true, \"infrasonic_share\": 2.5, \"infrasonic\": \"yes\"},\n",
+            "  \"echo\": {\"peak_ms\": 1.0, \"z\": 9.0, \"echo_like\": true}\n}\n",
+        ),
+    )
+    .unwrap();
+    let (items, json) = (dir.path().join("items"), dir.path().join("analysis.json"));
+    let o = Command::new(py)
+        .arg("-I")
+        .arg(vm("audio-report.py"))
+        .arg(&log)
+        .arg(&items)
+        .arg(&json)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!out.contains('\u{1b}') && !out.contains('\u{7}'), "{out:?}");
+    assert!(
+        out.contains("DeepSound-format payload: encrypted, 1 file(s)"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&items).unwrap(), "");
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    assert_eq!(j["lsb"][0]["rs_rate"], 0.95);
+    assert_eq!(j["beacons"]["carriers"][0]["hz"], 18500.0);
+    // out of range or of the wrong type: dropped, never passed on
+    assert!(j["beacons"]["infrasonic_share"].is_null(), "{j}");
+    assert_eq!(j["beacons"]["infrasonic"], false);
+    assert!(!j.to_string().contains('\u{7}'), "{j}");
+    // nothing usable: said so
+    std::fs::write(&log, "Segmentation fault\n").unwrap();
+    let o = Command::new(py)
+        .arg("-I")
+        .arg(vm("audio-report.py"))
+        .arg(&log)
+        .arg(&items)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&items).unwrap(),
+        "audio-no-output\n"
+    );
+    std::fs::write(&log, "{\"error\": \"unsupported codec\"}\n").unwrap();
+    Command::new(py)
+        .arg("-I")
+        .arg(vm("audio-report.py"))
+        .arg(&log)
+        .arg(&items)
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&items).unwrap(), "audio-error\n");
 }
 
 #[test]

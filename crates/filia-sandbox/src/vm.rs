@@ -59,6 +59,12 @@ pub struct VmOptions {
     /// Android is selected but cannot run (not installed, not activated): why. Every file the
     /// phone would open gets an FM-108 finding with it.
     pub android_problem: Option<String>,
+    /// The analyses of the setup that run besides the programs (`[sandbox] analyses`, resolved:
+    /// only those the image and the installed models can run): `watermark`, `steganalysis`,
+    /// `audio` ([`ANALYSES`]).
+    pub analyses: Vec<String>,
+    /// The installed models folder, for `watermark` and `steganalysis` (run-one.sh `MODELS`).
+    pub models: Option<PathBuf>,
 }
 
 impl VmOptions {
@@ -99,7 +105,14 @@ impl Job {
     pub fn mem_mib(&self) -> u64 {
         match self.guest {
             Guest::Android => ANDROID_MEM_MIB,
-            Guest::Linux if self.tool == "open" || self.tool == "watermark" => 2560 + 512,
+            Guest::Linux
+                if self.tool == "open"
+                    || self.tool == "watermark"
+                    || self.tool == "steganalysis" =>
+            {
+                2560 + 512
+            }
+            Guest::Linux if self.tool == "audio" => 2048 + 512,
             Guest::Linux => 1024 + 512,
         }
     }
@@ -195,6 +208,54 @@ pub fn vm_tool_names(configured: &[String]) -> Vec<String> {
     v
 }
 
+/// The analyses that run besides the programs, each a VM tool of run-one.sh (`[sandbox]
+/// analyses`; owner, 26 Dec 2026: the setup decides, `filia scan` runs them).
+pub const ANALYSES: &[&str] = &["watermark", "steganalysis", "audio"];
+
+/// Photos the watermark decoders read (wm-detect decodes them with Pillow).
+const WATERMARK_IMAGES: &[&str] = &["jpg", "png", "webp", "bmp", "tiff", "gif"];
+/// Videos the watermark decoders sample frames of (ffmpeg).
+const WATERMARK_VIDEOS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp"];
+/// Audio the audio analysis decodes (symphonia).
+const AUDIO_TYPES: &[&str] = &[
+    "wav", "rf64", "aif", "aiff", "aifc", "mp3", "mp2", "flac", "ogg", "oga", "opus", "m4a", "aac",
+];
+
+/// Whether `tool` is one of [`ANALYSES`].
+pub fn is_analysis(tool: &str) -> bool {
+    ANALYSES.contains(&tool)
+}
+
+/// The analyses of `analyses` that apply to a file of run-one.sh TYPE `typ`: the watermark
+/// decoders on photos and videos, the steganalysis model on JPEGs, the audio analysis on audio.
+pub fn analysis_tools(typ: &str, analyses: &[String]) -> Vec<&'static str> {
+    let on = |a: &str| analyses.iter().any(|x| x == a);
+    let mut v = Vec::new();
+    if on("watermark") && (WATERMARK_IMAGES.contains(&typ) || WATERMARK_VIDEOS.contains(&typ)) {
+        v.push("watermark");
+    }
+    if on("steganalysis") && typ == "jpg" {
+        v.push("steganalysis");
+    }
+    if on("audio") && AUDIO_TYPES.contains(&typ) {
+        v.push("audio");
+    }
+    v
+}
+
+/// The time limit of a run of `tool` with the configured limit `base`: the analyses keep at
+/// least run-one.sh's own (watermark 900 s: PyTorch on one vCPU; steganalysis 1800 s: every
+/// tile of a photo; audio 600 s).
+pub fn tool_timeout(tool: &str, base: Duration) -> Duration {
+    let floor = match tool {
+        "watermark" => 900,
+        "steganalysis" => 1800,
+        "audio" => 600,
+        _ => 0,
+    };
+    base.max(Duration::from_secs(floor))
+}
+
 /// The types the phone's analysis knows (android-spike/android-relearn.sh).
 pub const ANDROID_TYPES: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "heic", "heif", "avif", "gif", "mp4", "m4v", "mkv", "webm",
@@ -221,6 +282,12 @@ pub fn plan(paths: &[PathBuf], opts: &VmOptions) -> Vec<(Vec<Job>, Kind)> {
             } else {
                 opts.tools.clone()
             };
+            let mut names = names;
+            for a in analysis_tools(&typ, &opts.analyses) {
+                if !names.iter().any(|n| n == a) {
+                    names.push(a.to_string());
+                }
+            }
             let mut jobs: Vec<Job> = names
                 .into_iter()
                 .map(|tool| Job {
@@ -517,7 +584,11 @@ pub fn linux_result(
     baselines: &Path,
 ) -> io::Result<(Run, Vec<Finding>)> {
     let st = read_status(&dir.join("status"))?;
-    let new = read_lines(&dir.join("new"), ITEMS_LIMIT)?;
+    // what an analysis found is not behaviour: its items become findings of their own, with
+    // the checked report (analysis.json) as their evidence
+    let (analysis, new): (Vec<String>, Vec<String>) = read_lines(&dir.join("new"), ITEMS_LIMIT)?
+        .into_iter()
+        .partition(|i| is_analysis(tool) && analysis_item(i));
     let all = read_lines(&dir.join("items"), ITEMS_LIMIT)?;
     let num = |k: &str| st.get(k).and_then(|v| v.parse::<f64>().ok());
     let baseline = st.get("baseline").is_some_and(|v| v == "yes");
@@ -567,6 +638,9 @@ pub fn linux_result(
         ));
         f
     };
+    if is_analysis(tool) {
+        findings.extend(analysis_findings(dir, tool, &analysis));
+    }
     if exit == Some(137) {
         findings.push(note(
             tool,
@@ -602,6 +676,306 @@ pub fn linux_result(
         ),
     };
     Ok((run, findings))
+}
+
+/// An item the analyses' report scripts add (wm-report.py, stego-report.py, audio-report.py).
+fn analysis_item(item: &str) -> bool {
+    ["watermark-", "steganalysis-", "audio-"]
+        .iter()
+        .any(|p| item.starts_with(p))
+}
+
+/// The checked report of an analysis (`analysis.json`), or null.
+fn analysis_report(dir: &Path) -> serde_json::Value {
+    let mut b = Vec::new();
+    if fs::File::open(dir.join("analysis.json"))
+        .and_then(|f| f.take(4 << 20).read_to_end(&mut b))
+        .is_err()
+    {
+        return serde_json::Value::Null;
+    }
+    serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null)
+}
+
+/// A field of a report as escaped text, at most `n` characters.
+fn text(v: &serde_json::Value, key: &str, n: usize) -> String {
+    let s = match v.get(key) {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(x)) => x.to_string(),
+        _ => String::new(),
+    };
+    crate::safe(&s.chars().take(n).collect::<String>())
+}
+
+fn number(v: &serde_json::Value, key: &str) -> Option<f64> {
+    v.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|x| x.is_finite())
+}
+
+fn yes(v: &serde_json::Value, key: &str) -> bool {
+    v.get(key).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn evidence_of(v: &serde_json::Value) -> Vec<String> {
+    vec![crate::safe(&v.to_string())]
+}
+
+fn analysis_finding(
+    tool: &str,
+    rule: &str,
+    signal: &str,
+    severity: Severity,
+    detail: String,
+    evidence: Vec<String>,
+) -> Finding {
+    Finding {
+        signal: signal.into(),
+        rule: rule.into(),
+        severity,
+        tool: tool.into(),
+        detail,
+        evidence,
+    }
+}
+
+/// LSB replacement estimated on at least this share of the samples (RS analysis), or the
+/// chi-square attack this sure on the first tenth (sequential embedding): an LSB finding.
+/// Provisional, like the analyser's own thresholds; published detectors reach about 1e-2 false
+/// alarms on music, so never above low.
+pub const LSB_RS_RATE: f64 = 0.3;
+pub const LSB_CHI_P: f64 = 0.99;
+
+/// The findings of an analysis run (`watermark`, `steganalysis`, `audio`) from its items and
+/// its checked report: FM-115 watermark (info: presence is neutral information, the payload is
+/// in the detail), FM-116 steganalysis (experimental, uncalibrated: at most low), FM-117
+/// hidden data in the decoded audio, FM-118 tracking signals in the audio (privacy). A tool
+/// that gave nothing usable back is FM-108; a detector's error a note.
+pub fn analysis_findings(dir: &Path, tool: &str, items: &[String]) -> Vec<Finding> {
+    use Severity::*;
+    let r = analysis_report(dir);
+    let mut f = Vec::new();
+    if items.iter().any(|i| i.ends_with("-no-output")) {
+        f.push(analysis_finding(
+            tool,
+            "FM-108",
+            "sandbox:not-run",
+            Medium,
+            format!(
+                "the {tool} analysis gave no output in the VM: the file was not analysed by it"
+            ),
+            Vec::new(),
+        ));
+    }
+    let errors: Vec<String> = items
+        .iter()
+        .filter(|i| i.contains("-error") || i.contains("-unsupported"))
+        .cloned()
+        .collect();
+    if !errors.is_empty() {
+        f.push(analysis_finding(
+            tool,
+            "FM-109",
+            "sandbox:analysis-error",
+            Info,
+            format!(
+                "the {tool} analysis could not use every part on this file: {}",
+                crate::safe(&errors.join(", "))
+            ),
+            errors.iter().take(20).map(|e| crate::safe(e)).collect(),
+        ));
+    }
+    match tool {
+        "watermark" => watermark_findings(tool, &r, &mut f),
+        "steganalysis" => steganalysis_findings(tool, &r, &mut f),
+        "audio" => audio_findings(tool, &r, &mut f),
+        _ => {}
+    }
+    f
+}
+
+fn watermark_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
+    for d in r
+        .get("detectors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter(|d| text(d, "status", 16) == "detected")
+    {
+        let bits = text(d, "bits", 1100);
+        let payload: Vec<String> = d
+            .get("payload")
+            .and_then(serde_json::Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .take(4)
+                    .map(|(k, v)| {
+                        crate::safe(&format!(
+                            "{}: {}",
+                            k.chars().take(24).collect::<String>(),
+                            v.as_str()
+                                .unwrap_or("")
+                                .chars()
+                                .take(200)
+                                .collect::<String>()
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        f.push(analysis_finding(
+            tool,
+            "FM-115",
+            "sandbox:watermark",
+            Severity::Info,
+            format!(
+                "watermark detected by {} ({}): {}{}{}",
+                text(d, "id", 64),
+                text(d, "tool", 64),
+                text(d, "rating", 160),
+                if bits.is_empty() {
+                    String::new()
+                } else {
+                    format!("; payload bits ({}): {bits}", bits.len())
+                },
+                if payload.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {}", payload.join("; "))
+                }
+            ),
+            evidence_of(d),
+        ));
+    }
+}
+
+fn steganalysis_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
+    let shown = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{x:.3}"));
+    for m in r
+        .get("models")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(16)
+        .filter(|m| text(m, "status", 16) == "scored")
+    {
+        let local = number(m, "s_local");
+        let guess = text(m, "method", 32);
+        f.push(analysis_finding(
+            tool,
+            "FM-116",
+            "sandbox:steganalysis",
+            // uncalibrated: a score is never more than low (opt-in model, AGENTS rule 3)
+            if local.is_some_and(|x| x > 0.0) {
+                Severity::Low
+            } else {
+                Severity::Info
+            },
+            format!(
+                "steganalysis model {} (experimental, uncalibrated; raw scores, no threshold): S_spread {}, S_local {}, max p_stego {}, method guess {}; statistical traces typical of steganography if high, never proof of a hidden message",
+                text(m, "id", 64),
+                shown(number(m, "s_spread")),
+                shown(local),
+                shown(number(m, "p_stego_max")),
+                if guess.is_empty() { "-" } else { guess.as_str() }
+            ),
+            evidence_of(m),
+        ));
+    }
+}
+
+fn audio_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>) {
+    use Severity::*;
+    let ev = evidence_of(r);
+    if let Some(d) = r.get("deepsound").filter(|d| d.is_object()) {
+        f.push(analysis_finding(
+            tool,
+            "FM-117",
+            "sandbox:audio-deepsound",
+            Medium,
+            format!(
+                "a DeepSound-format payload in the decoded samples: {}, {} file(s){}",
+                if yes(d, "encrypted") {
+                    "encrypted"
+                } else {
+                    "not encrypted"
+                },
+                number(d, "file_count").unwrap_or(0.0),
+                if yes(d, "damaged") { ", damaged" } else { "" }
+            ),
+            ev.clone(),
+        ));
+    }
+    for (k, ch) in r
+        .get("lsb")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(8)
+        .enumerate()
+    {
+        let rs = number(ch, "rs_rate").unwrap_or(0.0);
+        let chi = number(ch, "chi_p_head").unwrap_or(0.0);
+        if yes(ch, "informative") && (rs >= LSB_RS_RATE || chi >= LSB_CHI_P) {
+            f.push(analysis_finding(
+                tool,
+                "FM-117",
+                "sandbox:audio-lsb",
+                Low,
+                format!(
+                    "the lowest bit of channel {k} looks replaced: RS estimate {rs:.2} of the samples, chi-square {chi:.3} on the first tenth (provisional thresholds; music gives about 1 in 100 false alarms)"
+                ),
+                ev.clone(),
+            ));
+        }
+    }
+    if let Some(e) = r.get("echo").filter(|e| yes(e, "echo_like")) {
+        f.push(analysis_finding(
+            tool,
+            "FM-117",
+            "sandbox:audio-echo",
+            Info,
+            format!(
+                "a cepstral peak at {:.2} ms (z {:.1}) as echo hiding adds; reverberant music does too",
+                number(e, "peak_ms").unwrap_or(0.0),
+                number(e, "z").unwrap_or(0.0)
+            ),
+            ev.clone(),
+        ));
+    }
+    if let Some(b) = r.get("beacons").filter(|b| b.is_object()) {
+        let carriers = b
+            .get("carriers")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+        if carriers > 0 || yes(b, "fsk") {
+            f.push(analysis_finding(
+                tool,
+                "FM-118",
+                "sandbox:audio-beacon",
+                Low,
+                format!(
+                    "near-ultrasonic signal (17.5-22 kHz): {carriers} carrier(s){}; such beacons can identify the device or the receiver of the file (privacy)",
+                    if yes(b, "fsk") { ", an FSK pattern" } else { "" }
+                ),
+                ev.clone(),
+            ));
+        }
+        if yes(b, "infrasonic") {
+            f.push(analysis_finding(
+                tool,
+                "FM-118",
+                "sandbox:audio-infrasonic",
+                Info,
+                format!(
+                    "{:.1} % of the energy below 20 Hz (an infrasonic marker, or rumble)",
+                    number(b, "infrasonic_share").unwrap_or(0.0) * 100.0
+                ),
+                ev,
+            ));
+        }
+    }
 }
 
 /// The union of a program's baselines over every type (`TOOL-*.items` in the baseline folder):
@@ -934,12 +1308,23 @@ fn run_linux(job: &Job, path: &Path, slot: u32, dir: &Path, opts: &VmOptions) ->
     c.env("IMG", &opts.linux.dir)
         .env("VERSION", &opts.linux.version)
         .env("UIDSLOT", slot.to_string())
-        .env("TIMEOUT", opts.timeout.as_secs().max(1).to_string())
+        .env(
+            "TIMEOUT",
+            tool_timeout(&job.tool, opts.timeout)
+                .as_secs()
+                .max(1)
+                .to_string(),
+        )
         .env("RESULT_DIR", dir)
         .env("BASELINE", baseline_dir(opts));
+    if matches!(job.tool.as_str(), "watermark" | "steganalysis")
+        && let Some(m) = &opts.models
+    {
+        c.env("MODELS", m);
+    }
     let log = dir.join("log");
     // the guest's own limit + 60 s for QEMU, the sink and the reports
-    let limit = opts.timeout + Duration::from_secs(600);
+    let limit = tool_timeout(&job.tool, opts.timeout) + Duration::from_secs(600);
     match run_logged(c, &log, limit) {
         Err(e) => JobResult::Failed(format!("cannot run run-one.sh: {e}")),
         Ok(s) if !s.success() => JobResult::Failed(format!(
@@ -1906,5 +2291,110 @@ mod tests {
         assert_eq!(l.len(), 3);
         assert_eq!(l[2].level, "FAIL");
         assert!(!l[2].text.contains('\x1b'));
+    }
+
+    #[test]
+    fn analyses_run_on_the_types_they_read() {
+        let all: Vec<String> = ANALYSES.iter().map(|s| s.to_string()).collect();
+        assert_eq!(analysis_tools("jpg", &all), ["watermark", "steganalysis"]);
+        assert_eq!(analysis_tools("png", &all), ["watermark"]);
+        assert_eq!(analysis_tools("mp4", &all), ["watermark"]);
+        assert_eq!(analysis_tools("flac", &all), ["audio"]);
+        assert!(analysis_tools("zip", &all).is_empty());
+        assert!(analysis_tools("jpg", &[]).is_empty());
+        assert_eq!(
+            analysis_tools("jpg", &lines(&["steganalysis"])),
+            ["steganalysis"]
+        );
+        let base = Duration::from_secs(300);
+        assert_eq!(tool_timeout("steganalysis", base).as_secs(), 1800);
+        assert_eq!(tool_timeout("audio", base).as_secs(), 600);
+        assert_eq!(tool_timeout("open", base).as_secs(), 300);
+        assert_eq!(
+            tool_timeout("watermark", Duration::from_secs(2000)).as_secs(),
+            2000
+        );
+    }
+
+    fn result_dir(tool: &str, new: &str, analysis: &str) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(
+            t.path().join("status"),
+            format!("complete 1\nprogram_exit 0\nwall 3.0\nbaseline no\nknown 0\ntool {tool}\n"),
+        )
+        .unwrap();
+        fs::write(t.path().join("new"), new).unwrap();
+        fs::write(t.path().join("items"), new).unwrap();
+        fs::write(t.path().join("analysis.json"), analysis).unwrap();
+        t
+    }
+
+    #[test]
+    fn analysis_reports_become_findings() {
+        let none = Path::new("/nonexistent");
+        // watermark: a detection with its bits; an undetected one makes nothing
+        let t = result_dir(
+            "watermark",
+            "watermark-detected trustmark-q\nfs-tmp /tmp/x\n",
+            r#"{"detectors": [{"id": "trustmark-q", "tool": "trustmark", "status": "detected", "rating": "creator id", "bits": "0101", "payload": {"text": "hi\u001b[2J"}},
+                              {"id": "ivw", "tool": "invisible-watermark", "status": "not-detected"}]}"#,
+        );
+        let (_, f) = linux_result(t.path(), "watermark", "jpg", none).unwrap();
+        let wm: Vec<&Finding> = f.iter().filter(|x| x.rule == "FM-115").collect();
+        assert_eq!(wm.len(), 1, "{f:?}");
+        assert_eq!(wm[0].severity, Severity::Info);
+        assert!(
+            wm[0].detail.contains("trustmark-q") && wm[0].detail.contains("payload bits (4): 0101")
+        );
+        assert!(!wm[0].detail.contains('\x1b'), "escaped: {}", wm[0].detail);
+        assert!(
+            !f.iter()
+                .any(|x| x.rule == "FM-113"
+                    && x.evidence.iter().any(|e| e.starts_with("watermark-")))
+        );
+        // steganalysis: at most low, raw scores kept
+        let t = result_dir(
+            "steganalysis",
+            "",
+            r#"{"models": [{"id": "m6-v2", "status": "scored", "s_spread": -1.2, "s_local": 0.8, "p_stego_max": 0.91, "method": "J-UNIWARD"}], "summary": null}"#,
+        );
+        let (_, f) = linux_result(t.path(), "steganalysis", "jpg", none).unwrap();
+        let s: Vec<&Finding> = f.iter().filter(|x| x.rule == "FM-116").collect();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].severity, Severity::Low);
+        assert!(s[0].detail.contains("uncalibrated") && s[0].detail.contains("S_local 0.800"));
+        assert!(s[0].evidence[0].contains("p_stego_max"));
+        // audio: DeepSound, LSB, a beacon, infrasound; and a tool without output
+        let t = result_dir(
+            "audio",
+            "",
+            r#"{"codec": "pcm", "lsb": [{"informative": true, "rs_rate": 0.9, "chi_p_head": 0.2}, {"informative": false, "rs_rate": 0.9}],
+                "deepsound": {"encrypted": true, "file_count": 2, "damaged": false},
+                "beacons": {"possible": true, "carriers": [{"hz": 18500}], "fsk": true, "infrasonic": true, "infrasonic_share": 0.5},
+                "echo": {"echo_like": false}}"#,
+        );
+        let (_, f) = linux_result(t.path(), "audio", "wav", none).unwrap();
+        let rules: Vec<(&str, Severity)> = f
+            .iter()
+            .filter(|x| x.rule.as_str() >= "FM-115")
+            .map(|x| (x.rule.as_str(), x.severity))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                ("FM-117", Severity::Medium),
+                ("FM-117", Severity::Low),
+                ("FM-118", Severity::Low),
+                ("FM-118", Severity::Info)
+            ],
+            "{f:?}"
+        );
+        let t = result_dir("audio", "audio-no-output\n", "{}");
+        let (_, f) = linux_result(t.path(), "audio", "wav", none).unwrap();
+        assert!(f.iter().any(|x| x.rule == "FM-108"), "{f:?}");
+        // the rules exist
+        for r in ["FM-115", "FM-116", "FM-117", "FM-118"] {
+            assert!(crate::is_rule(r));
+        }
     }
 }

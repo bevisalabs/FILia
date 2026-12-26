@@ -6,6 +6,9 @@
 #                                            steganalysis (FILia's own M6 JPEG
 #                                            model, stego-detect; opt-in, never
 #                                            part of "watermark")
+#                                            audio (filia-audio-analyze: LSB,
+#                                            DeepSound, beacons, infrasound,
+#                                            echo hiding on the decoded samples)
 #                                            netprobe (a test program)
 # Env:
 #   VERSION            installed image (default dev); IMG overrides the folder
@@ -13,7 +16,8 @@
 #   MEM, TIMEOUT       guest MiB (1024; 2560 for "open", "watermark" and
 #                      "steganalysis"), time limit in s (300; 900 for "watermark":
 #                      PyTorch on one vCPU is slow; 1800 for "steganalysis": a
-#                      12-MP photo is ~600 tiles of a CNN)
+#                      12-MP photo is ~600 tiles of a CNN; 2048 MiB and 600 s
+#                      for "audio")
 #   CPUS=n             vCPUs of the sample VM (default 1; 1 to 16). The CPU cap
 #                      of the run's scope grows with it (n x 100 %).
 #   STEGO_JSON=FILE    with TOOL=steganalysis: also write the checked scores
@@ -51,6 +55,10 @@
 #                      baseline yes|no, known, sink shared|own|none, tool,
 #                      type, mem, timeout). Written only when the run got that
 #                      far: a run that ends with exit 1 or 2 leaves none.
+#                      With TOOL=watermark, steganalysis or audio also
+#                      "analysis.json": the checked report of wm-report.py,
+#                      stego-report.py or audio-report.py (`filia scan` makes
+#                      findings FM-115 … FM-118 of it).
 #   OUTDIR=DIR         also unpack the results (the extraction folder) there
 #   SINK=shared|own    with NET=1: the shared sink of sink-pool.sh (default
 #                      when it runs), or a sink VM of this run's own (the
@@ -76,6 +84,8 @@ case $TYPE in ''|*[!a-z0-9]*) echo "TYPE: [a-z0-9] only" >&2; exit 2 ;; esac
 [ "$TOOL" = watermark ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-900}
 # the steganalysis model (onnxruntime, no PyTorch) on every tile of a photo
 [ "$TOOL" = steganalysis ] && MEM=${MEM:-2560} && TIMEOUT=${TIMEOUT:-1800}
+# the audio analysis decodes up to 10 minutes of samples and runs FFTs over them
+[ "$TOOL" = audio ] && MEM=${MEM:-2048} && TIMEOUT=${TIMEOUT:-600}
 CPUS=${CPUS:-1}
 case $CPUS in ''|*[!0-9]*) echo "CPUS: a number" >&2; exit 2 ;; esac
 [ "$CPUS" -ge 1 ] && [ "$CPUS" -le 16 ] || { echo "CPUS: 1 to 16" >&2; exit 2; }
@@ -169,6 +179,10 @@ if [ "$MODELTOOL" = 1 ]; then
   chmod 0400 "$W/models.ext4"
   [ -z "${UIDSLOT:-}" ] || setfacl -m "u:$(host_uid "$UIDSLOT"):r" "$W/models.ext4"
 fi
+# the audio analyser came with the image recipe of 26 Dec 2026 (filia-audio-analyze)
+if [ "$TOOL" = audio ]; then case $(awk '$1 == "audio" {print $2}' "$IMG/MANIFEST" 2>/dev/null) in ''|none)
+  echo "the image $IMG has no audio analyser (filia-audio-analyze): bundle it again from this source" >&2; exit 2 ;;
+esac; fi
 
 # --- the network: always on (NET=0 only for diagnosing) -------------------------
 NET=${NET:-1}
@@ -370,9 +384,10 @@ head -20 "$W/output.log" | if [ "$TOOL" = steganalysis ]; then cut -c1-240; else
 if [ "$TOOL" = watermark ]; then
   # the detectors' JSON lines, read in the parser jail (written in the VM)
   echo "== watermark detectors (wm-report.py)"
-  : >"$W/items.wm"
+  : >"$W/items.wm"; : >"$W/analysis.json"
   parse_jail --ro-bind "$HERE/wm-report.py" /wm-report.py --ro-bind "$W/output.log" /o.log \
-    --bind "$W/items.wm" /items -- /usr/bin/python3 -I /wm-report.py /o.log /items
+    --bind "$W/items.wm" /items --bind "$W/analysis.json" /analysis.json -- \
+    /usr/bin/python3 -I /wm-report.py /o.log /items /analysis.json
   cat "$W/items.wm" >>"$W/items.run"
 fi
 if [ "$TOOL" = steganalysis ]; then
@@ -384,6 +399,16 @@ if [ "$TOOL" = steganalysis ]; then
     /usr/bin/python3 -I /stego-report.py /o.log /items /stego.json
   cat "$W/items.stego" >>"$W/items.run"
   [ -z "${STEGO_JSON:-}" ] || cp "$W/stego.json" "$STEGO_JSON"
+  cp "$W/stego.json" "$W/analysis.json"
+fi
+if [ "$TOOL" = audio ]; then
+  # the analyser's JSON, read in the parser jail (written in the VM)
+  echo "== audio analysis (audio-report.py)"
+  : >"$W/items.audio"; : >"$W/analysis.json"
+  parse_jail --ro-bind "$HERE/audio-report.py" /audio-report.py --ro-bind "$W/output.log" /o.log \
+    --bind "$W/items.audio" /items --bind "$W/analysis.json" /analysis.json -- \
+    /usr/bin/python3 -I /audio-report.py /o.log /items /analysis.json
+  cat "$W/items.audio" >>"$W/items.run"
 fi
 echo "== results (tar listing, read in the parser jail)"
 parse_jail --ro-bind "$W/results.raw" /r.tar -- /usr/bin/tar -tvf /r.tar 2>&1 | head -20 | cat -v
@@ -429,6 +454,7 @@ if [ -n "${RESULT_DIR:-}" ]; then
   if [ -f "$BL" ]; then cp "$W/items.new" "$RESULT_DIR/new"; known=$(grep -vE "$NEVER" "$W/items" | comm -12 - "$BL" | wc -l); bl=yes
   else cp "$W/items" "$RESULT_DIR/new"; known=0; bl=no; fi
   cp "$W/items" "$RESULT_DIR/items"
+  [ ! -f "$W/analysis.json" ] || cp "$W/analysis.json" "$RESULT_DIR/analysis.json"
   { echo "complete $complete"; echo "qemu_rc $RC"; echo "program_exit ${pe:--}"
     echo "wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}")"; echo "baseline $bl"; echo "known $known"
     echo "sink $( [ "$NET" = 1 ] && echo "$SINK" || echo none)"; echo "tool $TOOL"; echo "type $TYPE"

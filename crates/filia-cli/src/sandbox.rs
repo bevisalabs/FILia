@@ -264,14 +264,14 @@ pub struct SandboxRunner {
 
 enum Inner {
     Containers { opts: Options, parallel: usize },
-    Vm(filia_sandbox::vm::VmOptions),
+    Vm(Box<filia_sandbox::vm::VmOptions>),
 }
 
 /// The runner of phase 5 for `[sandbox]`, or why the sandbox cannot run.
 pub fn runner(s: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
     let inner = if s.engine == "vm" {
         ensure_android_active(s);
-        Inner::Vm(vm_options(s)?)
+        Inner::Vm(Box::new(vm_options(s)?))
     } else {
         Inner::Containers {
             opts: options(s, &[])?,
@@ -454,6 +454,20 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
     }
     let mut tools = filia_sandbox::vm::vm_tool_names(&s.tools);
     tools.dedup();
+    // the analyses: what is asked for and can run; one asked for by name that cannot is said
+    let auto = s.analyses.iter().any(|a| a == "auto");
+    let mut resolved = Vec::new();
+    for (a, why) in analysis_states(s, &linux) {
+        match why {
+            None => resolved.push(a.to_string()),
+            Some(w) if !auto => eprintln!(
+                "Warning: sandbox.analyses: {a} does not run: {}",
+                filia_sandbox::safe(&w)
+            ),
+            Some(_) => {}
+        }
+    }
+    let models_root = crate::models::model_dir(None).ok().map(|d| d.root);
     Ok(filia_sandbox::vm::VmOptions {
         scripts,
         data,
@@ -466,7 +480,65 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
         mem_mib: None,
         baseline: None,
         android_problem,
+        analyses: resolved,
+        models: models_root,
     })
+}
+
+/// The analyses `[sandbox] analyses` asks for (`"auto"`: all of them), each with why it cannot
+/// run with this image and these installed models (`None`: it can).
+pub fn analysis_states(
+    s: &filia_config::Sandbox,
+    linux: &filia_sandbox::bundles::Installed,
+) -> Vec<(&'static str, Option<String>)> {
+    let auto = s.analyses.iter().any(|a| a == "auto");
+    let image = filia_sandbox::bundles::image_analyses(linux);
+    let kinds = installed_kinds();
+    filia_sandbox::vm::ANALYSES
+        .iter()
+        .filter(|a| auto || s.analyses.iter().any(|x| x == *a))
+        .map(|&a| {
+            let why = if !image.contains(&a) {
+                Some(format!(
+                    "the image linux {} has no {}",
+                    filia_sandbox::safe(&linux.version),
+                    match a {
+                        "audio" => "audio analyser (bundled before 26 Dec 2026): prepare the bundle again",
+                        "steganalysis" => {
+                            "steganalysis tool (needs sandbox.watermark = \"onnx\" or \"full\"): prepare the bundle again"
+                        }
+                        _ => "watermark runtime (sandbox.watermark = \"off\"): set it to \"onnx\" and prepare the bundle again",
+                    }
+                ))
+            } else {
+                match a {
+                    "watermark" if !kinds.iter().any(|k| k == "watermark-decoder") => Some(
+                        "no watermark decoder is installed (filia bundle prepare adds them with the watermark runtime)"
+                            .to_string(),
+                    ),
+                    "steganalysis" if !kinds.iter().any(|k| k == "steganalysis") => Some(
+                        "no steganalysis model is installed ([bundle] manifest and models, e.g. models/m6/)"
+                            .to_string(),
+                    ),
+                    _ => None,
+                }
+            };
+            (a, why)
+        })
+        .collect()
+}
+
+/// The types (`category`, else `role`) of the models installed and unchanged.
+fn installed_kinds() -> Vec<String> {
+    let Ok(dir) = crate::models::model_dir(None) else {
+        return Vec::new();
+    };
+    dir.installed()
+        .models
+        .iter()
+        .filter(|e| matches!(dir.state(e), filia_models::State::Installed(_)))
+        .map(|e| e.kind().to_string())
+        .collect()
 }
 
 impl phase5::Runner for SandboxRunner {
@@ -1069,6 +1141,25 @@ pub fn check_vm(s: &filia_config::Sandbox) -> Result<bool> {
             }
             if let Some(d) = &scripts {
                 println!("Sink:     {}", vm::sink_status(d, &l));
+            }
+            let auto = s.analyses.iter().any(|a| a == "auto");
+            for (a, why) in analysis_states(s, &l) {
+                match why {
+                    None => println!("Analysis: {a}: ready"),
+                    Some(w) => {
+                        // one named in the setup must run; "auto" runs what is there
+                        ready &= auto;
+                        println!(
+                            "Analysis: {a}: {}{}",
+                            if auto {
+                                "not run (auto): "
+                            } else {
+                                "NOT READY: "
+                            },
+                            safe(&w)
+                        );
+                    }
+                }
             }
         }
         Err(e) => {
