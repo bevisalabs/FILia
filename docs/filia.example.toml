@@ -1,4 +1,7 @@
 # FILia scan configuration (profile analysis). Run it with: filia scan -c filia.toml
+# The setup decides what `filia scan` analyses: [inspect] the static checks, [sandbox] phase 5,
+# [bundle] the extra models. `filia index` only writes the checksums (no analysis);
+# `filia bundle prepare` (online) / `filia bundle install` (offline) set up what it selects.
 # A file named filia.toml in the current folder is used automatically
 # (`--no-config` ignores it; `-c FILE` names another one).
 #
@@ -32,8 +35,8 @@ file = "filia-report.filia"
 keep = 1                        # with --rescan: result files kept (current + older copies)
 json_pretty = false             # pretty-print a .json result
 
-[inspect]                       # the anomaly add-on
-enabled = true                  # without a file: false (duplicates only)
+[inspect]                       # the static checks of `filia scan`
+enabled = true                  # without a file: true (the "static" profile); false: checksums and duplicates only
 # "media": photos, videos, PDFs and archives (by extension) by content, every
 # other file by name; "content": also every file whose first bytes are a known
 # format (photo, video, PDF, archive, program), whatever its extension;
@@ -53,15 +56,15 @@ open_archives = true
 temp_limit = "64GiB"
 
 # Models and YARA rule sets to use instead of the installed ones (`filia
-# models`): a bundle from `filia models bundle` (used directly, nothing is
-# installed; every file is checked against the manifest) or a model folder.
+# bundle install`): a model bundle (used directly, nothing is installed;
+# every file is checked against the manifest) or a model folder.
 # Unset: the installed ones.
 #models = "models-bundle.tar"
 # With a bundle: check it against this manifest instead of the one built into
-# FILia (as `filia models install --manifest` does).
+# FILia (as `filia bundle install --manifest` does).
 #models_manifest = "manifest.toml"
 
-# YARA rule sets installed offline with `filia models install` (role
+# YARA rule sets installed offline with `filia bundle install` (role
 # "yara-rules"), run by the built-in yara-x engine on every inspected file and
 # every file inside it; a match is finding FM-080. Without installed rule sets
 # nothing changes.
@@ -71,7 +74,7 @@ rulesets = []                   # only these installed ids; [] = every installed
 
 # Reserved for add-ons of later versions. These tables parse, but anything but
 # the defaults below is refused for now, so files written today stay valid.
-[inspect.magika]                # file type model installed offline with `filia models` (planned)
+[inspect.magika]                # file type model installed offline with `filia bundle` (planned)
 enabled = false
 [inspect.model]                 # stage 4: tree model on the features (planned)
 enabled = false
@@ -82,8 +85,8 @@ enabled = false
 # throw-away VMs or containers, offline, and report what opening them tried
 # to change, start or connect to. Files extracted from archives are opened
 # too, archives inside them again (3 levels). Needs the installed sub-bundles
-# (engine "vm") or a container engine and its image (`filia sandbox check`,
-# `filia sandbox build`). When it cannot run, the static result is still
+# (engine "vm") or a container engine and its image (`filia bundle check`,
+# `filia bundle prepare`). When it cannot run, the static result is still
 # written, it says that the dynamic check did not run, and the exit status is 1.
 enabled = true                  # without a file: false
 # "suspicious": files with a static finding of at least min_severity, or of
@@ -119,13 +122,13 @@ timeout = "5m"                  # per program run
 # the free RAM (MemAvailable - 3 GiB) and CPUs allow, an Android run counted
 # with 6 GiB and 4 CPUs, a Linux run with 1.5 GiB (3 GiB for "open") and 1 CPU.
 parallel = 0
-# What the bundle step (`filia sandbox build`, online) prepares: one sub-bundle per guest kind
+# What the bundle step (`filia bundle prepare`, online) prepares: one sub-bundle per guest kind
 # selected for analysis, built and installed by you. "linux": the Linux VM (and the sink every
 # network run uses); "android": a prepared stock Android phone (x86-64-v3 CPU; needs the Linux
 # sub-bundle's sink, which the bundle step then builds too).
 guests = ["linux"]
 # The watermark detectors' runtime in the Linux guest: "off" (none), "onnx" (without PyTorch,
-# ONNX detectors only) or "full" (+1.5 GiB). Their models come from `filia models bundle`.
+# ONNX detectors only) or "full" (+1.5 GiB). Their decoders go into the same bundle.
 watermark = "off"
 # engine "vm": the installed Linux sub-bundle (its version; "" = the newest), and a folder
 # with the sandbox scripts ("" = the ones built into this binary, written read-only to
@@ -138,7 +141,7 @@ enabled = false                 # true: every scan serves it, as --serve does
 bind = "127.0.0.1"              # loopback only: 127.0.0.1 or ::1
 port = 0                        # 0 = any free port
 open = true                     # open the browser at the start
-# The single-file check (`filia check FILE`, or a file uploaded to the page):
+# The single-file check (`filia scan FILE`, or a file uploaded to the page):
 # its work folder; "" = a filia-check folder in the system's temporary folder.
 # Never inside a scanned folder.
 check_dir = ""
@@ -147,4 +150,12 @@ check_reserve = "1GiB"          # free space an upload must leave; a stopped upl
 
 [performance]                   # does not change results; not part of the result hash
 threads = 0                     # 0 = number of CPUs
-split_rules = false             # also spread the rules of one file over the threads (see `filia bench`)
+split_rules = false             # also spread the rules of one file over the threads (see `filia dev bench`)
+
+[bundle]                        # what `filia bundle prepare` adds to the installation bundle
+# Besides what the setup selects by itself (the YARA rule sets of [inspect.yara], the watermark
+# decoders of sandbox.watermark, the sandbox sub-bundles of sandbox.guests): more entries of the
+# model manifest by id (`filia bundle list`), and a manifest of your own (e.g. your own model,
+# `url = "file:model.onnx"`; "" = the one built into FILia). Not part of the result hash.
+models = []
+manifest = ""
