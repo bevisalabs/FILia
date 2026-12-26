@@ -1,6 +1,6 @@
 # Detection rules
 
-The rules of the inspection add-on (`inspect.enabled = true` in a scan, `filia inspect`) live in their own
+The rules of the inspection add-on (`inspect.enabled = true`, the default of `filia scan`) live in their own
 repository, [FILia-detect](https://github.com/bevisalabs/FILia-detect), which FILia includes as
 the git submodule **`detect/`**. There you find:
 

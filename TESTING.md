@@ -71,9 +71,10 @@ Keep hostile samples out of the repositories, in password-protected archives
 | A7 | `cd ui && npm ci --ignore-scripts && npm run check && npm run build && git diff --exit-code -- dist/index.html` | type check clean; the committed bundle is current |
 | A8 | `cargo build -p filia-cli && cd ui && npx playwright install chromium && npx playwright test` | all pass (about 55, a few skipped; `e2e/check.spec.ts` uploads a file through **Check a file** and checks every engine row) |
 | A9 | the `systemd-analyze verify` step of `.github/workflows/ci.yml` | no errors |
-| A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F sandbox build`) | 6 pass on runc (CI job `sandbox`) |
+| A10 | `FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` (after `$F bundle prepare --set sandbox.enabled=true --set sandbox.engine=docker`) | 6 pass on runc (CI job `sandbox`) |
 | A18 | `cargo test -p filia-inspect --test audio` | 16 or more pass: generated clean WAV, AIFF, MP3, AAC, FLAC, Ogg Opus and M4A raise nothing; every hidden-data variant (Base64 samples, DeepSound header, noise, LSB-only, filler, unknown chunks, second streams, gaps between frames, header bits, appended data) gets its rule; 9,000 mutated audio files never panic or hang |
 | A19 | `cargo test -p filia-audio` | 15 or more pass: DeepSound-format round trips in all modes (encrypted: key check only), chi-square and RS on LSB embedding, FSK beacon, infrasound, echo hiding, PNG; `tests/positives.rs`: every file of `filia-audio-gen` gets its rule or analysis result, clean files nothing |
+| A20 | `cargo test -p filia-cli --test commands --test models --test bundle_vm` | the command set of 26 Dec 2026: `index` writes checksums only whatever the setup analyses; `scan` without a setup runs the static profile and writes the index; one file gives the engine table; `--json`, `--fail-on`, `--min-severity`; every old name prints the new command and does what it did; `bundle prepare`/`install` with a local manifest (a damaged bundle installs nothing) and with a sub-bundle against stand-in scripts (installed, baseline learned); `bundle check`; `config check` warns about a file without `inspect.enabled` |
 
 Checks by hand in a real terminal (not covered by CI):
 
@@ -84,7 +85,7 @@ Checks by hand in a real terminal (not covered by CI):
 | A13 | bare `$F`, and `$F scan` in a folder without `filia.toml` and without paths | helpful messages that say what to do, exit status not 0, no stack trace |
 | A14 | `./filia.toml` present: `$F scan` uses it; `$F scan --no-config ~/x` ignores it; `$F scan` with no file finds duplicates only | as described; `config show` names the source |
 | A15 | `$F scan -c lib.toml --rescan`, change `inspect.open_archives`, `time_limit`, `temp_limit`, `inspect.models` or `scope` in `lib.toml`, rescan again | the second rescan re-inspects every file instead of reusing findings (and says why); an unchanged setting reuses them |
-| A16 | `$F check photo.jpg`, `$F check photo.jpg --json -o /tmp/c.filia`, `$F check photo.jpg --serve` | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
+| A16 | `$F scan photo.jpg --set sandbox.enabled=true`, `$F scan photo.jpg --json -o /tmp/c.filia`, `$F scan photo.jpg --serve` (the old `$F check photo.jpg` too, with its deprecation note) | one row per engine; YARA *not installed* (no rule set), models *not available*, sandbox *not available* with the reason (or one row per program where it runs; with engine vm the rows say so), ClamAV *planned*, Android *planned* (containers) or *not available* with the reason (engine vm); "N of M engines reported findings" counts only engines that ran as clean; the photo is unchanged; `--serve` shows the check live, then the result, and **Check a file** takes another |
 | A17 | `$F serve /tmp/s.filia`, **Check a file**, drop a 10 GiB file (`truncate -s 10G big.img`), then one with `--set serve.check_reserve=100000GiB` | the first is checked in full (its SHA-256 matches `sha256sum`); the second stops at once and its result has FM-024 "Inspection stopped early" naming `serve.check_reserve`; the work folder (`/tmp/filia-check/<id>`) has no upload after the check and is gone after Ctrl+C |
 
 CI runs A1–A3 on Linux and Windows on every PR and push; macOS only when CI is started by hand
@@ -101,9 +102,9 @@ scan-only (no sandbox); a failure there is still a bug, but it does not block th
 | B3 | Watch for any network call: `strace -f -e trace=socket,connect,sendto -o /tmp/net.log $F scan ~/testdata --set inspect.enabled=true -o /tmp/s.filia; grep -vE 'AF_UNIX\|AF_NETLINK' /tmp/net.log` | no AF_INET or AF_INET6 sockets |
 | B4 | Same for `$F serve /tmp/s.filia --no-open` while the page is open | only the loopback listener and its accepted connections; the page loads nothing from other hosts (browser devtools: every request to 127.0.0.1) |
 | B5 | `$F export /tmp/s.filia --html /tmp/s.html`, open it from `file://` with the network off | opens and works; its CSP has `connect-src 'none'` |
-| B6 | `$F models install bundle.tar` and `$F scan … --set inspect.models=bundle.tar` inside `unshare -n` (bundle from F1) | both work offline |
-| B7 | `$F sandbox build` inside `unshare -n` | fails with a clear message (it is one of the two commands allowed to need the network); every other `sandbox` command works offline (part C) |
-| B8 | `$F serve /tmp/s.filia --no-open` and `$F check FILE --serve` inside `unshare -n`, upload a file on the page | the upload, the live engines and the result work; devtools show only requests to 127.0.0.1; `curl -X POST` from another page or without the `X-Filia-Token` header, or with another `Origin`, gets 403 |
+| B6 | `$F bundle install filia-bundle-V.tar` (from F1) and `$F scan … --set inspect.models=bundle.tar` inside `unshare -n` (bundle from F1) | both work offline |
+| B7 | `$F bundle prepare` inside `unshare -n` | fails with a clear message (it is the one command allowed to need the network); `bundle install`, `bundle check` and every scan work offline (part C) |
+| B8 | `$F serve /tmp/s.filia --no-open` and `$F scan FILE --serve` inside `unshare -n`, upload a file on the page | the upload, the live engines and the result work; devtools show only requests to 127.0.0.1; `curl -X POST` from another page or without the `X-Filia-Token` header, or with another `Origin`, gets 403 |
 
 ## C. Sandbox on KVM with Kata Containers (container back end; never run yet)
 
@@ -113,10 +114,10 @@ traffic except what you need to administer it) before C3.
 
 | # | Command | Expected |
 |---|---|---|
-| C1 | `$F sandbox check` | `Engine: docker`; the Kata runtime found (registered `kata*` or the shim `io.containerd.kata.v2`); image missing before C2 |
-| C2 | `$F sandbox build` | `Built filia-sandbox:<version>.`; unrar in the image is Ubuntu's 7.00 package (`docker run --rm filia-sandbox:<version> unrar \| head -2`) |
+| C1 | `$F bundle check --set sandbox.enabled=true` | `Engine: docker`; the Kata runtime found (registered `kata*` or the shim `io.containerd.kata.v2`); image missing before C2 |
+| C2 | `$F bundle prepare --set sandbox.enabled=true` | `Built filia-sandbox:<version>.`; unrar in the image is Ubuntu's 7.00 package (`docker run --rm filia-sandbox:<version> unrar \| head -2`) |
 | C3 | `tar cf /tmp/a.tar /etc/hostname && $F sandbox open /tmp/a.tar` | runs **without** `sandbox.allow_shared_kernel`; the header names the Kata runtime; "nothing remarkable"; one run per program (bsdtar, contents, 7z) |
-| C3a | `$F check /tmp/a.tar`, then the same file through **Check a file** of `$F serve` | one sandbox row per program (bsdtar, contents, 7z) with exit status and time, the observer rows (network, file-system writes, programs and system calls, trace integrity) clean; a crafted archive with a link out of the target folder shows FM-103 on the extracting programs and on the file-system row |
+| C3a | `$F scan /tmp/a.tar --set sandbox.enabled=true`, then the same file through **Check a file** of `$F serve` | one sandbox row per program (bsdtar, contents, 7z) with exit status and time, the observer rows (network, file-system writes, programs and system calls, trace integrity) clean; a crafted archive with a link out of the target folder shows FM-103 on the extracting programs and on the file-system row |
 | C4 | `FILIA_SANDBOX_RUNTIME=io.containerd.kata.v2 FILIA_SANDBOX_ENGINE=docker FILIA_SANDBOX_TESTS=require cargo test -p filia-sandbox --test engine` | all 6 pass inside Kata VMs; the time-limit and disk-limit tests stop their runs. If the diff, `cp` or the disk watchdog do not work with Kata's storage, this is where it shows: record the failing assertion |
 | C5 | `$F sandbox open --set sandbox.engine=podman --set sandbox.runtime=kata /tmp/a.tar` | refused: Kata Containers does not support Podman |
 | C6 | Without Kata (`sudo mv /usr/local/bin/containerd-shim-kata-v2 /tmp/`): `$F sandbox open /tmp/a.tar` | refused unless `--set sandbox.allow_shared_kernel=true`; with it, it runs and warns (root engine, host kernel). Move the shim back |
@@ -139,22 +140,22 @@ traffic except what you need to administer it) before C3.
 
 ### CV. The VM sandbox through `filia` (`[sandbox] engine = "vm"`)
 
-On an analysis host prepared as in docs/ANALYSIS-HOST.md (setup, `filia sandbox install`, a
+On an analysis host prepared as in docs/ANALYSIS-HOST.md (setup, `filia bundle install`, a
 baseline). `S='--set sandbox.engine=vm'`; a real disk for the work folders
 (`export TMPDIR=~/.cache/filia/tmp`). The hostile samples as in part C (C7), the benign ones from
 the baseline's `samples/` or made with `ffmpeg`.
 
 | # | Command | Expected |
 |---|---|---|
-| CV1 | `$F sandbox check $S` (`--set 'sandbox.guests=["linux","android"]'` on an Android host) | `Scripts:` the built-in copy in `~/.local/share/filia/scripts/VERSION-ID`; `Host:` host-check.sh's WARN/FAIL lines; the bundles, the baseline (program/type pairs), the sink; Android: activated, its baselines; `Phase 5: ready`, exit 0 (1 with a FAIL) |
-| CV2 | `$F sandbox install filia-sandbox-vm-V.tar $S` with `FILIA_HOME` set to an empty folder, then `$F sandbox baseline --repeat 1 $S` with two files in `$FILIA_HOME/vm/V.baseline/samples/`, then CV1 | installed read-only under `$FILIA_HOME/vm/V`; a baseline of the programs of those two types; nothing written under `~/.local/share/filia` |
-| CV3 | `$F sandbox open $S photo.jpg doc.pdf archive.zip evil.zip evil.tar` (benign files the baseline knows; a zip and a tar with links out of the folder) | the benign ones: nothing above info; evil.zip, evil.tar: FM-103 high (and FM-102 for refused writes through the link) on each extractor; the same items as `run-one.sh FILE TOOL TYPE` prints under "new this time" |
+| CV1 | `$F bundle check $S` (`--set 'sandbox.guests=["linux","android"]'` on an Android host) | `Scripts:` the built-in copy in `~/.local/share/filia/scripts/VERSION-ID`; `Host:` host-check.sh's WARN/FAIL lines; the bundles, the baseline (program/type pairs), the sink; Android: activated, its baselines; `Phase 5: ready`, exit 0 (1 with a FAIL) |
+| CV2 | `$F bundle prepare $S --sub-bundles DIR --version V` (DIR with `filia-sandbox-vm-V.tar`), then `$F bundle install filia-bundle-V.tar $S --repeat 1` with `FILIA_HOME` set to an empty folder and two files in `$FILIA_HOME/vm/V.baseline/samples/`, then CV1 | every part checked against `SHA256SUMS` first; installed read-only under `$FILIA_HOME/vm/V`; a baseline of the programs of those two types; nothing written under `~/.local/share/filia` |
+| CV3 | `$F scan $S --set sandbox.select=all -o /tmp/cv3.filia photo.jpg doc.pdf archive.zip evil.zip evil.tar`, and `$F scan $S evil.zip` (the table) (benign files the baseline knows; a zip and a tar with links out of the folder) | the benign ones: nothing above info; evil.zip, evil.tar: FM-103 high (and FM-102 for refused writes through the link) on each extractor; the same items as `run-one.sh FILE TOOL TYPE` prints under "new this time" |
 | CV4 | A sample named `x; touch PWNED $(touch PWNED2) \`touch PWNED3\`.jpg` through CV3 | opened, no file `PWNED*` anywhere: the name is an argument, never shell text |
 | CV5 | `FILIA_VM_TESTS=1 FILIA_VM_VERSION=V cargo test -p filia-sandbox --test vm -- --test-threads=1` (build the test binary where a C compiler is, run it on the host) | 3 pass: fsprobe (FM-100 canary, FM-103 link, FM-112 /etc/shadow), netprobe (FM-105), the hostile name |
 | CV6 | Phase 5: `$F scan DIR -o r.filia --set inspect.enabled=true --set sandbox.enabled=true $S --set sandbox.select=all` | `Opened N of N files with the VM sandbox (linux V)…`; status done; findings from rule set `filia-sandbox@VERSION`; `$F sandbox run r.filia $S` replaces them |
 | CV7 | Interrupt: CV6 on a folder of PDFs, Ctrl-C (or `kill -TERM` the `filia` process) during the runs | "stopped N VM run(s)"; no `qemu-system-x86_64` of the user left (`pgrep -u $USER -f qemu-system`), no `filia-batch.*` or `filia-vm.*` folder left in `$TMPDIR`, the sink FILia started stopped (`sink-pool.sh status`: not running) |
 | CV8 | A caller's shell with `LIMITS=0 NET=0 HARDEN= KEEP=1 VIEW=usr` exported, then CV3 | the runs are the same (FILia passes none of them: every run has its systemd scope, network card, hardened kernel line), no kept work folders |
-| CV9 | Android (x86-64-v3 host, Android installed and activated): `$F sandbox open $S --set 'sandbox.guests=["linux","android"]' photo.jpg truncated.mp4` | each file also runs on the phone (tool `android`); the truncated MP4 gives FM-114 (`result thumbnail empty` new, `… ok` missing); a benign one only background; one phone at a time |
+| CV9 | Android (x86-64-v3 host, Android installed; after a reboot, to see the automatic activation): `$F scan $S --set 'sandbox.guests=["linux","android"]' --set sandbox.select=all -o /tmp/cv9.filia photo.jpg truncated.mp4` | first `Android: … activating it now` (only after a reboot), then each file also runs on the phone (tool `android`); the truncated MP4 gives FM-114 (`result thumbnail empty` new, `… ok` missing); a benign one only background; one phone at a time |
 | CV10 | `max_time`: CV6 with `--set sandbox.max_time=30s` on 20 PDFs | status `partial`; no run starts after 30 s; a file with some programs run has FM-108 for the rest |
 
 ## D. Real HDD-scale scans (300,000 files, 1 TB)
@@ -172,7 +173,7 @@ throughput.
 | D4 | Rescan after changes: rename a folder, move 100 files, edit 50, delete 20 (on a writable copy), then D3 again | moved, modified, new and removed counts match what you did; only the changed files are read |
 | D5 | Duplicates plus inspection: `/usr/bin/time -v $F scan /mnt/hdd -o /nvme/i.filia --set inspect.enabled=true --set inspect.open_archives=true` | finishes; no file is skipped for size; every archive has a finding; files that hit a guard have a medium finding; peak memory bounded (record it) and temporary disk use within `inspect.temp_limit` |
 | D6 | Live page during D5: add `--serve` | the URL works; steps, throughput and ETA move during multi-GiB files; the page turns into the result when done |
-| D7 | `$F bench /mnt/hdd/<a 20 GB sample> --rounds 3` | all settings agree on the findings; record the recommended `[performance]` keys |
+| D7 | `$F dev bench /mnt/hdd/<a 20 GB sample> --rounds 3` | all settings agree on the findings; record the recommended `[performance]` keys |
 | D8 | `$F serve /nvme/i.filia` with 300k files | every page answers in under 1 s; Findings, Duplicates, Sets and the byte comparison work |
 | D9 | Very large single files: a 50 GB video and a 20 GB archive in the tree | both fully read and inspected (no truncation); the time limit, if hit, is a finding |
 | D10 | Recurring scan: `systemctl --user enable --now filia-scan@lib.timer` with `~/.config/filia/lib.toml`, then `systemctl --user start filia-scan@lib.service` twice in a row | the second waits or says "busy" (lock); `output.keep` copies rotate; `journalctl --user -u filia-scan@lib` shows the summary |
@@ -203,17 +204,17 @@ permissively licensed YARA rule set. F8–F10 use the built-in watermark decoder
 
 | # | Command | Expected |
 |---|---|---|
-| F1 | Online machine: `$F models bundle --manifest my.toml --out /tmp/m.tar` | shows each licence and asks; downloads from the original URL; SHA-256 checked; `/tmp/m.tar` is an uncompressed tar |
-| F2 | Offline machine: `$F models install /tmp/m.tar --manifest my.toml && $F models list` | installed, every file checked again |
-| F3 | Tamper: change one byte of an installed rule file, then `$F inspect ~/testdata` | refused or reported, never used silently |
-| F4 | Use without installing (with the real built-in manifest as soon as it has an entry): `$F inspect ~/testdata --set inspect.models=/tmp/m.tar --set inspect.models_manifest=my.toml` | works with no network (run inside `unshare -n`); nothing is written to the models folder; the temporary folder is deleted afterwards (`ls ${TMPDIR:-/tmp}` before and after) |
-| F5 | A real public YARA rule set (bundled with `filia models bundle`) and a sample it matches | finding FM-080 on that file and on the same file inside a zip (with `open_archives`) |
+| F1 | Online machine: `$F bundle prepare --manifest my.toml --out /tmp/b` (the setup selecting the entries: `[inspect.yara]`, `[bundle] models`) | shows each licence and asks; downloads from the original URL; SHA-256 checked; `/tmp/b/filia-bundle-V.tar` is an uncompressed tar with `SHA256SUMS`, and its SHA-256 is printed |
+| F2 | Offline machine: `$F bundle install /tmp/b/filia-bundle-V.tar --manifest my.toml && $F bundle list` | installed, every file checked again |
+| F3 | Tamper: change one byte of an installed rule file, then `$F scan ~/testdata` | refused or reported, never used silently |
+| F4 | Use without installing (with the real built-in manifest as soon as it has an entry; a model bundle of the old `models bundle`): `$F scan ~/testdata --set inspect.models=/tmp/m.tar --set inspect.models_manifest=my.toml` | works with no network (run inside `unshare -n`); nothing is written to the models folder; the temporary folder is deleted afterwards (`ls ${TMPDIR:-/tmp}` before and after) |
+| F5 | A real public YARA rule set (bundled with `filia bundle prepare`) and a sample it matches | finding FM-080 on that file and on the same file inside a zip (with `open_archives`) |
 | F6 | No models installed at all: the scans of part D | identical duplicate results and identical rule findings: models are optional |
 | F7 | Steganography: the M6 model installed (F11), then a scan, a `watermark` run and `run-one.sh FILE watermark jpg` without opting in | the model does not run (off by default; `wm-detect` skips category `steganalysis`); only the `steganalysis` tool runs it, with raw scores and no finding above low, and it never changes an exit code |
-| F8 | In a terminal: `$F models bundle --out /tmp/wm.tar`, answer `1` (or `watermark-decoder`) and `y` to each licence; then `$F models bundle --types nope` | the type menu lists each type with entries, size and licence classes, `(!)` where non-commercial or unlicensed entries are; the Stable Signature entry shows the NON-COMMERCIAL warning; 7 items added, SHA-256 checked; `--types nope` names the known types |
-| F9 | Analysis host: `$F models install /tmp/wm.tar`, image built with `bundle-image.sh` (docs/SANDBOX.md, quick start), then `VERSION=<v> run-one.sh FILE watermark jpg` on a TrustMark-marked, an SD/SDXL-marked, a Video Seal-marked file and on unmarked photos | marked files: `detected` by the right detector with the payload bits (TrustMark: the text); unmarked: every detector `not-detected`, Stable Signature `bits-only`; the sensor shows no network attempt by the detectors (onnxruntime telemetry is off) |
+| F8 | In a terminal: `$F bundle prepare --skip-sandbox --types watermark-decoder --out /tmp/wm` and `y` to each licence; then `$F bundle prepare --types nope` (the deprecated `$F models bundle` still shows the type menu) | the Stable Signature entry shows the NON-COMMERCIAL warning; 7 items added, SHA-256 checked; `--types nope` names the known types |
+| F9 | Analysis host: `$F bundle install /tmp/wm/filia-bundle-V.tar`, image built with `bundle-image.sh` (docs/SANDBOX.md, quick start), then `VERSION=<v> run-one.sh FILE watermark jpg` on a TrustMark-marked, an SD/SDXL-marked, a Video Seal-marked file and on unmarked photos | marked files: `detected` by the right detector with the payload bits (TrustMark: the text); unmarked: every detector `not-detected`, Stable Signature `bits-only`; the sensor shows no network attempt by the detectors (onnxruntime telemetry is off) |
 | F10 | `run-one.sh clip.mp4 watermark mp4` on a short marked video | three sampled frames, the coverage named in every line |
-| F11 | M6 as a local entry: copy `models/m6/` to a folder, add the exported `model.onnx`, `$F models fill manifest.toml`, `$F models bundle --manifest manifest.toml --types steganalysis --out m6.tar` inside `unshare -n` (also with the `--no-default-features --features yara` build), `$F models install m6.tar --manifest manifest.toml` | fill writes sha256/bytes and keeps the comments; bundle works with no network, shows the licence, `local file …`; install checks the hash; a changed `model.onnx` is refused with the hint to run `fill` (automated: `cargo test -p filia-cli --test models`) |
+| F11 | M6 as a local entry: copy `models/m6/` to a folder, add the exported `model.onnx`, `$F bundle fill manifest.toml`, `$F bundle prepare --skip-sandbox --manifest manifest.toml --types steganalysis --out m6` inside `unshare -n` (also with the `--no-default-features --features yara` build), `$F bundle install m6/filia-bundle-V.tar --manifest manifest.toml` | fill writes sha256/bytes and keeps the comments; bundle works with no network, shows the licence, `local file …`; install checks the hash; a changed `model.onnx` is refused with the hint to run `fill` (automated: `cargo test -p filia-cli --test models`) |
 | F12 | Parity of the model input with training: `FILIA_STEGO_PYTHON=/opt/filia/wm/bin/python cargo test -p filia-sandbox --test stego_scripts` (or any Python with numpy and jpeglib 1.0.2) | `stego_input_matches_the_training_code` passes: every tile tensor of the six fixtures in `tests/stego/` equals filia-detect-train's (`make_fixtures.py` regenerates them with `--fdt PATH`) |
 | F13 | Image with the tool (`bundle-image.sh`, watermark runtime `onnx`), F11 installed: `VERSION=<v> CPUS=4 run-one.sh photo.jpg steganalysis jpg` on a clean photo, a conseal stego file of filia-detect-train and a 200×200 JPEG; then `stego-batch.sh DIR OUT` on a folder of ~20 photos and a few stego files | per photo `scored` with S_spread, S_local, method, heatmap, marked EXPERIMENTAL, UNCALIBRATED; the small one `too-small`; run complete, no network attempt by the tool; `OUT/summary.csv` sorted by S_local, the stego files near the top; `report.html` opens offline |
 
@@ -256,7 +257,7 @@ sandbox rows of G and JB are Linux only.
 | I1 | CI A1–A3 on Windows (every run) and macOS (CI started by hand) | pass (the `filia-sandbox` tests do not run there) |
 | I2 | `filia scan`, `inspect`, `serve`, `export` on a real folder on each | work; same duplicates and static findings as on Linux for the same files |
 | I4 | Windows: `filia serve r.filia` while `filia scan -c lib.toml --rescan` replaces `r.filia` | `serve` reads a private copy of the result, so the rescan can replace it; the page shows the new result within about 1 s |
-| I3 | `filia sandbox check` and `filia scan … --set sandbox.enabled=true` on each | a clear message that the sandbox needs Linux; the scan still finishes and records phase 5 as not available, never a crash |
+| I3 | `filia bundle check --set sandbox.enabled=true` and `filia scan … --set sandbox.enabled=true` on each | a clear message that the sandbox needs Linux; the scan still finishes and records phase 5 as not available, never a crash |
 
 ## J. FILia-detect: the rules
 
@@ -320,7 +321,7 @@ of filia-detect-train (K1 to K7 there). KE and KF have not run.
 
 | # | Command | Expected |
 |---|---|---|
-| KB1 | `$F features ~/testdata -o /tmp/f.jsonl && head -c 600 /tmp/f.jsonl` | one JSON line per file and per file inside it (with `inspect.open_archives`), including the ids of the rules that fire |
+| KB1 | `$F dev features ~/testdata -o /tmp/f.jsonl && head -c 600 /tmp/f.jsonl` | one JSON line per file and per file inside it (with `inspect.open_archives`), including the ids of the rules that fire |
 | KB2 | Same files twice, and on another OS (CI runner or a Mac) | byte-identical lines (determinism gate) |
 | KB3 | Train M3 on FILia's own features for a corpus index: `uv run --group cpu python -I -m train.m3_structure --index $C/index.jsonl --filia $F --jobs 8 --features-out /tmp/m3real/features.jsonl --out /tmp/m3real` | trains on FILia's feature columns (schema 2, about 276 per line), not the 13 hand-named demo features; `m3_report.json` exists |
 
@@ -330,7 +331,7 @@ of filia-detect-train (K1 to K7 there). KE and KF have not run.
 |---|---|---|
 | KC1 | Recall reported at the gate's false-alarm rate | the M3 report shows recall at 1e-4 and 1e-3, and null with a reason when there are fewer than 10,000 clean files |
 | KC2 | Grouped splits | M3: leave-one-family-out for bad files, clean files in 5 folds by `group` (M1 still uses a random split: record as open) |
-| KC3 | Rules-alone baseline | the M3 report has the rules' recall, the uplift (model minus rules) and the files only the model catches, from the `severity` in the `filia features` lines |
+| KC3 | Rules-alone baseline | the M3 report has the rules' recall, the uplift (model minus rules) and the files only the model catches, from the `severity` in the `filia dev features` lines |
 | KC4 | Time split | trained on attacks published before 2024, tested on 2024–2026; reported |
 
 ### KD. Evaluation corpus and detection matrix (decides what stays)

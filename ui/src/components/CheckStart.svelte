@@ -52,7 +52,7 @@
   {#if !info.upload}
     <div class="rounded-lg border border-zinc-300 p-4 text-sm dark:border-zinc-700" role="alert" data-testid="check-no-upload">
       Uploads are accepted on a loopback address only (open the page through 127.0.0.1, ::1 or localhost).
-      Without a browser: <code class="font-mono">filia check FILE</code>.
+      Without a browser: <code class="font-mono">filia scan FILE</code>.
     </div>
   {:else}
     <div
@@ -114,7 +114,7 @@
 
   <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
     <div class="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Or from the command line</div>
-    <div class="mt-2 rounded-lg border border-zinc-200 px-3 py-2 font-mono text-sm dark:border-zinc-800">$ filia check FILE [--serve] [--json] [-o result.filia]</div>
-    <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">Runs the same investigation tree on a file where it lies; with <code class="font-mono">--serve</code> it opens this view in the browser.</p>
+    <div class="mt-2 rounded-lg border border-zinc-200 px-3 py-2 font-mono text-sm dark:border-zinc-800">$ filia scan FILE [--serve] [--json] [-o result.filia]</div>
+    <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">Runs the same investigation tree on a file where it lies (the sandbox as the setup says); with <code class="font-mono">--serve</code> it opens this view in the browser.</p>
   </div>
 </section>

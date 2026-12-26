@@ -241,10 +241,12 @@ enum PresetArg {
     /// A dedicated analysis machine: every file identified by content, archives unpacked, YARA,
     /// then archives, PDFs and media opened in the VM sandbox (single-use KVM VMs), 8 h at most.
     Analysis,
-    /// Duplicates only (the desktop duplicate finder).
+    /// Checksums and duplicates only, no content analysis (the desktop duplicate finder).
     Duplicates,
-    /// Duplicates, and photos, videos, PDFs and archives checked for hidden content (archives not unpacked).
-    Inspect,
+    /// Duplicates, and every static check of photos, videos, audio, PDFs and archives (archives
+    /// not unpacked), YARA if installed; what `filia scan` does without a setup.
+    #[value(alias = "inspect")]
+    Static,
     /// Every file checked by content, archives unpacked.
     Thorough,
 }
@@ -254,7 +256,7 @@ impl From<PresetArg> for Preset {
         match p {
             PresetArg::Analysis => Preset::Analysis,
             PresetArg::Duplicates => Preset::Duplicates,
-            PresetArg::Inspect => Preset::Inspect,
+            PresetArg::Static => Preset::Static,
             PresetArg::Thorough => Preset::Thorough,
         }
     }
@@ -269,7 +271,7 @@ the browser; Enter accepts each suggestion. Otherwise it writes the file without
 struct InitArgs {
     /// Folders to scan (`scan.paths`); relative ones are taken from the current folder.
     paths: Vec<PathBuf>,
-    /// What to look for [default: analysis].
+    /// The profile: what `filia scan` analyses [default: analysis].
     #[arg(long, value_enum)]
     preset: Option<PresetArg>,
     /// File to write (`-`: standard output).
@@ -388,10 +390,11 @@ fn init(a: InitArgs) -> Result<()> {
     };
     if starter.preset.settings().sandbox {
         eprintln!(
-            "The sandbox (phase 5) is on, engine \"vm\": once on this machine install the VM sub-bundles \
-             (`filia sandbox install`, bundled online with `filia sandbox build`) and run `filia sandbox baseline`; \
-             `filia sandbox check` shows whether it can run. Without them the scan still writes the static \
-             result, says that the dynamic check did not run, and exits with status 1."
+            "The sandbox (phase 5) is on, engine \"vm\": prepare the installation bundle once on an online \
+             machine (`filia bundle prepare`) and install it here (`filia bundle install BUNDLE`: checked, \
+             read-only, baselines learned); `filia bundle check` shows whether everything can run. Without it \
+             the scan still writes the static result, says that the dynamic check did not run, and exits \
+             with status 1."
         );
     }
     if starter.paths.is_empty() {
@@ -440,6 +443,18 @@ fn check(a: CheckArgs) -> Result<()> {
         )
     })?;
     println!("{}: OK", file.display());
+    // settings whose meaning changed with the new command line (26 Dec 2026)
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        for w in filia_config::changed_meaning(&text) {
+            println!("warning: {w}");
+        }
+    }
+    if !c.bundle.manifest.as_os_str().is_empty() && !c.bundle.manifest.is_file() {
+        println!(
+            "warning: bundle.manifest: {} is not a file here (needed by `filia bundle prepare` and `filia bundle install`)",
+            c.bundle.manifest.display()
+        );
+    }
     if no_paths {
         println!("note: scan.paths is empty: give the folders to `filia scan` as PATHS");
     }

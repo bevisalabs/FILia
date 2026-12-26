@@ -637,14 +637,16 @@ fn scan_with_the_inspection_add_on() {
     lib.tree.write("Downloads/invoice.jpg", DJVU_JPG);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("r.json");
-    // without inspect.enabled: no inspection at all
-    assert!(scan_to(lib.tree.root(), &out, &["-q"]).status.success());
-    assert!(read_report(&out).get("inspection").is_none());
+    // inspect.enabled = false (the "duplicates" profile): no inspection at all
     let o = scan_to(
         lib.tree.root(),
         &out,
-        &["--set", "inspect.enabled=true", "--force"],
+        &["-q", "--set", "inspect.enabled=false"],
     );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(read_report(&out).get("inspection").is_none());
+    // without a setup: the static profile, every static check
+    let o = scan_to(lib.tree.root(), &out, &["--force"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let err = stderr(&o);
     assert!(
@@ -830,7 +832,12 @@ fn config_init_writes_the_documented_example() {
         "{}",
         stderr(&o)
     );
-    assert!(stderr(&o).contains("filia sandbox check"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("filia bundle check"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("filia bundle install"),
+        "{}",
+        stderr(&o)
+    );
     let shown = stdout(&in_dir(dir.path(), &["config", "show", "i.toml"]));
     let mut args = vec!["config", "show", "--no-config"];
     for set in [
@@ -1316,7 +1323,16 @@ fn scan_with_the_sandbox_phase_records_the_selection() {
     let out = dir.path().join("r.json");
 
     // "suspicious" needs the static findings
-    let o = scan_to(lib.tree.root(), &out, &["--set", "sandbox.enabled=true"]);
+    let o = scan_to(
+        lib.tree.root(),
+        &out,
+        &[
+            "--set",
+            "sandbox.enabled=true",
+            "--set",
+            "inspect.enabled=false",
+        ],
+    );
     assert!(!o.status.success());
     assert!(
         stderr(&o).contains("needs the static findings"),

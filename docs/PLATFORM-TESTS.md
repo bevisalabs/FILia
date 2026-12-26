@@ -81,7 +81,7 @@ For the input and every output file:
 - app version, OS and version, date, the path used.
 
 Tools: `exiftool -a -G1 -s -ee`, `mediainfo --Full`, `ffprobe -show_format -show_streams`,
-`MP4Box -diso`, `c2patool`, and `filia inspect` on both files.
+`MP4Box -diso`, `c2patool`, and `filia scan` on both files.
 
 ## 4. Platforms
 
