@@ -306,7 +306,13 @@ Plan and research: `reports/Hidden audio signatures static checks.md` (owner's r
 the owner's decisions of 23 Dec 2026 are recorded in [ARCHITECTURE.md](ARCHITECTURE.md) §0.2
 (*Audio: static checks*). This is the first slice of that plan: everything that can be checked
 from the structure and from raw bytes, on the host, without a decoder. Beacons, watermarks and
-LSB statistics on decoded samples belong to the sandbox (PIXEL-STAGE) and come later.
+LSB statistics on decoded samples belong to the sandbox (PIXEL-STAGE): since 26 Dec 2026 the
+`audio` analysis of a scan (`[sandbox] analyses`) runs them in the VM on audio files and on every
+audio stream of a video. **The static audio rules below cover audio files**; the soundtrack of a
+video is not walked as audio on the host (MP4/MOV/3GP get the same BMFF structure walk as M4A, whose
+codec-configuration checks FM-151/152 are not built yet; Matroska, AVI and MPEG-TS audio tracks are
+not taken apart on the host at all): it is analysed in the sandbox, where ffmpeg takes each stream
+out.
 
 **Stage 1.** A new class `Audio`. Types: `wav` (RIFF/WAVE), `rf64` (RF64/BW64), `aiff` (AIFF,
 AIFC), `mp3` (an ID3v2 tag, or three MPEG audio frame headers in a row, also after zero

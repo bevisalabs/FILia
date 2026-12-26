@@ -36,7 +36,7 @@ fn fake_scripts(root: &Path, log: &Path) {
     let rec = format!(
         r#"{{ printf 'CALL %s' "$(basename "$0")"; for a in "$@"; do printf ' [%s]' "$a"; done; echo
   env | cut -d= -f1 | sort | tr '\n' ' ' | sed 's/^/NAMES /'; echo
-  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
+  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|MODELS|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
 flock "{log}.lock" sh -c 'cat "$1" >>"$2"' rec "{log}.$$" "{log}"; rm -f "{log}.$$"
 "#,
         log = log.display()
@@ -62,6 +62,12 @@ esac
 [ -f "$1" ] || exit 2
 case $2 in
   bsdtar) printf 'link up -> ../../../etc/passwd\n' >"$RESULT_DIR/new" ;;
+  watermark) printf 'watermark-detected tm-q\n' >"$RESULT_DIR/new"
+    printf '{{"detectors": [{{"id": "tm-q", "tool": "trustmark", "status": "detected", "rating": "r", "bits": "0110"}}]}}' >"$RESULT_DIR/analysis.json" ;;
+  steganalysis) : >"$RESULT_DIR/new"
+    printf '{{"models": [{{"id": "m6-v2", "status": "scored", "s_spread": -2.0, "s_local": -0.5}}]}}' >"$RESULT_DIR/analysis.json" ;;
+  audio) : >"$RESULT_DIR/new"
+    printf '{{"beacons": {{"carriers": [{{"hz": 19500}}], "fsk": false}}, "lsb": [], "echo": {{}}}}' >"$RESULT_DIR/analysis.json" ;;
   *) : >"$RESULT_DIR/new" ;;
 esac
 cp "$RESULT_DIR/new" "$RESULT_DIR/items"
@@ -129,6 +135,8 @@ fn linux_and_android_runs_through_the_scripts() {
         mem_mib: Some(64 << 10),
         baseline: None,
         android_problem: None,
+        analyses: Vec::new(),
+        models: None,
     };
     let done = std::sync::Mutex::new(Vec::new());
     let out = vm::run_until(&[a.clone(), b.clone()], &opts, None, &|o| {
@@ -252,6 +260,8 @@ fn android_not_activated_is_a_finding_not_silence() {
         mem_mib: Some(8 << 10),
         baseline: None,
         android_problem: Some("not activated".into()),
+        analyses: Vec::new(),
+        models: None,
     };
     let out = vm::run_until(std::slice::from_ref(&f), &opts, None, &|_| {});
     let rep = out[0].report.as_ref().unwrap();
@@ -262,4 +272,107 @@ fn android_not_activated_is_a_finding_not_silence() {
         .expect("an FM-108 finding for the phone");
     assert!(f108.detail.contains("not activated"));
     assert_eq!(rep.runs.len(), 1, "only the Linux run");
+}
+
+#[test]
+fn the_analyses_of_the_setup_run_on_the_files_they_read() {
+    if !have("setpriv") || !have("flock") {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("scripts");
+    let log = t.path().join("calls.log");
+    fake_scripts(&root, &log);
+    let files = t.path().join("files");
+    fs::create_dir_all(&files).unwrap();
+    let jpg = files.join("photo.jpg");
+    fs::write(&jpg, b"\xFF\xD8\xFF\xE0rest").unwrap();
+    let wav = files.join("song.wav");
+    fs::write(&wav, b"RIFF....WAVEfmt ").unwrap();
+    let zip = files.join("a.zip");
+    fs::write(&zip, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+    let mp4 = files.join("clip.mp4");
+    fs::write(&mp4, b"\0\0\0\x18ftypisom").unwrap();
+    let data = t.path().join("data");
+    let models = t.path().join("models");
+    let opts = VmOptions {
+        scripts: root,
+        data: data.clone(),
+        linux: Installed {
+            guest: "linux",
+            version: "t1".into(),
+            dir: data.join("vm/t1"),
+            watermark: Some("onnx"),
+            active: true,
+        },
+        android: None,
+        ram: PathBuf::from("/nonexistent"),
+        timeout: Duration::from_secs(30),
+        tools: Vec::new(),
+        parallel: 1,
+        mem_mib: Some(16 << 10),
+        baseline: None,
+        android_problem: None,
+        analyses: vec!["watermark".into(), "steganalysis".into(), "audio".into()],
+        models: Some(models.clone()),
+    };
+    let out = vm::run_until(
+        &[jpg.clone(), wav.clone(), zip.clone(), mp4.clone()],
+        &opts,
+        None,
+        &|_| {},
+    );
+    let calls = fs::read_to_string(&log).unwrap();
+    let runs = |i: usize| -> Vec<String> {
+        let r = out.iter().find(|o| o.index == i).unwrap();
+        r.report
+            .as_ref()
+            .unwrap()
+            .runs
+            .iter()
+            .map(|r| r.tool.clone())
+            .collect()
+    };
+    let findings = |i: usize| -> Vec<(String, filia_core::Severity)> {
+        let r = out.iter().find(|o| o.index == i).unwrap();
+        r.report
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| (f.rule.clone(), f.severity))
+            .collect()
+    };
+    // the photo: its viewers, the watermark decoders and the steganalysis model
+    let mut r0 = runs(0);
+    r0.sort();
+    assert_eq!(r0, ["open", "steganalysis", "watermark"], "{calls}");
+    let f0 = findings(0);
+    assert!(
+        f0.contains(&("FM-115".into(), filia_core::Severity::Info)),
+        "{f0:?}"
+    );
+    assert!(
+        f0.contains(&("FM-116".into(), filia_core::Severity::Info)),
+        "{f0:?}"
+    );
+    // the audio: the audio analysis, a beacon is FM-118
+    let mut r1 = runs(1);
+    r1.sort();
+    assert_eq!(r1, ["audio", "open"]);
+    assert!(findings(1).contains(&("FM-118".into(), filia_core::Severity::Low)));
+    // the archive: no analysis reads it
+    assert!(!runs(2).iter().any(|t| vm::is_analysis(t)));
+    // the models folder reaches the model tools, and their own time limits stay
+    assert!(
+        calls.contains(&format!("ENV MODELS={}", models.display())),
+        "{calls}"
+    );
+    assert!(calls.contains("ENV TIMEOUT=1800"), "{calls}");
+    assert!(calls.contains("ENV TIMEOUT=900"), "{calls}");
+    assert!(calls.contains("ENV TIMEOUT=900"), "{calls}");
+    // the video: its viewers, the watermark decoders and the audio of its streams
+    let mut r3 = runs(3);
+    r3.sort();
+    assert_eq!(r3, ["audio", "open", "watermark"]);
 }

@@ -220,8 +220,20 @@ pub fn plan(
     }
     let vm = c.sandbox.enabled && c.sandbox.engine == "vm";
     if vm && c.sandbox.watermark != filia_config::SandboxWatermark::Off {
-        for e in m.models.iter().filter(|e| e.kind() == "watermark-decoder") {
+        // the runtime without PyTorch cannot load TorchScript weights: leave them out
+        let onnx = c.sandbox.watermark == filia_config::SandboxWatermark::Onnx;
+        for e in m
+            .models
+            .iter()
+            .filter(|e| e.kind() == "watermark-decoder" && !(onnx && torchscript(e)))
+        {
             add(&e.id, "sandbox.watermark");
+        }
+    }
+    let asks = |x: &str| c.sandbox.analyses.iter().any(|a| a == x || a == "auto");
+    if vm && asks("steganalysis") {
+        for e in m.models.iter().filter(|e| e.kind() == "steganalysis") {
+            add(&e.id, "sandbox.analyses");
         }
     }
     for id in &c.bundle.models {
@@ -245,6 +257,12 @@ pub fn plan(
         p.image = true;
     }
     Ok(p)
+}
+
+/// Weights only PyTorch loads (TorchScript): not for the `onnx` watermark runtime.
+fn torchscript(e: &filia_models::Entry) -> bool {
+    let f = e.file_name();
+    [".jit", ".pt", ".pth"].iter().any(|x| f.ends_with(x))
 }
 
 /// The sub-bundles `guests` needs (Android brings Linux, its sink).
@@ -470,7 +488,7 @@ fn prepare(a: PrepareArgs) -> Result<()> {
         "Move it to the machine that scans, compare the SHA-256 there, then: filia bundle install {}{}",
         target.file_name().unwrap_or_default().to_string_lossy(),
         if custom.is_some() {
-            " --manifest MANIFEST   (the manifest of your own it was prepared with)"
+            "   (with the manifest of your own it was prepared with: [bundle] manifest of the setup, or --manifest FILE)"
         } else {
             ""
         }
@@ -844,11 +862,18 @@ licence_url = "https://example.org/LICENSE"
         c.sandbox.enabled = true;
         c.sandbox.engine = "vm".into();
         c.sandbox.guests = vec!["android".into()];
-        c.sandbox.watermark = filia_config::SandboxWatermark::Onnx;
+        c.sandbox.watermark = filia_config::SandboxWatermark::Full;
         c.bundle.models = vec!["stego".into()];
         c.inspect.yara.rulesets = vec!["rules-a".into()];
         let p = plan(&c, &m, &[], &[]).unwrap();
         assert_eq!(ids(&p), ["rules-a", "wm-1", "stego"]);
+        // the steganalysis analysis brings the manifest's steganalysis entries by itself
+        c.bundle.models.clear();
+        c.sandbox.analyses = vec!["auto".into()];
+        let p = plan(&c, &m, &[], &[]).unwrap();
+        assert_eq!(ids(&p), ["rules-a", "wm-1", "stego"]);
+        c.sandbox.analyses.clear();
+        c.bundle.models = vec!["stego".into()];
         assert_eq!(p.guests, ["linux", "android"]);
         // a container engine: its image
         c.sandbox.engine = "auto".into();

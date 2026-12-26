@@ -23,6 +23,7 @@ pub mod echo;
 pub mod lsb;
 pub mod spectrogram;
 pub mod spectrum;
+pub mod stream;
 
 use std::path::Path;
 

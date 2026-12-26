@@ -4,9 +4,12 @@
 # inside the parser jail (parse_jail in vmlib.sh): the program output was
 # written in the VM by a program that read the sample, so every field is
 # treated as hostile (only known keys, printable ASCII, lengths capped).
-#   wm-report.py OUTPUT.LOG [ITEMS]
+#   wm-report.py OUTPUT.LOG [ITEMS] [JSON_OUT]
 # ITEMS gets one "watermark-detected ID" line per detection (and
-# "watermark-error ID"), for the run's behaviour items.
+# "watermark-error ID"), for the run's behaviour items. JSON_OUT gets the
+# checked records ({"detectors": [...]}: id, tool, category, status, score,
+# rating, bits, payload, licence_class), which `filia scan` turns into
+# findings (FM-115) and keeps in the result.
 import json
 import sys
 
@@ -25,7 +28,7 @@ def ident(v):
 
 
 def main(argv):
-    items = []
+    items, records = [], []
     n = 0
     with open(argv[1], "rb") as f:
         for raw in f:
@@ -51,6 +54,14 @@ def main(argv):
             line = f"  {i:<28} {st:<13} score={clean(r.get('score'), 12):<8} {clean(r.get('ms'), 10):>6} ms  [{cls}]"
             print(line)
             bits = clean(r.get("bits"), 1100)
+            rec = {"id": i, "tool": ident(r.get("tool")), "category": ident(r.get("category")),
+                   "status": st, "score": clean(r.get("score"), 12), "rating": clean(r.get("rating"), 160),
+                   "bits": bits if all(c in "01" for c in bits) else "", "licence_class": cls,
+                   "note": clean(r.get("note"), 200), "payload": {}}
+            if isinstance(r.get("payload"), dict):
+                rec["payload"] = {clean(k, 24): clean(v, 200) for k, v in list(r["payload"].items())[:4]}
+            if len(records) < 64:
+                records.append(rec)
             if st == "detected":
                 print(f"      rating: {clean(r.get('rating'), 160)}")
                 if bits:
@@ -73,6 +84,9 @@ def main(argv):
     if len(argv) > 2:
         with open(argv[2], "w") as f:
             f.write("".join(x + "\n" for x in items))
+    if len(argv) > 3:
+        with open(argv[3], "w") as f:
+            json.dump({"detectors": records}, f)
 
 
 if __name__ == "__main__":

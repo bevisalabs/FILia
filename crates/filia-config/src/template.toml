@@ -129,7 +129,15 @@ parallel = 0
 guests = ["linux"]
 # The watermark detectors' runtime in the Linux guest: "off" (none), "onnx" (without PyTorch,
 # ONNX detectors only) or "full" (+1.5 GiB). Their decoders go into the same bundle.
-watermark = "off"
+watermark = "{{watermark}}"
+# engine "vm": the analyses that run in the VM besides the programs, on the selected files they
+# read: "watermark" (the installed watermark decoders on photos and videos; a mark found is
+# FM-115, info), "steganalysis" (an installed steganalysis model such as FILia's own M6 on JPEGs;
+# experimental and uncalibrated, FM-116, at most low), "audio" (the audio analysis of the decoded
+# samples: DeepSound, LSB, beacons, infrasound, echo; FM-117, FM-118); "auto": each one the
+# installed image and models can run. watermark and steganalysis need watermark = "onnx" or
+# "full"; `filia bundle prepare` adds their models, `filia bundle check` shows what is missing.
+analyses = {{analyses}}
 # engine "vm": the installed Linux sub-bundle (its version; "" = the newest), and a folder
 # with the sandbox scripts ("" = the ones built into this binary, written read-only to
 # ~/.local/share/filia/scripts/; a FILia source tree's crates/filia-sandbox for development).

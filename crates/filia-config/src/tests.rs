@@ -126,6 +126,7 @@ fn every_key_is_listed() {
     c.inspect.models_manifest = Some("m.toml".into());
     c.sandbox.vm_version = "1".into();
     c.sandbox.vm_scripts = "s".into();
+    c.sandbox.analyses = vec!["auto".into()];
     c.bundle.models = vec!["m".into()];
     c.bundle.manifest = "b.toml".into();
     let t = toml::Table::try_from(c).unwrap();
@@ -403,6 +404,8 @@ fn preset_config(p: Preset) -> Config {
             c.sandbox.select = SandboxSelect::InScope;
             c.sandbox.max_time = 8 * 3600;
             c.sandbox.engine = "vm".into();
+            c.sandbox.watermark = SandboxWatermark::Onnx;
+            c.sandbox.analyses = vec!["auto".into()];
         }
     }
     c
@@ -819,4 +822,33 @@ fn settings_whose_meaning_changed_are_named() {
         assert!(changed_meaning(&t).is_empty(), "{p:?}");
         assert!(changed_meaning(&template(p)).is_empty(), "{p:?}");
     }
+}
+
+#[test]
+fn analyses_are_checked() {
+    let base = Path::new("/");
+    let mut c = Config::default();
+    assert!(c.apply_set("sandbox.analyses=[\"nope\"]", base).is_err());
+    c.apply_set("sandbox.analyses=[\"watermark\", \"audio\"]", base)
+        .unwrap();
+    // off: nothing to say
+    assert!(c.sandbox.analysis_problems().is_empty());
+    c.sandbox.enabled = true;
+    let p = c.sandbox.analysis_problems();
+    assert!(
+        p.iter().any(|l| l.contains("only in the VM sandbox")),
+        "{p:?}"
+    );
+    c.sandbox.engine = "vm".into();
+    let p = c.sandbox.analysis_problems();
+    assert!(p.iter().any(|l| l.contains("watermark runtime")), "{p:?}");
+    c.sandbox.watermark = SandboxWatermark::Onnx;
+    assert!(c.sandbox.analysis_problems().is_empty());
+    // "auto" takes what is installed, never a problem
+    c.sandbox.analyses = vec!["auto".into()];
+    c.sandbox.watermark = SandboxWatermark::Off;
+    assert!(c.sandbox.analysis_problems().is_empty());
+    // empty: left out of the canonical form, so older results keep their hash
+    let d = Config::default();
+    assert!(!d.to_toml().contains("analyses"));
 }
