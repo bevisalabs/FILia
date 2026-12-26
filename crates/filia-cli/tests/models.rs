@@ -383,7 +383,7 @@ fn bundle_and_install_a_local_model_from_the_m6_template() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("model.onnx"));
     std::fs::write(m6.join("model.onnx"), b"not really an onnx file").unwrap();
     let out = ok(&filia(&models)
-        .args(["models", "fill"])
+        .args(["bundle", "fill"])
         .arg(&manifest)
         .output()
         .unwrap());
@@ -457,7 +457,8 @@ fn bundle_and_install_a_local_model_from_the_m6_template() {
         .output()
         .unwrap();
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("filia models fill"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("filia bundle fill"));
+}
 
 /// `filia bundle prepare` (online) and `filia bundle install` (offline) for the setup: the
 /// static profile selects every YARA rule set of the manifest; one bundle, one hash list.

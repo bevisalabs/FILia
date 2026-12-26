@@ -497,7 +497,7 @@ pub(crate) fn bundle(a: BundleArgs) -> Result<()> {
         if !filia_models::matches(e, &h) {
             if e.local_path().is_some() {
                 bail!(
-                    "{}: SHA-256 {h} ({n} bytes) of {} differs from {} in {}; if this is the file you mean, run `filia models fill {}` first",
+                    "{}: SHA-256 {h} ({n} bytes) of {} differs from {} in {}; if this is the file you mean, run `filia bundle fill {}` first",
                     e.id,
                     file.display(),
                     e.sha256,
