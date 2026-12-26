@@ -238,7 +238,7 @@ fn ms(d: Duration) -> u64 {
 
 fn per_second(amount: u64, d: Duration) -> Option<f64> {
     let s = d.as_secs_f64();
-    (s >= 0.5 && amount > 0).then(|| amount as f64 / s)
+    (s >= 0.5 && amount > 0).then_some(amount as f64 / s)
 }
 
 fn sev_rank(s: Severity) -> usize {
