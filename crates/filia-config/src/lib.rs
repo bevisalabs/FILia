@@ -68,6 +68,12 @@ pub struct Config {
     pub serve: Serve,
     #[serde(default)]
     pub performance: Performance,
+    /// `[bundle]`: what `filia bundle prepare` puts into the installation bundle besides what
+    /// `[inspect]` and `[sandbox]` select. Left out of the canonical form while it has its
+    /// defaults (older results keep their form) and never part of `config.sha256`: it changes
+    /// what is installed, not what a scan with the installed parts finds.
+    #[serde(default, skip_serializing_if = "Bundle::is_default")]
+    pub bundle: Bundle,
 }
 
 impl Default for Config {
@@ -80,7 +86,29 @@ impl Default for Config {
             sandbox: Sandbox::default(),
             serve: Serve::default(),
             performance: Performance::default(),
+            bundle: Bundle::default(),
         }
+    }
+}
+
+/// `[bundle]`: the extra entries of the installation bundle (`filia bundle prepare`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bundle {
+    /// Entries of the model manifest by id, in addition to the ones the setup selects by
+    /// itself (the YARA rule sets of `[inspect.yara]`, the watermark decoders of
+    /// `sandbox.watermark`), e.g. your own steganalysis model.
+    pub models: Vec<String>,
+    /// A model manifest of your own (same format as the built-in one, e.g.
+    /// `models/m6/manifest.toml` with a local `file:` entry); `""` = the manifest built into
+    /// FILia. `filia bundle install` checks the bundle against the same manifest.
+    #[serde(skip_serializing_if = "is_no_path")]
+    pub manifest: PathBuf,
+}
+
+impl Bundle {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
     }
 }
 
@@ -157,7 +185,8 @@ pub enum Scope {
     All,
 }
 
-/// `[inspect]`: the anomaly add-on.
+/// `[inspect]`: the static checks of `filia scan` (names, structure incl. audio, PDF,
+/// archives, YARA). On by default: the built-in "static" profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Inspect {
@@ -175,7 +204,7 @@ pub struct Inspect {
     #[serde(deserialize_with = "de_temp_limit")]
     pub temp_limit: u64,
     /// Models and YARA rule sets to use instead of the installed ones: a
-    /// bundle from `filia models bundle` (used directly, nothing installed;
+    /// bundle from `filia bundle prepare` (used directly, nothing installed;
     /// every file checked against the manifest) or a model folder. Unset:
     /// the installed ones.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,9 +213,9 @@ pub struct Inspect {
     /// the one built into FILia.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models_manifest: Option<PathBuf>,
-    /// YARA rule sets installed with `filia models`.
+    /// YARA rule sets installed with `filia bundle install`.
     pub yara: Yara,
-    /// Reserved: Magika file type model (`filia models`, planned).
+    /// Reserved: Magika file type model (`filia bundle`, planned).
     pub magika: Toggle,
     /// Reserved: stage 4, the tree model.
     pub model: Toggle,
@@ -195,7 +224,9 @@ pub struct Inspect {
 impl Default for Inspect {
     fn default() -> Self {
         Self {
-            enabled: false,
+            // the built-in "static" profile (owner, 26 Dec 2026): `filia scan` without a
+            // file runs every static check; `filia index` is the checksums-only run
+            enabled: true,
             scope: Scope::Media,
             rules: Vec::new(),
             time_limit: DEFAULT_TIME_LIMIT,
@@ -210,7 +241,7 @@ impl Default for Inspect {
     }
 }
 
-/// `[inspect.yara]`: YARA rule sets installed with `filia models` (role
+/// `[inspect.yara]`: YARA rule sets installed with `filia bundle install` (role
 /// `yara-rules`), run by the yara-x engine if FILia is built with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -397,7 +428,7 @@ pub struct Sandbox {
     /// Runs at the same time; 0 = min(CPUs / 2, memory / 3 GiB), at least 1.
     pub parallel: usize,
     /// The guest kinds selected for analysis (`"linux"`, `"android"`): the bundle step
-    /// (`filia sandbox build`) prepares exactly these sub-bundles; Android also needs the
+    /// (`filia bundle prepare`) prepares exactly these sub-bundles; Android also needs the
     /// Linux sub-bundle's sink, which the bundle step adds.
     pub guests: Vec<String>,
     /// The watermark detectors' runtime the Linux sub-bundle carries.
@@ -527,7 +558,7 @@ pub struct Serve {
     pub port: u16,
     /// Open the browser at the start.
     pub open: bool,
-    /// Work folder of the single-file check (`filia check`, the upload of
+    /// Work folder of the single-file check (`filia scan FILE`, the upload of
     /// `filia serve`): uploaded files and their results. Empty: a
     /// `filia-check` folder in the system's temporary folder. Never inside a
     /// scanned folder.
@@ -629,6 +660,9 @@ pub const KEYS: &[&str] = &[
     "performance",
     "performance.threads",
     "performance.split_rules",
+    "bundle",
+    "bundle.models",
+    "bundle.manifest",
 ];
 
 const TABLES: &[&str] = &[
@@ -641,6 +675,7 @@ const TABLES: &[&str] = &[
     "sandbox",
     "serve",
     "performance",
+    "bundle",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1022,6 +1057,17 @@ impl Config {
                 "inspect.temp_limit: {t} bytes is too small (at least 1MiB, or 0 = no limit; a number is bytes, use e.g. \"64GiB\")"
             ));
         }
+        for id in &self.bundle.models {
+            if id.is_empty()
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            {
+                return Err(format!(
+                    "bundle.models: {id:?} is not a model id (see `filia bundle list`)"
+                ));
+            }
+        }
         for id in &self.inspect.yara.rulesets {
             if id.is_empty()
                 || !id
@@ -1029,7 +1075,7 @@ impl Config {
                     .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
             {
                 return Err(format!(
-                    "inspect.yara.rulesets: {id:?} is not a rule set id (see `filia models list`)"
+                    "inspect.yara.rulesets: {id:?} is not a rule set id (see `filia bundle list`)"
                 ));
             }
         }
@@ -1129,6 +1175,9 @@ impl Config {
         }
         if !self.sandbox.vm_scripts.as_os_str().is_empty() {
             self.sandbox.vm_scripts = resolve_path(&self.sandbox.vm_scripts, base);
+        }
+        if !self.bundle.manifest.as_os_str().is_empty() {
+            self.bundle.manifest = resolve_path(&self.bundle.manifest, base);
         }
     }
 
@@ -1345,7 +1394,7 @@ impl Config {
         let i = &self.inspect;
         if i.magika.enabled {
             v.push(format!(
-                "inspect.magika.enabled {later} (the model comes with `filia models`, planned)"
+                "inspect.magika.enabled {later} (the model comes with `filia bundle`, planned)"
             ));
         }
         if i.model.enabled {
@@ -1355,7 +1404,8 @@ impl Config {
     }
 }
 
-/// The starting points of `filia config init`.
+/// The profiles of `filia config init`: a profile defines the layers `filia scan` runs (owner,
+/// 26 Dec 2026: what a scan analyses comes from the setup, not from the command).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preset {
     /// For a dedicated analysis machine (the default of `filia config
@@ -1365,12 +1415,13 @@ pub enum Preset {
     /// run), within 8 hours.
     #[default]
     Analysis,
-    /// Duplicates only (the built-in defaults, as without a file): the
+    /// Checksums and duplicates only, no content analysis (what `filia index` does): the
     /// desktop duplicate finder.
     Duplicates,
-    /// Duplicates and the anomaly checks of photos, videos, PDFs and archives
-    /// (archives not unpacked).
-    Inspect,
+    /// The built-in profile (as without a file): duplicates and every static check of
+    /// photos, videos, audio, PDFs and archives (archives not unpacked), YARA if installed,
+    /// no sandbox. Called `inspect` before 26 Dec 2026; that name is still accepted.
+    Static,
     /// Every file checked by content, archives unpacked.
     Thorough,
 }
@@ -1395,7 +1446,7 @@ impl Preset {
     pub const ALL: [Preset; 4] = [
         Preset::Analysis,
         Preset::Duplicates,
-        Preset::Inspect,
+        Preset::Static,
         Preset::Thorough,
     ];
 
@@ -1403,7 +1454,7 @@ impl Preset {
         match self {
             Preset::Analysis => "analysis",
             Preset::Duplicates => "duplicates",
-            Preset::Inspect => "inspect",
+            Preset::Static => "static",
             Preset::Thorough => "thorough",
         }
     }
@@ -1421,7 +1472,7 @@ impl Preset {
         };
         match self {
             Preset::Duplicates => off,
-            Preset::Inspect => PresetSettings {
+            Preset::Static => PresetSettings {
                 inspect: true,
                 ..off
             },
@@ -1521,7 +1572,7 @@ pub fn starter(s: &Starter) -> String {
     t.push_str(&kv(
         "enabled",
         &p.inspect.to_string(),
-        "false: duplicates only",
+        "false: checksums and duplicates only (as `filia index`)",
     ));
     t.push_str(&kv(
         "scope",
@@ -1545,7 +1596,7 @@ pub fn starter(s: &Starter) -> String {
             "temporary disk space per file while unpacking",
         ));
         t.push_str(
-            "\n[inspect.yara]                  # YARA rule sets installed with `filia models`\n",
+            "\n[inspect.yara]                  # YARA rule sets installed with `filia bundle install`\n",
         );
         t.push_str(&kv(
             "enabled",
@@ -1559,7 +1610,7 @@ pub fn starter(s: &Starter) -> String {
     t.push_str(&kv(
         "enabled",
         &p.sandbox.to_string(),
-        "needs the installed sub-bundles: filia sandbox check",
+        "needs the installed bundle: filia bundle check",
     ));
     if p.sandbox {
         t.push_str(&kv(
@@ -1580,7 +1631,7 @@ pub fn starter(s: &Starter) -> String {
         t.push_str(&kv(
             "guests",
             "[\"linux\"]",
-            "+ \"android\" (x86-64-v3 CPU); install: filia sandbox install",
+            "+ \"android\" (x86-64-v3 CPU); install: filia bundle install",
         ));
         t.push_str(&kv(
             "parallel",
@@ -1595,6 +1646,23 @@ pub fn starter(s: &Starter) -> String {
         "true: every scan shows its live page (as --serve); not for scheduled scans",
     ));
     t
+}
+
+/// Settings of a configuration file whose meaning changed with the new command line (owner,
+/// 26 Dec 2026), one line each for `filia config check`. `text` is the file as written.
+pub fn changed_meaning(text: &str) -> Vec<String> {
+    let Ok(t) = toml::from_str::<toml::Table>(text) else {
+        return Vec::new();
+    };
+    let mut v = Vec::new();
+    let inspect = t.get("inspect").and_then(toml::Value::as_table);
+    if inspect.and_then(|i| i.get("enabled")).is_none() {
+        v.push(
+            "inspect.enabled is not set: until 26 Dec 2026 that meant duplicates only; now `filia scan` runs the static checks (the \"static\" profile). Set inspect.enabled = false to keep duplicates only, or use `filia index` for checksums and duplicates"
+                .to_string(),
+        );
+    }
+    v
 }
 
 const TEMPLATE: &str = include_str!("template.toml");

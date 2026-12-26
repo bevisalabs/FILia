@@ -95,36 +95,39 @@ struct FillArgs {
 }
 
 #[derive(clap::Args)]
-struct BundleArgs {
+pub(crate) struct BundleArgs {
     /// The bundle file to write (a tar).
     #[arg(long, value_name = "FILE", default_value = "filia-models.tar")]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
     /// Only these ids (comma-separated or repeated); default: all.
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
-    only: Vec<String>,
+    pub(crate) only: Vec<String>,
     /// Only entries of these types (comma-separated or repeated), e.g.
     /// `watermark-decoder,steganalysis`; `filia models list` shows them.
     /// Without it (and without --only) a terminal asks which types to include;
     /// otherwise all types are bundled.
     #[arg(long, value_name = "TYPES", value_delimiter = ',')]
-    types: Vec<String>,
+    pub(crate) types: Vec<String>,
     /// Accept the licences of these ids without asking (comma-separated, or `all`),
     /// for scripts. You still accept each licence; this only records it.
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
-    accept_licences: Vec<String>,
+    pub(crate) accept_licences: Vec<String>,
     /// Use a file you downloaded yourself (e.g. from a source that needs a sign-in)
     /// instead of downloading it: ID=PATH, repeatable. Its SHA-256 is checked the same way.
     #[arg(long, value_name = "ID=PATH")]
-    from_file: Vec<String>,
+    pub(crate) from_file: Vec<String>,
     /// Trust these root certificates (PEM) instead of Mozilla's, e.g. the one of a
     /// company proxy that inspects TLS.
     #[arg(long, value_name = "FILE")]
-    ca_cert: Option<PathBuf>,
+    pub(crate) ca_cert: Option<PathBuf>,
     /// Also install the bundle on this machine.
     #[arg(long)]
-    install: bool,
+    pub(crate) install: bool,
     #[command(flatten)]
-    at: Where,
+    pub(crate) at: Where,
+    /// Made as the models part of `filia bundle prepare` (which says what comes next).
+    #[arg(skip)]
+    pub(crate) part: bool,
 }
 
 #[derive(clap::Args)]
@@ -136,6 +139,16 @@ struct InstallArgs {
 }
 
 pub fn run(a: ModelsArgs) -> Result<()> {
+    let (old, new) = match &a.command {
+        ModelsCommand::List(_) => ("models list", "bundle list"),
+        ModelsCommand::Bundle(_) => (
+            "models bundle",
+            "bundle prepare (the models of the setup, or --only IDS)",
+        ),
+        ModelsCommand::Install(_) => ("models install", "bundle install BUNDLE"),
+        ModelsCommand::Fill(_) => ("models fill", "bundle fill MANIFEST"),
+    };
+    crate::deprecated(old, new);
     match a.command {
         ModelsCommand::List(w) => list(&w),
         ModelsCommand::Bundle(b) => bundle(b),
@@ -144,7 +157,7 @@ pub fn run(a: ModelsArgs) -> Result<()> {
     }
 }
 
-fn fill(p: &Path) -> Result<()> {
+pub(crate) fn fill(p: &Path) -> Result<()> {
     let done =
         filia_models::fill_local(p).with_context(|| format!("cannot fill in {}", p.display()))?;
     if done.is_empty() {
@@ -158,7 +171,7 @@ fn fill(p: &Path) -> Result<()> {
     }
     if !done.is_empty() {
         println!(
-            "Filled in {} entr{} of {}. Next: filia models bundle --manifest {} --out BUNDLE.tar",
+            "Filled in {} entr{} of {}. Next: filia bundle prepare --manifest {} (or [bundle] manifest)",
             done.len(),
             if done.len() == 1 { "y" } else { "ies" },
             p.display(),
@@ -168,7 +181,7 @@ fn fill(p: &Path) -> Result<()> {
     Ok(())
 }
 
-fn list(w: &Where) -> Result<()> {
+pub(crate) fn list(w: &Where) -> Result<()> {
     let m = w.manifest()?;
     let dir = w.dir()?;
     println!("Model folder: {}", dir.root.display());
@@ -212,7 +225,7 @@ fn human(b: u64) -> String {
     }
 }
 
-fn install(bundle: &Path, w: &Where) -> Result<()> {
+pub(crate) fn install(bundle: &Path, w: &Where) -> Result<()> {
     let m = w.manifest()?;
     let dir = w.dir()?;
     let mut f =
@@ -231,7 +244,11 @@ fn install(bundle: &Path, w: &Where) -> Result<()> {
         r.refused.len()
     );
     if !r.refused.is_empty() {
-        std::process::exit(1);
+        bail!(
+            "{} file(s) of {} were refused",
+            r.refused.len(),
+            bundle.display()
+        );
     }
     Ok(())
 }
@@ -366,7 +383,7 @@ impl Fetch {
 #[cfg(not(feature = "download"))]
 const NO_DOWNLOAD: &str = "this FILia was built without the download client (feature `download`); make the bundle with another FILia build on a machine with internet access (entries with a local file, url = \"file:NAME\", need none)";
 
-fn bundle(a: BundleArgs) -> Result<()> {
+pub(crate) fn bundle(a: BundleArgs) -> Result<()> {
     let m = a.at.manifest()?;
     if m.models.is_empty() {
         bail!(
@@ -502,6 +519,13 @@ fn bundle(a: BundleArgs) -> Result<()> {
     b.finish()?.flush()?;
     let _ = std::fs::remove_dir_all(&work);
     println!();
+    if a.part {
+        println!("{added} model(s) and rule set(s) for the bundle.");
+        if added == 0 {
+            bail!("no model or rule set was added");
+        }
+        return Ok(());
+    }
     println!(
         "{added} item(s) in {}. Copy it to the scanning machine and run `filia models install {}{}`.",
         a.out.display(),

@@ -19,7 +19,10 @@ fn defaults_are_filia_without_a_file() {
     assert!(!c.scan.follow_symlinks);
     assert_eq!(c.output.file, Path::new("filia-report.filia"));
     assert_eq!(c.output.keep, 1);
-    assert!(!c.inspect.enabled);
+    // the built-in "static" profile (26 Dec 2026): every static check, no sandbox
+    assert!(c.inspect.enabled);
+    assert!(!c.sandbox.enabled);
+    assert!(c.bundle.is_default());
     assert_eq!(c.inspect.scope, Scope::Media);
     assert_eq!(c.inspect.time_limit, 300);
     assert!(!c.inspect.open_archives);
@@ -123,6 +126,8 @@ fn every_key_is_listed() {
     c.inspect.models_manifest = Some("m.toml".into());
     c.sandbox.vm_version = "1".into();
     c.sandbox.vm_scripts = "s".into();
+    c.bundle.models = vec!["m".into()];
+    c.bundle.manifest = "b.toml".into();
     let t = toml::Table::try_from(c).unwrap();
     fn walk(prefix: &str, t: &toml::Table, out: &mut Vec<String>) {
         for (k, v) in t {
@@ -383,8 +388,8 @@ fn canonical_form_round_trips() {
 fn preset_config(p: Preset) -> Config {
     let mut c = Config::default();
     match p {
-        Preset::Duplicates => {}
-        Preset::Inspect => c.inspect.enabled = true,
+        Preset::Duplicates => c.inspect.enabled = false,
+        Preset::Static => c.inspect.enabled = true,
         Preset::Thorough => {
             c.inspect.enabled = true;
             c.inspect.scope = Scope::All;
@@ -657,6 +662,7 @@ fn sandbox_selection_needs_the_static_findings_when_suspicious() {
     let mut c = Config::default();
     c.scan.paths = vec![dir.path().to_path_buf()];
     assert!(c.validate().is_empty());
+    c.inspect.enabled = false;
     c.sandbox.enabled = true;
     let v = c.validate();
     assert_eq!(v.len(), 1, "{v:?}");
@@ -774,4 +780,43 @@ fn the_vm_keys_keep_older_hashes_while_empty() {
             .engine
             == "vm"
     );
+}
+
+#[test]
+fn the_static_profile_is_the_default_and_bundle_stays_out_of_the_hash() {
+    let c = Config::default();
+    assert_eq!(c, preset_config(Preset::Static));
+    // [bundle] is not written while it has its defaults, and never counts in the hash
+    assert!(!c.to_toml().contains("[bundle]"));
+    let mut b = c.clone();
+    b.bundle.models = vec!["m6-jpeg-stego".into()];
+    assert!(b.to_toml().contains("[bundle]"));
+    assert_eq!(b.sha256(), c.sha256());
+    assert_eq!(ok(&b.to_toml()), b);
+    let base = Path::new("/base");
+    let mut d = Config::default();
+    d.apply_set("bundle.manifest=models/m6/manifest.toml", base)
+        .unwrap();
+    assert_eq!(
+        d.bundle.manifest,
+        Path::new("/base/models/m6/manifest.toml")
+    );
+    assert!(d.apply_set("bundle.models=[\"../x\"]", base).is_err());
+}
+
+#[test]
+fn settings_whose_meaning_changed_are_named() {
+    let w = changed_meaning("version = 1\n[scan]\npaths = []\n");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("inspect.enabled is not set"), "{w:?}");
+    assert!(changed_meaning("version = 1\n[inspect]\nenabled = false\n").is_empty());
+    // what config init writes is explicit
+    for p in Preset::ALL {
+        let t = starter(&Starter {
+            preset: p,
+            ..Starter::default()
+        });
+        assert!(changed_meaning(&t).is_empty(), "{p:?}");
+        assert!(changed_meaning(&template(p)).is_empty(), "{p:?}");
+    }
 }

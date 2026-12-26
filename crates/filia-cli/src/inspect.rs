@@ -477,7 +477,7 @@ pub fn rules(a: RulesArgs) -> Result<()> {
 }
 
 /// The findings of a scan with `inspect.enabled`, before the read issues.
-pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
+pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>, min: Severity) {
     let Some(i) = &r.inspection else { return };
     let count = |s: Severity| i.findings.iter().filter(|f| f.severity == s).count();
     eprintln!();
@@ -516,11 +516,7 @@ pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
             .find(|x| x.id == id)
             .map_or_else(|| id.to_string(), |x| x.title.clone())
     };
-    let serious: Vec<_> = i
-        .findings
-        .iter()
-        .filter(|f| f.severity >= Severity::Medium)
-        .collect();
+    let serious: Vec<_> = i.findings.iter().filter(|f| f.severity >= min).collect();
     for f in serious.iter().take(8) {
         eprintln!(
             "  {} {}: {}",

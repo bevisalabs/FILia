@@ -100,17 +100,18 @@ fn unquote(s: &str) -> &str {
 const CHOICES: &[(&str, &str, Preset)] = &[
     (
         "1",
-        "duplicates only (fastest; the desktop duplicate finder)",
+        "duplicates only: checksums, no content analysis (fastest; the desktop duplicate finder)",
         Preset::Duplicates,
     ),
     (
         "2",
-        "duplicates, and hidden content in photos, videos, PDFs and archives (archives not unpacked)",
-        Preset::Inspect,
+        "static: duplicates, and hidden content in photos, videos, audio, PDFs and archives \
+         (archives not unpacked; what `filia scan` does without a setup)",
+        Preset::Static,
     ),
     (
         "3",
-        "duplicates, and hidden content in every file, archives unpacked",
+        "thorough: duplicates, and hidden content in every file, archives unpacked",
         Preset::Thorough,
     ),
     (
@@ -182,7 +183,10 @@ pub fn ask(
     writeln!(out)?;
 
     // 2. what to look for
-    writeln!(out, "2. What should FILia look for?")?;
+    writeln!(
+        out,
+        "2. What should `filia scan` look for? (the profile; `filia index` always writes only the checksums)"
+    )?;
     for (k, text, _) in CHOICES {
         writeln!(out, "   {k}  {text}")?;
     }
@@ -194,6 +198,12 @@ pub fn ask(
         if a.is_empty() {
             break Preset::default();
         }
+        // "inspect": the static profile's name before 26 Dec 2026
+        let a = if a == "inspect" {
+            "static".to_string()
+        } else {
+            a
+        };
         match CHOICES.iter().find(|(k, _, p)| *k == a || p.as_str() == a) {
             Some((_, _, p)) => break *p,
             None => writeln!(out, "   Please type 1, 2, 3 or 4.")?,

@@ -846,7 +846,37 @@ pub fn print(r: &ScanReport) {
     );
 }
 
+/// `filia scan FILE` (and the old `filia check FILE`): one file through every engine.
+pub struct FileRun {
+    pub file: PathBuf,
+    pub cfg: ConfigArgs,
+    pub serve: bool,
+    pub json: bool,
+    pub output: Option<PathBuf>,
+    pub force: bool,
+    /// Open the file in the sandbox: `None` = as the setup says (`sandbox.enabled`; a sandbox
+    /// that cannot run is then an error, as in a scan of a tree); `Some` = the old `check`
+    /// (tried unless `--no-sandbox`, shown as unavailable if it cannot run).
+    pub sandbox: Option<bool>,
+    /// Exit with status 1 if a finding of at least this severity is found.
+    pub fail_on: Option<Severity>,
+}
+
+/// The old `filia check FILE` (deprecated): the sandbox is tried unless `--no-sandbox`.
 pub fn check(a: CheckArgs) -> Result<()> {
+    scan_file(FileRun {
+        file: a.file,
+        cfg: a.cfg,
+        serve: a.serve,
+        json: a.json,
+        output: a.output,
+        force: a.force,
+        sandbox: Some(!a.no_sandbox),
+        fail_on: None,
+    })
+}
+
+pub fn scan_file(a: FileRun) -> Result<()> {
     let file = std::path::absolute(&a.file).unwrap_or_else(|_| a.file.clone());
     if !file.is_file() {
         bail!("{} is not a file", crate::inspect::shown_path(&file));
@@ -863,7 +893,8 @@ pub fn check(a: CheckArgs) -> Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let sandbox = !a.no_sandbox;
+    let required = a.sandbox.is_none() && eff.config.sandbox.enabled;
+    let sandbox = a.sandbox.unwrap_or(eff.config.sandbox.enabled);
     if let Some(o) = &a.output {
         crate::refuse_overwrite(o, a.force)?;
     }
@@ -901,13 +932,23 @@ pub fn check(a: CheckArgs) -> Result<()> {
             println!("  Result written to {}", o.display());
         }
     }
+    if required && report.sandbox.is_none() {
+        bail!(
+            "the sandbox (phase 5) is on in the setup but could not run here (see the table; `filia bundle check`); the static checks ran"
+        );
+    }
+    if let (Some(limit), Some(v)) = (a.fail_on, report.check.as_ref().and_then(|c| c.verdict))
+        && v >= limit
+    {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
 /// `filia check FILE --serve`: the page shows the check live, then its
 /// result; more files can be checked there.
 fn serve(
-    a: CheckArgs,
+    a: FileRun,
     eff: Effective,
     rules: Ruleset,
     file: &Path,

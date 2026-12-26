@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 mod bench;
+mod bundle;
 mod check;
 mod config;
 mod features;
@@ -27,9 +28,10 @@ mod setup;
 #[command(
     name = "filia",
     version = filia_core::VERSION,
-    about = "Find duplicate files and folders (read-only: nothing is ever modified)",
-    after_help = "Settings of a scan live in a configuration file (`filia config init`); \
-./filia.toml is used automatically. Recurring scans: `filia scan -c FILE --rescan` \
+    about = "Find duplicate files and files with hidden content (read-only: nothing is ever modified)",
+    after_help = "Three jobs, three commands: checksums -> `filia index`; analysis -> `filia scan` \
+(what it analyses comes from the setup, `filia config init`; ./filia.toml is used automatically); \
+preparing and installing a machine -> `filia bundle`. Recurring scans: `filia scan -c FILE --rescan` \
 from a systemd timer, cron, launchd or the Task Scheduler."
 )]
 struct Cli {
@@ -37,38 +39,107 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// The release that removes the old command names (they work, with a hint, until then).
+pub(crate) const ALIASES_REMOVED_IN: &str = "0.3.0";
+
+/// An old command name (deprecated 26 Dec 2026): says what to use instead, then does it.
+pub(crate) fn deprecated(old: &str, new: &str) {
+    eprintln!(
+        "Note: `filia {old}` is deprecated and goes away in FILia {ALIASES_REMOVED_IN}; use `filia {new}`. Running it as before."
+    );
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Scan folders for duplicates (and, if configured, anomalies) and write a result file.
+    /// Checksums: every file's path, size, time and hashes, and the duplicates, into a result
+    /// file (no content analysis; fast). Rescans and duplicate views are built on it.
+    Index(IndexArgs),
+    /// Analyse files and folders and write a result file with the index and the findings.
+    /// What is analysed comes from the setup (filia.toml: the profile, [inspect], [sandbox]),
+    /// not from the command; without a setup: every static check, no sandbox. One file: a
+    /// table with one row per engine.
     Scan(ScanArgs),
-    /// Write, check or show a scan configuration file.
+    /// Set up a machine for what the setup selects: `prepare` the installation bundle
+    /// (online), `install` it (offline), `check` whether everything can run.
+    Bundle(bundle::BundleArgs),
+    /// Write, check or show the setup (a configuration file).
     Config(config::ConfigCmd),
     /// Browse a result file in the web browser (local, read-only server).
     Serve(ServeArgs),
     /// Convert a result file to a self-contained HTML page or to JSON.
     Export(ExportArgs),
-    /// Check one file with every engine: name checks, structure, bitstream,
-    /// YARA, and the sandbox with each program for its type; one row per engine.
-    Check(check::CheckArgs),
-    /// Add-on: check file names, and photos, videos, PDFs and archives by content, for anomalies, without a scan.
-    Inspect(inspect::InspectArgs),
-    /// Add-on: list the rules of the anomaly checks, or test them.
+    /// List the rules of the static checks, or test them.
     Rules(inspect::RulesArgs),
-    /// Add-on: time the inspection with several thread settings and recommend the fastest.
+    /// Developer tools: `bench` (thread settings), `features` (training data).
+    #[command(hide = true)]
+    Dev(DevArgs),
+    // ---- the old names (deprecated 26 Dec 2026, hidden; removed in ALIASES_REMOVED_IN)
+    /// Deprecated: `filia scan FILE`.
+    #[command(hide = true)]
+    Check(check::CheckArgs),
+    /// Deprecated: `filia scan` (the static checks come from the setup).
+    #[command(hide = true)]
+    Inspect(inspect::InspectArgs),
+    /// Deprecated: `filia dev bench`.
+    #[command(hide = true)]
     Bench(inspect::BenchArgs),
-    /// Optional third-party models and rule sets: list, bundle (online), install (offline).
+    /// Deprecated: `filia bundle prepare|install|list`.
+    #[command(hide = true)]
     Models(models::ModelsArgs),
-    /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
+    /// Deprecated: `filia dev features`.
     #[command(hide = true)]
     Features(features::FeaturesArgs),
-    /// Add-on, off unless used: open archives and PDFs with the real programs
-    /// in a throw-away container, offline, and report what they tried to change.
+    /// Deprecated: `filia bundle …` (build, install, activate, baseline, check) and `filia scan`
+    /// (open, run).
+    #[command(hide = true)]
     Sandbox(sandbox::SandboxArgs),
 }
 
 #[derive(clap::Args)]
+struct DevArgs {
+    #[command(subcommand)]
+    command: DevCommand,
+}
+
+#[derive(Subcommand)]
+enum DevCommand {
+    /// Time the static checks with several thread settings and recommend the fastest.
+    Bench(inspect::BenchArgs),
+    /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
+    Features(features::FeaturesArgs),
+}
+
+fn severity(s: &str) -> Result<filia_core::Severity, String> {
+    filia_core::Severity::parse(s).ok_or_else(|| format!("{s:?}: use info, low, medium or high"))
+}
+
+#[derive(clap::Args)]
 struct ScanArgs {
-    /// Folders to scan; they replace `scan.paths` of the configuration.
+    #[command(flatten)]
+    run: RunArgs,
+    /// Print the result as JSON on standard output instead of the summary (a tree: as
+    /// `-o -`; one file: the whole result with the engine overview in "check").
+    #[arg(long, conflicts_with = "output")]
+    json: bool,
+    /// Exit with status 1 if a finding of at least this severity is found
+    /// (info, low, medium, high).
+    #[arg(long, value_parser = severity, value_name = "SEVERITY")]
+    fail_on: Option<filia_core::Severity>,
+    /// The summary lists the findings of at least this severity (info, low, medium, high).
+    #[arg(long, value_parser = severity, value_name = "SEVERITY", default_value = "medium")]
+    min_severity: filia_core::Severity,
+}
+
+#[derive(clap::Args)]
+struct IndexArgs {
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+/// What `index` and `scan` share: where, the setup, the result file, rescans, the live page.
+#[derive(clap::Args)]
+struct RunArgs {
+    /// Folders (or, for `scan`, one file) to scan; they replace `scan.paths` of the setup.
     paths: Vec<PathBuf>,
     #[command(flatten)]
     cfg: config::ConfigArgs,
@@ -159,9 +230,12 @@ fn getting_started() {
     }
     println!(
         "Get started:\n  \
-         filia scan ~/Pictures            scan a folder now (duplicates only)\n  \
-         filia scan ~/Pictures --serve    the same, and follow it live in the browser\n  \
-         filia config init                set up a scan once (4 questions), then: filia scan\n  \
+         filia index ~/Pictures           checksums and duplicates only (fast, no analysis)\n  \
+         filia scan ~/Pictures            analyse a folder (without a setup: every static check)\n  \
+         filia scan photo.jpg             one file: a table with one row per engine\n  \
+         filia scan ~/Pictures --serve    follow a scan live in the browser\n  \
+         filia config init                the setup: what `filia scan` analyses (4 questions)\n  \
+         filia bundle prepare / install   set up a machine for the sandbox, models and rule sets\n  \
          filia serve filia-report.filia   look at a result in the browser\n\n\
          All commands: filia help    One command: filia help scan"
     );
@@ -173,18 +247,94 @@ fn main() -> Result<()> {
         return Ok(());
     };
     match command {
-        Command::Scan(args) => scan(args),
+        Command::Index(args) => scan(args.run, Mode::Index, &Reporting::default()),
+        Command::Scan(args) => scan_command(args),
+        Command::Bundle(args) => bundle::run(args),
         Command::Serve(args) => serve(args),
         Command::Export(args) => export(args),
         Command::Config(args) => config::run(args),
-        Command::Check(args) => check::check(args),
-        Command::Inspect(args) => inspect::inspect(args),
         Command::Rules(args) => inspect::rules(args),
-        Command::Bench(args) => inspect::bench(args),
-        Command::Features(args) => features::run(args),
+        Command::Dev(d) => match d.command {
+            DevCommand::Bench(args) => inspect::bench(args),
+            DevCommand::Features(args) => features::run(args),
+        },
+        Command::Check(args) => {
+            deprecated("check FILE", "scan FILE");
+            check::check(args)
+        }
+        Command::Inspect(args) => {
+            deprecated(
+                "inspect",
+                "scan (the static checks are on by default; with a setup: its [inspect] table)",
+            );
+            inspect::inspect(args)
+        }
+        Command::Bench(args) => {
+            deprecated("bench", "dev bench");
+            inspect::bench(args)
+        }
+        Command::Features(args) => {
+            deprecated("features", "dev features");
+            features::run(args)
+        }
         Command::Models(args) => models::run(args),
         Command::Sandbox(args) => sandbox::sandbox(args),
     }
+}
+
+/// `index` writes only the checksums; `scan` runs what the setup selects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Index,
+    Scan,
+}
+
+/// The output options of `scan` that are about the report, not what is analysed.
+struct Reporting {
+    fail_on: Option<filia_core::Severity>,
+    min_severity: filia_core::Severity,
+}
+
+impl Default for Reporting {
+    fn default() -> Self {
+        Self {
+            fail_on: None,
+            min_severity: filia_core::Severity::Medium,
+        }
+    }
+}
+
+/// `filia scan`: one file gets the per-engine table, anything else the scan of the tree.
+fn scan_command(a: ScanArgs) -> Result<()> {
+    let r = &a.run;
+    if let [one] = r.paths.as_slice()
+        && one.is_file()
+        && r.update.is_none()
+        && !r.rescan
+    {
+        if r.rehash {
+            bail!("--rehash needs --update PREVIOUS.filia or --rescan");
+        }
+        return check::scan_file(check::FileRun {
+            file: one.clone(),
+            cfg: r.cfg.clone(),
+            serve: r.serve,
+            json: a.json,
+            output: r.output.clone(),
+            force: r.force,
+            sandbox: None,
+            fail_on: a.fail_on,
+        });
+    }
+    let reporting = Reporting {
+        fail_on: a.fail_on,
+        min_severity: a.min_severity,
+    };
+    let mut run = a.run;
+    if a.json {
+        run.output = Some(PathBuf::from("-"));
+    }
+    scan(run, Mode::Scan, &reporting)
 }
 
 fn is_json(p: &Path) -> bool {
@@ -316,7 +466,7 @@ impl LiveServer {
     }
 }
 
-fn scan(a: ScanArgs) -> Result<()> {
+fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
     let cwd = std::env::current_dir().context("cannot read the current folder")?;
     let resolve = |p: &Path| {
         if p.as_os_str() == "-" {
@@ -366,6 +516,18 @@ fn scan(a: ScanArgs) -> Result<()> {
         .zip(previous_path.as_deref())
         .and_then(|(r, p)| r.config.as_ref().map(|c| (p, c)));
     let mut eff = config::effective(&a.cfg, stored, a.quiet)?;
+    if mode == Mode::Index {
+        // checksums only, whatever the setup analyses; recorded like --set, so a rescan of
+        // the result repeats an index
+        for (key, on) in [
+            ("inspect.enabled", eff.config.inspect.enabled),
+            ("sandbox.enabled", eff.config.sandbox.enabled),
+        ] {
+            if on {
+                config::apply_sets(&mut eff, &[format!("{key}=false")])?;
+            }
+        }
+    }
     if !a.paths.is_empty() {
         eff.config.scan.paths = a.paths.iter().map(|p| resolve(p)).collect();
     }
@@ -593,7 +755,11 @@ fn scan(a: ScanArgs) -> Result<()> {
     }
     drop(lock);
     if !a.quiet {
-        print_summary(&report, (!to_stdout).then_some(&output));
+        print_summary(
+            &report,
+            (!to_stdout).then_some(&output),
+            reporting.min_severity,
+        );
     }
     if let Some(s) = server {
         s.live
@@ -611,6 +777,15 @@ fn scan(a: ScanArgs) -> Result<()> {
                 format!(" to {}", output.display())
             }
         );
+    }
+    if let Some(limit) = reporting.fail_on
+        && report
+            .inspection
+            .iter()
+            .flat_map(|i| &i.findings)
+            .any(|f| f.severity >= limit)
+    {
+        std::process::exit(1);
     }
     Ok(())
 }
@@ -725,7 +900,7 @@ pub(crate) fn human(b: u64) -> String {
     }
 }
 
-fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
+fn print_summary(r: &ScanReport, out: Option<&PathBuf>, min: filia_core::Severity) {
     let s = &r.stats;
     eprintln!(
         "Scanned {} files in {} folders ({})",
@@ -786,7 +961,7 @@ fn print_summary(r: &ScanReport, out: Option<&PathBuf>) {
             eprintln!("Browse it with: filia serve {}", o.display());
         }
     }
-    inspect::print_findings(r, out);
+    inspect::print_findings(r, out, min);
     phase5::print(r);
     print_issues(r, out);
 }
