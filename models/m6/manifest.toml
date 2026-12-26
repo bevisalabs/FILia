@@ -1,18 +1,20 @@
-# FILia's own M6 JPEG steganalysis model, as a local entry for `filia models bundle`
+# FILia's own M6 JPEG steganalysis model, as a local entry for `filia bundle prepare`
 # (owner, 21 Dec 2026: "ONNX file will be provided in the same folder").
 #
 # Copy this folder somewhere outside the repository, put the exported model.onnx next to this
 # file, then:
-#   filia models fill manifest.toml                              # fills sha256 and bytes below
-#   filia models bundle --manifest manifest.toml --types steganalysis --out m6.tar
-#   filia models install m6.tar --manifest manifest.toml         # on the analysis host, offline
+#   filia bundle fill manifest.toml                              # fills sha256 and bytes below
+#   filia bundle prepare --manifest manifest.toml --types steganalysis --skip-sandbox --out DIR
+#   filia bundle install DIR/filia-bundle-V.tar --manifest manifest.toml   # analysis host, offline
+# (or name it in the setup: [bundle] manifest = "…/manifest.toml", models = ["m6-v2"], and
+#  [sandbox] analyses = ["steganalysis"] or ["auto"]: `filia scan` then runs it on JPEGs)
 # `bundle` needs no network for local entries; every file is still checked by SHA-256 and size,
 # and you still accept the licence (LICENCE.txt next to this file).
 #
 # url = "file:NAME" is a path relative to this file's folder (no "..", no absolute path).
 # The steganalysis tool of the sandbox (stego-detect, `run-one.sh FILE steganalysis jpg`) runs
 # every installed entry with category "steganalysis" and role "m6-jpeg-stego"; it is never part
-# of a watermark run and never runs unless asked for (opt-in).
+# of a watermark run and never runs unless asked for (opt-in: [sandbox] analyses).
 
 [[model]]
 id = "m6-v2"
