@@ -848,6 +848,8 @@ fn config_init_writes_the_documented_example() {
         "sandbox.select=in-scope",
         "sandbox.max_time=8h",
         "sandbox.engine=vm",
+        "sandbox.watermark=onnx",
+        "sandbox.analyses=[\"auto\"]",
     ] {
         args.extend(["--set", set]);
     }

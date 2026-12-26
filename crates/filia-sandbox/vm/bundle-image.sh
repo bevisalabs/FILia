@@ -34,6 +34,9 @@ trap 'rm -rf "$T"; for c in $CTS; do $ENGINE rm -f "$c" >/dev/null 2>&1 || true;
 # scripts shared with the container image from ../src/image.
 mkdir "$T/ctx" "$T/b"
 cp "$HERE/Dockerfile" "$HERE/Dockerfile.sink" "$HERE/mkinitcpio-filia.conf" "$HERE/init" "$HERE/sink" "$HERE/catchall.py" "$HERE/netprobe" "$HERE/fsprobe" "$HERE/mkbenign" "$HERE/wm-detect" "$HERE/stego-detect" "$HERE/wm-requirements.txt" "$T/ctx/"
+# the audio analyser's source (filia-audio, built in the recipe's build stage; the binary alone
+# goes into the image): a workspace of its own with the two crates it needs and the lock file
+"$HERE/audio-workspace.sh" "$HERE/../../.." "$T/ctx/filia-audio-ws"
 # the eBPF sensor's source (built in the recipe's build stage) and the lock file
 mkdir "$T/ctx/filia-sensor"
 cp -r "$HERE/../../filia-sensor/Cargo.toml" "$HERE/../../filia-sensor/src" "$HERE/../../filia-sensor/bpf" "$T/ctx/filia-sensor/"
@@ -76,7 +79,9 @@ image sink Dockerfile.sink sink-
   echo "watermark $($ENGINE run --rm --network=none filia-sandbox-vm-sample:$V cat /opt/filia/wm/runtime)"
   # the opt-in steganalysis tool (stego-detect in the wm venv): its version, or none
   echo "steganalysis $($ENGINE run --rm --network=none filia-sandbox-vm-sample:$V sh -c 'cat /opt/filia/wm/steganalysis 2>/dev/null || echo none')"
-  echo "recipe $(cd "$T/ctx" && cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign wm-detect stego-detect wm-requirements.txt run launch contents open-one filia-sensor/Cargo.toml filia-sensor/src/main.rs filia-sensor/bpf/sensor.bpf.c Cargo.lock | sha256sum | cut -d' ' -f1)"
+  # the audio analysis tool (filia-audio-analyze, built from this source): its version, or none
+  echo "audio $($ENGINE run --rm --network=none filia-sandbox-vm-sample:$V sh -c 'cat /opt/filia/audio-version 2>/dev/null || echo none')"
+  echo "recipe $(cd "$T/ctx" && (cat Dockerfile Dockerfile.sink mkinitcpio-filia.conf init sink catchall.py netprobe fsprobe mkbenign wm-detect stego-detect wm-requirements.txt run launch contents open-one filia-sensor/Cargo.toml filia-sensor/src/main.rs filia-sensor/bpf/sensor.bpf.c Cargo.lock && find filia-audio-ws -type f | LC_ALL=C sort | xargs cat) | sha256sum | cut -d' ' -f1)"
   cat "$T/packages"
 } >"$T/b/MANIFEST"
 (cd "$T/b" && sha256sum rootfs.ext4 vmlinuz initrd sink.ext4 sink-vmlinuz sink-initrd MANIFEST >SHA256SUMS)

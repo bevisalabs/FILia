@@ -224,6 +224,12 @@ pub fn plan(
             add(&e.id, "sandbox.watermark");
         }
     }
+    let asks = |x: &str| c.sandbox.analyses.iter().any(|a| a == x || a == "auto");
+    if vm && asks("steganalysis") {
+        for e in m.models.iter().filter(|e| e.kind() == "steganalysis") {
+            add(&e.id, "sandbox.analyses");
+        }
+    }
     for id in &c.bundle.models {
         add(id, "bundle.models");
     }
@@ -849,6 +855,13 @@ licence_url = "https://example.org/LICENSE"
         c.inspect.yara.rulesets = vec!["rules-a".into()];
         let p = plan(&c, &m, &[], &[]).unwrap();
         assert_eq!(ids(&p), ["rules-a", "wm-1", "stego"]);
+        // the steganalysis analysis brings the manifest's steganalysis entries by itself
+        c.bundle.models.clear();
+        c.sandbox.analyses = vec!["auto".into()];
+        let p = plan(&c, &m, &[], &[]).unwrap();
+        assert_eq!(ids(&p), ["rules-a", "wm-1", "stego"]);
+        c.sandbox.analyses.clear();
+        c.bundle.models = vec!["stego".into()];
         assert_eq!(p.guests, ["linux", "android"]);
         // a container engine: its image
         c.sandbox.engine = "auto".into();

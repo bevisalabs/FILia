@@ -21,9 +21,9 @@ built into the binary; the sandbox's findings FM-100…114 are defined in FILia'
 | **YARA** | host, static | rule sets you install yourself, run on every file and every file inside it (FM-080) |
 | **Sandbox: Linux VMs** (Linux host) | sandbox | opens archives, PDFs, photos, videos and audio with the real programs (unzip, 7-Zip, bsdtar, unrar, ffmpeg, ImageMagick, ExifTool, poppler, VLC, browsers, …) in a fresh, jailed KVM VM per program (network only into a fake sink VM) and reports what harmless files of the type never cause: files changed, programs started, network use, crashes, kernel faults (FM-100…114) |
 | **Sandbox: Android guest** (experimental) | sandbox | a stock Android phone (Cuttlefish) opens the file too and reports what deviates from its baseline (FM-114) |
-| **Watermark decoders** (optional bundle) | sandbox VM, started by hand | open decoders you bundle yourself (TrustMark, invisible-watermark, Video Seal, Stable Signature) as the `watermark` tool of the VM scripts; not yet part of a scan or `filia scan FILE` |
-| **Steganalysis model M6** (opt-in, experimental) | sandbox VM, started by hand | FILia's own JPEG model as a local bundle entry, the `steganalysis` tool (one photo, or a folder with `stego-batch.sh`): raw, uncalibrated scores and a heatmap; no finding, never part of a scan |
-| **Audio sample analysis** (prototype) | separate program, started by hand | `filia-audio-analyze` (crate `filia-audio`) decodes the samples: LSB statistics, ultrasonic beacons, infrasound, echo hiding, DeepSound header and file table, spectrogram. Not linked into `filia` and **not yet in the sandbox image** |
+| **Watermark decoders** (optional bundle) | sandbox VM, in a scan with `[sandbox] analyses` | open decoders you bundle yourself (TrustMark, invisible-watermark, Video Seal, Stable Signature) on the selected photos and videos: a mark whose check passed is FM-115 (info), with the scheme and payload bits |
+| **Steganalysis model M6** (opt-in, experimental) | sandbox VM, in a scan with `[sandbox] analyses` | FILia's own JPEG model as a local bundle entry on the selected JPEGs: FM-116, at most low, "experimental, uncalibrated", with S_spread, S_local, the method guess and the heatmap kept in the result (also by hand: `stego-batch.sh`) |
+| **Audio sample analysis** (prototype) | sandbox VM, in a scan with `[sandbox] analyses` | `filia-audio-analyze` (crate `filia-audio`, built into the VM image) decodes the selected audio files: a DeepSound-format payload, LSB embedding, echo hiding (FM-117), near-ultrasonic beacons and infrasound (FM-118, privacy); thresholds provisional |
 
 Details per layer: [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md) (static checks; audio in
 [section 10](docs/ANOMALY-SCANNING.md#10-audio-static-checks-02)), [docs/SANDBOX.md](docs/SANDBOX.md)
@@ -54,8 +54,9 @@ evaluation).
 PDF and archive findings, YARA, the result file and its web page (CI-tested on Linux and Windows,
 macOS on demand). New in 0.2, thresholds provisional: the static audio checks. Prototype: the VM
 sandbox (tested on one nested-KVM development host). Experimental: the Android guest
-(integrated; run end to end once, on a nested x86-64-v3 test host), the M6 steganalysis tool and
-`filia-audio-analyze` (both started by hand, not part of a scan). Every level below is identification
+(integrated; run end to end once, on a nested x86-64-v3 test host), the analyses in the VM
+(watermark decoders, the M6 steganalysis model, the audio analysis: part of a scan when the setup
+selects them, `[sandbox] analyses`; the `analysis` profile takes every one that is installed). Every level below is identification
 only: FILia changes none of your files and sends nothing anywhere.
 
 **1. Five minutes, any OS: your own files.** Download the binary for your system from the
@@ -142,7 +143,7 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 |---|---|---|---|---|---|
 | All | data after the end, polyglots, wrong type (`.mp4` that is a script or APK) | ✅ rules | new formats need rules | no, rules are exact | easy |
 | Images | script or Base64 in metadata (EXIF, XMP, PNG text, comments) | ✅ rules for clear markers | encoded or disguised payloads | **M4** metadata text | easy |
-| JPEG | academic steganography (J-UNIWARD, UERD, nsF5, J-MiPOD) | ⏳ **M6** v2 as an opt-in sandbox tool, started by hand: raw, uncalibrated scores and a heatmap, no finding | real photos: double compression, other qualities, platform images (false alarms) | **M6 v2** with double-compressed covers, quality 60–98, more methods | **hard** |
+| JPEG | academic steganography (J-UNIWARD, UERD, nsF5, J-MiPOD) | ⏳ **M6** v2 as an opt-in analysis of a scan (`[sandbox] analyses`): raw, uncalibrated scores and a heatmap, at most a low finding (FM-116) | real photos: double compression, other qualities, platform images (false alarms) | **M6 v2** with double-compressed covers, quality 60–98, more methods | **hard** |
 | JPEG | real tools (Steghide, OutGuess, F5, JSteg, JPHide) | ⏳ prototype in filia-detect-train (`eval/extract`, [STEGO-EXTRACTION.md](https://github.com/bevisalabs/filia-detect-train/blob/dev/docs/STEGO-EXTRACTION.md)): jsteg extracted, Steghide header always and content without a passphrase, OutGuess/F5 with their default keys, F5 encoder fingerprint; not in FILia yet | the port into FILia (host part in Rust, default-key attempts with the tools in the sandbox); JPHide (no default key, nothing without the passphrase); FILia guesses no passwords | no: format logic and the tools themselves; M6 classes for the statistics | medium |
 | PNG, BMP, TIFF | LSB hiding | ❌ | everything | **M5** statistics + trees | easy |
 | PNG, BMP, TIFF | adaptive pixel-domain stego (HILL, S-UNIWARD, WOW) | ❌ | everything | pixel-domain CNN like M6 | hard |
@@ -151,9 +152,9 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 | Video | container hiding: unreferenced `mdat` areas, extra tracks or boxes, MKV attachments, reserved fields | partly (data after end, unknown boxes) | sample-table coverage, size accounting, attachments, walking NAL units | no: rules; **M7** for borderline cases | easy–medium |
 | Video | steganography in the video stream (motion vectors, prediction modes, coefficients) | ❌ | everything | **deliberately not built**: full decode, fragile, no benchmark | – |
 | Audio | hiding in the file structure: Base64 or noise in place of samples, DeepSound, LSB-only bit planes, filler, extra chunks or streams, data between frames, MP3 header bits | ✅ static rules FM-140…148, 153, 154 (0.2; thresholds provisional) | calibration on 30,000 clean files; MP3 ancillary data and LAME tag (FM-149/150), codec configurations (FM-151/152), Matroska audio, AMR/CAF/APE/AU/ASF walks | no, rules | easy |
-| Audio, video soundtracks | hiding in the samples: LSB in decoded audio, steghide in WAV/AU, MP3Stego, echo hiding, ultrasonic beacons (17.5–22 kHz), infrasound | ⏳ prototype `filia-audio-analyze` (LSB statistics, beacons, infrasound, echo, DeepSound), started by hand; not in the sandbox image; soundtracks of videos not read | sandbox wiring, false-alarm rates on music and lossy codecs, MP3Stego, steghide (stegseek in the sandbox) | LSB → M5; beacons → a signal rule; MP3 → targeted statistics | easy to medium |
+| Audio, video soundtracks | hiding in the samples: LSB in decoded audio, steghide in WAV/AU, MP3Stego, echo hiding, ultrasonic beacons (17.5–22 kHz), infrasound | ⏳ `filia-audio-analyze` (LSB statistics, beacons, infrasound, echo, DeepSound) in the VM image, run by a scan with `[sandbox] analyses` (FM-117, FM-118); soundtracks of videos not read | false-alarm rates on music and lossy codecs, MP3Stego, steghide (stegseek in the sandbox) | LSB → M5; beacons → a signal rule; MP3 → targeted statistics | easy to medium |
 | All | invisible AI and platform watermarks (SynthID, Meta, TikTok) | ❌ | not detectable offline | **not feasible**: proprietary detectors, no data | – |
-| Images, video, audio | invisible watermarks with an open decoder (Stable Diffusion DWT-DCT, Adobe TrustMark, Meta Video Seal / PixelSeal / AudioSeal) and per-recipient marks | ⏳ TrustMark, invisible-watermark, Video Seal and Stable Signature run in the sandbox VM as the `watermark` tool, started by hand ([pixel stage](docs/PIXEL-STAGE.md)) | not part of a scan or `filia check` yet; PixelSeal, AudioSeal, per-recipient marks | no: existing decoders first (quick start), own watermark-presence model later | medium |
+| Images, video, audio | invisible watermarks with an open decoder (Stable Diffusion DWT-DCT, Adobe TrustMark, Meta Video Seal / PixelSeal / AudioSeal) and per-recipient marks | ⏳ TrustMark, invisible-watermark, Video Seal and Stable Signature run in the sandbox VM in a scan with `[sandbox] analyses` (FM-115; [pixel stage](docs/PIXEL-STAGE.md)) | PixelSeal, AudioSeal, per-recipient marks | no: existing decoders first (quick start), own watermark-presence model later | medium |
 | All | platform markers (Facebook `FBMD`, TikTok `vid:`, C2PA, messenger file names): 149 in the [catalogue](docs/PLATFORM-MARKERS.md), privacy first | metadata is read | not shown yet: FILia emits no field-level signals (catalogue section 7) | no, rules on the catalogue data | easy |
 | All | private data about the sender or the receiving account (GPS kept by "send as file", names, ids that resolve to a post) | metadata is read | not reported as privacy yet | no, rules plus a privacy finding kind | easy–medium |
 | PDF | obfuscated or encrypted streams, exploits in fonts and images inside the PDF, data after `%%EOF` | ✅ active content, attachments | what hides below the object level | rules; **M3** structure model | medium |
@@ -566,6 +567,22 @@ static check was incomplete (archive not opened, PDF not fully read) first, then
 `"containers"` takes archives, compressed files and PDFs (by their first bytes), `"all"` every
 file. Identical copies and hardlinks are opened once. `engine`, `guests`, `tools`, `timeout`,
 `parallel` (and for containers `runtime`, `allow_shared_kernel`, `memory`, `disk`) set up the runs.
+
+**Analyses in the VM** (engine `"vm"`; owner, 26 Dec 2026: the setup decides what a scan runs):
+`[sandbox] analyses = ["watermark", "steganalysis", "audio"]`, or `["auto"]` (the `analysis`
+profile) for every one the installed image and models can run. Each runs in its own fresh VM on
+the selected files it reads, besides the programs:
+
+| Analysis | On | Needs | Finding |
+|---|---|---|---|
+| `watermark` | photos, videos | `watermark = "onnx"` or `"full"`, installed watermark decoders | FM-115 (info): scheme, rating and payload bits of a mark whose check passed |
+| `steganalysis` | JPEGs | the watermark runtime, an installed steganalysis model (FILia's own M6 as a local entry: `[bundle] manifest`) | FM-116, at most low, "experimental, uncalibrated"; S_spread, S_local, method guess and heatmap kept in the result |
+| `audio` | WAV, AIFF, MP3, FLAC, Ogg, Opus, M4A, AAC | an image bundled since 26 Dec 2026 (the analyser is built into it) | FM-117 (DeepSound payload: medium; LSB: low; echo: info), FM-118 (beacons: low, infrasound: info; privacy) |
+
+`filia bundle prepare` puts in what they need, `filia bundle check` says which can run; one named
+in the setup that cannot run is a warning in the scan, `"auto"` just leaves it out. The reports
+come back through the parser jail (`wm-report.py`, `stego-report.py`, `audio-report.py`) and are
+checked again in Rust before they become findings.
 
 Once per analysis host (engine `"vm"`; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) has the
 prerequisites and every step):
