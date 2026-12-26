@@ -147,11 +147,17 @@ photos use their luminance channel; partial blocks at the right and bottom edge 
 `[sandbox] analyses` (engine `"vm"`) runs the quick start's tools as part of `filia scan` and
 `filia scan FILE`, each in its own single-use VM on the selected files it reads: `watermark` on
 photos and videos (FM-115, info: presence is neutral information; scheme, rating and payload bits
-in the detail), `steganalysis` on JPEGs (FM-116, at most low), `audio` on audio files (the
+in the detail), `steganalysis` on JPEGs (FM-116, at most low), `audio` on audio files and on
+**every audio stream of a video** (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS, FLV, WMV/ASF, Ogg
+video: `vm/audio-one` lists the streams with ffprobe in the VM, takes each out with ffmpeg as WAV
+— the samples copied when they are PCM, lossless codecs decoded at 24 bit, lossy ones at 16 bit
+with the LSB statistics left out — at most 600 s each, and analyses it with its index, codec,
+language and handler; owner, 26 Dec 2026; the
 `filia-audio-analyze` binary, built into the image by the recipe's build stage: FM-117 hidden data,
 FM-118 tracking signals). Their reports pass the parser jail and are checked again in Rust;
-`"auto"` takes every analysis the installed image and models can run. Still open: the soundtracks
-of videos, the spectrogram as an artifact of the result (the result format keeps no images yet),
+`"auto"` takes every analysis the installed image and models can run. A video without audio is
+said in the run ("no audio stream"), not a finding; a stream ffmpeg cannot take out is a note, and
+an ffmpeg crash the sandbox's own crash finding. Still open: the spectrogram as an artifact of the result (the result format keeps no images yet),
 calibrated thresholds.
 
 ## The target design (as decided)

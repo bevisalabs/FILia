@@ -436,7 +436,7 @@ every use).
 | `ANDROID_BASELINE`, `ANDROID_SAMPLES` | android-run, android-relearn, install-android | `~/.local/share/filia/android-baseline`, `~/.local/share/filia/android-samples` |
 | `RESULT_DIR` | run-one | the run's result for programs: `items`, `new`, `status` (`filia` reads them) |
 | (OUT argument) | android-run | the same for a phone run: `items`, `new`, `missing`, `background`, `status` |
-| `TIMEOUT`, `MEM` | run-one, stego-batch | the guest's time limit (300 s; 900 for `watermark`; 1800 for `steganalysis`), memory (1024 MiB; 2560 for `open`, `watermark`, `steganalysis`) |
+| `TIMEOUT`, `MEM` | run-one, stego-batch | the guest's time limit (300 s; 900 for `watermark` and `audio`; 1800 for `steganalysis`; `filia scan` never gives an analysis less), memory (1024 MiB; 2048 for `audio`; 2560 for `open`, `watermark`, `steganalysis`). `audio` analyses an audio file, or every audio stream of a video (taken out with ffmpeg in the VM by `audio-one`, at most 600 s and 16 streams); its checked report is `RESULT_DIR/analysis.json` (`audio-report.py`), like those of `watermark` and `steganalysis` |
 | `CPUS` | run-one, stego-batch | the sample VM's vCPUs, 1–16 (default 1; `stego-batch.sh` 2); the run scope's CPU cap is *n* × 100 %; the sink keeps 1 |
 | `MODELS`, `WMTYPES`, `STEGO_JSON` | run-one, stego-batch | the installed models folder (`~/.local/share/filia/models`) for the tools `watermark` and `steganalysis`; only these detector types; the checked steganalysis record (`stego-report.py`) |
 | `JOBS`, `MODE` | stego-batch | files at the same time (1); `container` for development only (default `vm`) |
