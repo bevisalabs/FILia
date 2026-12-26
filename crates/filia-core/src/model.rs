@@ -259,37 +259,6 @@ mod hex_bytes {
 
 pub use hex_bytes::decode as decode_hex;
 
-#[cfg(test)]
-mod evidence_tests {
-    use super::Evidence;
-
-    #[test]
-    fn around_keeps_context_and_stays_bounded() {
-        let region: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
-        let e = Evidence::around("x", Some(100), &region, 2000, 2010);
-        assert_eq!(e.bytes.len(), Evidence::MAX);
-        assert_eq!((e.start, e.len), (Evidence::BEFORE as u32, 10));
-        assert_eq!(e.offset, Some(100 + 2000 - Evidence::BEFORE as u64));
-        assert_eq!(e.bytes[e.start as usize], region[2000]);
-        // a match at the start, a short region, a match longer than the cap
-        let e = Evidence::around("x", None, b"abc", 0, 2);
-        assert_eq!(
-            (e.bytes.as_slice(), e.start, e.len, e.offset),
-            (&b"abc"[..], 0, 2, None)
-        );
-        let e = Evidence::around("x", None, &region, 10, 9000);
-        assert_eq!((e.start, e.len as usize), (10, Evidence::MAX - 10));
-    }
-
-    #[test]
-    fn bytes_are_hex_in_json() {
-        let e = Evidence::around("x", Some(0), b"\x00<?php", 1, 6);
-        let j = serde_json::to_value(&e).unwrap();
-        assert_eq!(j["bytes"], "003c3f706870");
-        assert_eq!(serde_json::from_value::<Evidence>(j).unwrap(), e);
-    }
-}
-
 /// A rule that fired, as described by its ruleset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuleInfo {
@@ -806,5 +775,36 @@ impl ScanReport {
         self.folder_pairs
             .iter()
             .find(|p| (p.a == x && p.b == y) || (p.a == y && p.b == x))
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::Evidence;
+
+    #[test]
+    fn around_keeps_context_and_stays_bounded() {
+        let region: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let e = Evidence::around("x", Some(100), &region, 2000, 2010);
+        assert_eq!(e.bytes.len(), Evidence::MAX);
+        assert_eq!((e.start, e.len), (Evidence::BEFORE as u32, 10));
+        assert_eq!(e.offset, Some(100 + 2000 - Evidence::BEFORE as u64));
+        assert_eq!(e.bytes[e.start as usize], region[2000]);
+        // a match at the start, a short region, a match longer than the cap
+        let e = Evidence::around("x", None, b"abc", 0, 2);
+        assert_eq!(
+            (e.bytes.as_slice(), e.start, e.len, e.offset),
+            (&b"abc"[..], 0, 2, None)
+        );
+        let e = Evidence::around("x", None, &region, 10, 9000);
+        assert_eq!((e.start, e.len as usize), (10, Evidence::MAX - 10));
+    }
+
+    #[test]
+    fn bytes_are_hex_in_json() {
+        let e = Evidence::around("x", Some(0), b"\x00<?php", 1, 6);
+        let j = serde_json::to_value(&e).unwrap();
+        assert_eq!(j["bytes"], "003c3f706870");
+        assert_eq!(serde_json::from_value::<Evidence>(j).unwrap(), e);
     }
 }
