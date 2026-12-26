@@ -220,7 +220,13 @@ pub fn plan(
     }
     let vm = c.sandbox.enabled && c.sandbox.engine == "vm";
     if vm && c.sandbox.watermark != filia_config::SandboxWatermark::Off {
-        for e in m.models.iter().filter(|e| e.kind() == "watermark-decoder") {
+        // the runtime without PyTorch cannot load TorchScript weights: leave them out
+        let onnx = c.sandbox.watermark == filia_config::SandboxWatermark::Onnx;
+        for e in m
+            .models
+            .iter()
+            .filter(|e| e.kind() == "watermark-decoder" && !(onnx && torchscript(e)))
+        {
             add(&e.id, "sandbox.watermark");
         }
     }
@@ -251,6 +257,12 @@ pub fn plan(
         p.image = true;
     }
     Ok(p)
+}
+
+/// Weights only PyTorch loads (TorchScript): not for the `onnx` watermark runtime.
+fn torchscript(e: &filia_models::Entry) -> bool {
+    let f = e.file_name();
+    [".jit", ".pt", ".pth"].iter().any(|x| f.ends_with(x))
 }
 
 /// The sub-bundles `guests` needs (Android brings Linux, its sink).
@@ -850,7 +862,7 @@ licence_url = "https://example.org/LICENSE"
         c.sandbox.enabled = true;
         c.sandbox.engine = "vm".into();
         c.sandbox.guests = vec!["android".into()];
-        c.sandbox.watermark = filia_config::SandboxWatermark::Onnx;
+        c.sandbox.watermark = filia_config::SandboxWatermark::Full;
         c.bundle.models = vec!["stego".into()];
         c.inspect.yara.rulesets = vec!["rules-a".into()];
         let p = plan(&c, &m, &[], &[]).unwrap();
