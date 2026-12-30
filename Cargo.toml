@@ -45,7 +45,7 @@ tempfile = "3.27.0"
 # inspection stage 1 (type identification) and 2 (containers, compressed streams, PDF)
 file-format = { version = "0.29.0", default-features = false }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz", "aes-crypto"] }
-sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
 tar = { version = "0.4.47", default-features = false }
 flate2 = "1.1.11"
 h264-reader = "0.10.0"
