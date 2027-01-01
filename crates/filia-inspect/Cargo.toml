@@ -39,6 +39,8 @@ filia-testkit.workspace = true
 serde_json.workspace = true
 # writing 7z archives in the tests
 sevenz-rust2 = { workspace = true, features = ["compress"] }
+# writing .xz streams in the tests (lzma-rust2 >= 0.27 gates XzWriter behind "encoder")
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 
 [lints]
 workspace = true
