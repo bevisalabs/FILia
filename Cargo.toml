@@ -75,3 +75,15 @@ all = { level = "warn", priority = -1 }
 lto = true
 codegen-units = 1
 strip = true
+
+# Hashing runs over bundles of several GiB (`filia bundle prepare|install`, model installs): even
+# a debug build optimises the hash crates, or a 5 GiB bundle takes a quarter of an hour. Use a
+# release build for real bundles anyway.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.md-5]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3

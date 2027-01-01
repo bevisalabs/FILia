@@ -163,7 +163,10 @@ split_rules = false             # also spread the rules of one file over the thr
 [bundle]                        # what `filia bundle prepare` adds to the installation bundle
 # Besides what the setup selects by itself (the YARA rule sets of [inspect.yara], the watermark
 # decoders of sandbox.watermark, the sandbox sub-bundles of sandbox.guests): more entries of the
-# model manifest by id (`filia bundle list`), and a manifest of your own (e.g. your own model,
-# `url = "file:model.onnx"`; "" = the one built into FILia). Not part of the result hash.
+# model manifest by id (`filia bundle list`), and manifests of your own (e.g. your own model,
+# `url = "file:model.onnx"`), whose entries are added to the list built into FILia (builtin =
+# false: only them). The bundle carries the entries it takes from them, so `filia bundle install`
+# needs no manifest. Not part of the result hash.
 models = []
-manifest = ""
+manifests = []
+builtin = true

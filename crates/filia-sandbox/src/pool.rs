@@ -182,6 +182,7 @@ pub fn run_until(
                         image: opts.image.clone(),
                         runs: Vec::new(),
                         findings: Vec::new(),
+                        artifacts: Vec::new(),
                     });
                     r.runs.extend(done.runs);
                     r.findings.extend(done.findings);

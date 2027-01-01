@@ -92,23 +92,57 @@ impl Default for Config {
 }
 
 /// `[bundle]`: the extra entries of the installation bundle (`filia bundle prepare`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bundle {
     /// Entries of the model manifest by id, in addition to the ones the setup selects by
     /// itself (the YARA rule sets of `[inspect.yara]`, the watermark decoders of
     /// `sandbox.watermark`), e.g. your own steganalysis model.
     pub models: Vec<String>,
-    /// A model manifest of your own (same format as the built-in one, e.g.
-    /// `models/m6/manifest.toml` with a local `file:` entry); `""` = the manifest built into
-    /// FILia. `filia bundle install` checks the bundle against the same manifest.
+    /// Model manifests of your own (same format as the built-in one, e.g.
+    /// `models/m6/manifest.toml` with a local `file:` entry): their entries are **added** to
+    /// the built-in list, in this order (owner decision, 1 Jan 2027). `filia bundle prepare`
+    /// puts the entries it bundles from them into the bundle (`manifest-extra.toml`), so
+    /// `filia bundle install` needs no manifest; set here on the machine that scans, the
+    /// bundle's entries must match them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub manifests: Vec<PathBuf>,
+    /// Use the list built into FILia as well (`false`: only `manifests`, the old replace).
+    #[serde(skip_serializing_if = "is_true")]
+    pub builtin: bool,
+    /// The old single manifest (before 1 Jan 2027, it *replaced* the built-in list): read as
+    /// a one-element `manifests`; `filia config check` says so.
     #[serde(skip_serializing_if = "is_no_path")]
     pub manifest: PathBuf,
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+impl Default for Bundle {
+    fn default() -> Self {
+        Self {
+            models: Vec::new(),
+            manifests: Vec::new(),
+            builtin: true,
+            manifest: PathBuf::new(),
+        }
+    }
 }
 
 impl Bundle {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// The manifest files of the setup: `manifests`, and the old `manifest` after them.
+    pub fn manifest_files(&self) -> Vec<PathBuf> {
+        let mut v = self.manifests.clone();
+        if !self.manifest.as_os_str().is_empty() && !v.contains(&self.manifest) {
+            v.push(self.manifest.clone());
+        }
+        v
     }
 }
 
@@ -707,6 +741,8 @@ pub const KEYS: &[&str] = &[
     "performance.split_rules",
     "bundle",
     "bundle.models",
+    "bundle.manifests",
+    "bundle.builtin",
     "bundle.manifest",
 ];
 
@@ -1236,6 +1272,9 @@ impl Config {
         if !self.bundle.manifest.as_os_str().is_empty() {
             self.bundle.manifest = resolve_path(&self.bundle.manifest, base);
         }
+        for p in &mut self.bundle.manifests {
+            *p = resolve_path(p, base);
+        }
     }
 
     /// Applies one `--set KEY=VALUE`. The value is TOML (`true`, `3`,
@@ -1730,6 +1769,15 @@ pub fn changed_meaning(text: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut v = Vec::new();
+    if t.get("bundle")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|b| b.contains_key("manifest"))
+    {
+        v.push(
+            "bundle.manifest is the old single manifest: it used to replace the built-in list; now it is read as bundle.manifests = [it], which adds to the built-in list (set bundle.builtin = false for the old behaviour). Rename it to bundle.manifests = [\"…\"]"
+                .to_string(),
+        );
+    }
     let inspect = t.get("inspect").and_then(toml::Value::as_table);
     if inspect.and_then(|i| i.get("enabled")).is_none() {
         v.push(

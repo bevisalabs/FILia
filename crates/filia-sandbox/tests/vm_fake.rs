@@ -67,6 +67,7 @@ case $2 in
   steganalysis) : >"$RESULT_DIR/new"
     printf '{{"models": [{{"id": "m6-v2", "status": "scored", "s_spread": -2.0, "s_local": -0.5}}]}}' >"$RESULT_DIR/analysis.json" ;;
   audio) : >"$RESULT_DIR/new"
+    printf 'FSPG\002\000\000\000\001\000\000\000\000\377' >"$RESULT_DIR/spectrogram-0.lvl"
     printf '{{"beacons": {{"carriers": [{{"hz": 19500}}], "fsk": false}}, "lsb": [], "echo": {{}}}}' >"$RESULT_DIR/analysis.json" ;;
   *) : >"$RESULT_DIR/new" ;;
 esac
@@ -361,6 +362,17 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
     r1.sort();
     assert_eq!(r1, ["audio", "open"]);
     assert!(findings(1).contains(&("FM-118".into(), filia_core::Severity::Low)));
+    // and its spectrogram, drawn here from the raw levels
+    let pics = &out
+        .iter()
+        .find(|o| o.index == 1)
+        .unwrap()
+        .report
+        .as_ref()
+        .unwrap()
+        .artifacts;
+    assert_eq!(pics.len(), 1, "{pics:?}");
+    assert!(pics[0].1.starts_with(b"\x89PNG"));
     // the archive: no analysis reads it
     assert!(!runs(2).iter().any(|t| vm::is_analysis(t)));
     // the models folder reaches the model tools, and their own time limits stay

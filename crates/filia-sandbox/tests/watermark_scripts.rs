@@ -383,6 +383,6 @@ fn audio_one_takes_out_every_audio_stream_of_a_video() {
         wav[0]["args"]
             .as_str()
             .unwrap()
-            .ends_with("--max-seconds 600 --compact")
+            .ends_with("--max-seconds 600 --compact --levels spectrogram-0.lvl")
     );
 }

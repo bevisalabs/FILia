@@ -1035,6 +1035,68 @@ fn audio_stream_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>
     }
 }
 
+/// The spectrograms of an audio run (`spectrogram-N.lvl` in its result folder: `FSPG`, width,
+/// height, one level byte per pixel, as `filia-audio-analyze --levels` writes them in the VM),
+/// drawn here as PNG: only raw numbers leave the guest, never an image file (PIXEL-STAGE: what
+/// crosses back is checked numbers). A file of the wrong size or dimensions is left out.
+pub fn spectrograms(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for n in 0..16 {
+        let p = dir.join(format!("spectrogram-{n}.lvl"));
+        let mut b = Vec::new();
+        if fs::File::open(&p)
+            .and_then(|f| f.take(1 << 20).read_to_end(&mut b))
+            .is_err()
+        {
+            continue;
+        }
+        if let Some(png) = spectrogram_png(&b) {
+            out.push((format!("audio-spectrogram-{n}.png"), png));
+        }
+    }
+    out
+}
+
+/// A levels file as PNG (black → blue → red → yellow → white, as filia-audio draws it).
+pub fn spectrogram_png(b: &[u8]) -> Option<Vec<u8>> {
+    if b.len() < 12 || &b[..4] != b"FSPG" {
+        return None;
+    }
+    let w = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
+    let h = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
+    if w == 0 || h == 0 || w > 1600 || h > 1024 || b.len() != 12 + w * h {
+        return None;
+    }
+    let stops: [(f32, [f32; 3]); 5] = [
+        (0.0, [0.0, 0.0, 0.0]),
+        (0.25, [0.0, 0.0, 0.6]),
+        (0.5, [0.8, 0.0, 0.2]),
+        (0.75, [1.0, 0.8, 0.0]),
+        (1.0, [1.0, 1.0, 1.0]),
+    ];
+    let colour = |v: u8| -> [u8; 3] {
+        let v = f32::from(v) / 255.0;
+        for s in stops.windows(2) {
+            let ((a, ca), (z, cz)) = (s[0], s[1]);
+            if v <= z {
+                let t = (v - a) / (z - a);
+                return [0, 1, 2].map(|i| ((ca[i] + t * (cz[i] - ca[i])) * 255.0) as u8);
+            }
+        }
+        [255, 255, 255]
+    };
+    let img: Vec<u8> = b[12..].iter().flat_map(|&v| colour(v)).collect();
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().ok()?;
+        wr.write_image_data(&img).ok()?;
+    }
+    Some(out)
+}
+
 /// The union of a program's baselines over every type (`TOOL-*.items` in the baseline folder):
 /// the fallback for a type without one of its own.
 pub fn tool_baseline(baselines: &Path, tool: &str) -> std::collections::HashSet<String> {
@@ -1353,9 +1415,9 @@ fn env_of<'a>(s: &'a SinkSpec, k: &str) -> &'a str {
         .map_or("", |(_, v)| v.as_str())
 }
 
-/// The result of one job.
+/// The result of one job: its run, findings and pictures.
 enum JobResult {
-    Done(Run, Vec<Finding>),
+    Done(Run, Vec<Finding>, Vec<(String, Vec<u8>)>),
     Failed(String),
 }
 
@@ -1391,7 +1453,15 @@ fn run_linux(job: &Job, path: &Path, slot: u32, dir: &Path, opts: &VmOptions) ->
             tail(&log)
         )),
         Ok(_) => match linux_result(dir, &job.tool, &job.typ, &baseline_dir(opts)) {
-            Ok((run, f)) => JobResult::Done(run, f),
+            Ok((run, f)) => JobResult::Done(
+                run,
+                f,
+                if job.tool == "audio" {
+                    spectrograms(dir)
+                } else {
+                    Vec::new()
+                },
+            ),
             Err(e) => JobResult::Failed(format!("run-one.sh left no result: {e}")),
         },
     }
@@ -1420,7 +1490,7 @@ fn run_android(path: &Path, dir: &Path, opts: &VmOptions, sink: &SinkSpec) -> Jo
         Err(e) => JobResult::Failed(format!("cannot run android-run.sh: {e}")),
         Ok(s) if s.code() == Some(0) || s.code() == Some(3) => {
             match android_result(&out, t.elapsed().as_secs_f64(), s.code() == Some(3)) {
-                Ok((run, f)) => JobResult::Done(run, f),
+                Ok((run, f)) => JobResult::Done(run, f, Vec::new()),
                 Err(e) => JobResult::Failed(format!("android-run.sh left no result: {e}")),
             }
         }
@@ -1620,6 +1690,7 @@ pub fn run_until(
         left: usize,
         started: usize,
         runs: Vec<Run>,
+        artifacts: Vec<(String, Vec<u8>)>,
         findings: Vec<Finding>,
         errors: Vec<String>,
         emitted: bool,
@@ -1630,6 +1701,7 @@ pub fn run_until(
             left: j.len(),
             started: 0,
             runs: Vec::new(),
+            artifacts: Vec::new(),
             findings: Vec::new(),
             errors: Vec::new(),
             emitted: false,
@@ -1660,6 +1732,7 @@ pub fn run_until(
             image: opts.describe(),
             runs: st.runs.clone(),
             findings: st.findings.clone(),
+            artifacts: st.artifacts.clone(),
         });
         Outcome {
             index: i,
@@ -1723,9 +1796,10 @@ pub fn run_until(
             let st = &mut files[job.file];
             st.left -= 1;
             match r {
-                JobResult::Done(run, f) => {
+                JobResult::Done(run, f, pics) => {
                     st.runs.push(run);
                     st.findings.extend(f);
+                    st.artifacts.extend(pics);
                 }
                 JobResult::Failed(e) => {
                     st.findings.push(note(
@@ -2509,5 +2583,31 @@ mod tests {
         for r in ["FM-115", "FM-116", "FM-117", "FM-118"] {
             assert!(crate::is_rule(r));
         }
+    }
+
+    #[test]
+    fn spectrogram_levels_become_a_png_drawn_here() {
+        let (w, h) = (3usize, 2usize);
+        let mut b = b"FSPG".to_vec();
+        b.extend_from_slice(&(w as u32).to_le_bytes());
+        b.extend_from_slice(&(h as u32).to_le_bytes());
+        b.extend_from_slice(&[0, 64, 128, 192, 255, 10]);
+        let png = spectrogram_png(&b).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        // wrong magic, size or dimensions: left out
+        assert!(spectrogram_png(&b[..17]).is_none());
+        let mut bad = b.clone();
+        bad[0] = b'X';
+        assert!(spectrogram_png(&bad).is_none());
+        let mut huge = b"FSPG".to_vec();
+        huge.extend_from_slice(&100_000u32.to_le_bytes());
+        huge.extend_from_slice(&1u32.to_le_bytes());
+        assert!(spectrogram_png(&huge).is_none());
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("spectrogram-1.lvl"), &b).unwrap();
+        fs::write(t.path().join("spectrogram-2.lvl"), b"junk").unwrap();
+        let pics = spectrograms(t.path());
+        assert_eq!(pics.len(), 1);
+        assert_eq!(pics[0].0, "audio-spectrogram-1.png");
     }
 }

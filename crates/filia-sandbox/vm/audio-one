@@ -6,7 +6,8 @@
 # taken out one by one with ffmpeg (the samples copied where the codec is PCM, else decoded to
 # PCM WAV: 24-bit for lossless codecs with more than 16 bits, else 16-bit), at most MAX seconds
 # each, and analysed with its description (index, codec, language, handler, duration); the WAV
-# is deleted right after. At most 16 streams. Output: one JSON line per stream, after a line
+# is deleted right after; the spectrogram's raw levels stay (spectrogram-N.lvl, N counting the
+# audio streams from 0; the host draws the PNG). At most 16 streams. Output: one JSON line per stream, after a line
 # {"tool": "audio-streams", "streams": N}; a stream that does not come out gives
 # {"tool": "audio-streams", "stream": I, "status": "extract-failed", "rc": RC}. No network
 # (the VM's card leads only to the sink); a crash of ffmpeg is the sensor's to see.
@@ -14,7 +15,7 @@ set -u
 F=$1; T=$2; MAX=600
 A=${FILIA_AUDIO_ANALYZE:-/opt/filia/filia-audio-analyze}   # (tests: a stand-in)
 case $T in
-  wav|rf64|aif|aiff|aifc|mp3|mp2|flac|ogg|oga|opus|m4a|aac) exec "$A" "$F" --max-seconds "$MAX" --compact ;;
+  wav|rf64|aif|aiff|aifc|mp3|mp2|flac|ogg|oga|opus|m4a|aac) exec "$A" "$F" --max-seconds "$MAX" --compact --levels spectrogram-0.lvl ;;
 esac
 n=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$F" 2>/dev/null | grep -c '^[0-9]') || n=0
 echo "{\"tool\": \"audio-streams\", \"streams\": $n}"
@@ -34,7 +35,7 @@ while [ "$i" -lt "$n" ] && [ "$i" -lt 16 ]; do
     -c:a "$enc" -f wav -y "stream-$i.wav" 2>/dev/null
   rc=$?
   if [ "$rc" = 0 ] && [ -s "stream-$i.wav" ]; then
-    "$A" "stream-$i.wav" --max-seconds "$MAX" --compact --stream "stream-$i.txt"
+    "$A" "stream-$i.wav" --max-seconds "$MAX" --compact --stream "stream-$i.txt" --levels "spectrogram-$i.lvl"
   else
     echo "{\"tool\": \"audio-streams\", \"stream\": $i, \"status\": \"extract-failed\", \"rc\": $rc}"
   fi

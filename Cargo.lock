@@ -1468,6 +1468,7 @@ name = "filia-sandbox"
 version = "0.2.0"
 dependencies = [
  "filia-core",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

@@ -8,7 +8,9 @@
 //! layout) into DIR. It never guesses passwords. `--compact` prints the JSON on one line;
 //! `--stream META` names the audio track of a video it came from (ffprobe's key=value lines,
 //! as the sandbox's `audio-one` writes them): the JSON gets a "stream" object, and for a lossy
-//! codec the LSB statistics are left out (they say nothing on decoded lossy audio). Exit 0 on success, 2 on
+//! codec the LSB statistics are left out (they say nothing on decoded lossy audio).
+//! `--levels OUT` writes the spectrogram as raw levels (`FSPG`, width, height, one byte per
+//! pixel): what the sandbox hands back, the host draws the PNG. Exit 0 on success, 2 on
 //! usage errors, 1 if the file does not decode.
 
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let mut file = None;
     let mut png = None;
+    let mut levels_out: Option<PathBuf> = None;
     let mut extract: Option<PathBuf> = None;
     let mut max = 600.0;
     let mut compact = false;
@@ -24,6 +27,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--png") => png = args.next().map(PathBuf::from),
+            Some("--levels") => levels_out = args.next().map(PathBuf::from),
             Some("--extract-to") => extract = args.next().map(PathBuf::from),
             Some("--compact") => compact = true,
             Some("--stream") => {
@@ -83,6 +87,17 @@ fn main() {
     });
     if lossy {
         report.lsb.clear();
+    }
+    if let Some(p) = levels_out {
+        match filia_audio::spectrogram::levels(&decoded.mono()) {
+            Ok((w, h, l)) => {
+                if let Err(e) = std::fs::write(&p, filia_audio::spectrogram::levels_file(w, h, &l))
+                {
+                    eprintln!("spectrogram levels not written: {e}");
+                }
+            }
+            Err(e) => eprintln!("spectrogram not made: {e}"),
+        }
     }
     if let Some(p) = png {
         match filia_audio::spectrogram::png(&decoded.mono()) {

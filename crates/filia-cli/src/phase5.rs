@@ -28,6 +28,8 @@ pub struct Opened {
     pub opened: bool,
     /// Each program run on it, with its findings' rule ids.
     pub runs: Vec<filia_core::SandboxRun>,
+    /// Pictures made of it (PNG, drawn on the host), by name.
+    pub artifacts: Vec<(String, Vec<u8>)>,
 }
 
 /// Opens files in the sandbox. One call per scan, with every selected file.
@@ -253,6 +255,7 @@ pub fn select(report: &ScanReport, s: &Sandbox, ctx: &Context) -> (u64, Vec<Sand
             reason,
             outcome: String::new(),
             runs: Vec::new(),
+            artifacts: Vec::new(),
         })
         .collect();
     (matched, files)
@@ -328,6 +331,15 @@ pub fn run(
             for f in files.iter_mut().filter(|f| f.outcome.is_empty()) {
                 if let Some(o) = by_file.get(&f.file) {
                     f.runs = o.runs.clone();
+                    f.artifacts = o
+                        .artifacts
+                        .iter()
+                        .map(|(name, png)| filia_core::SandboxArtifact {
+                            name: name.clone(),
+                            path: String::new(),
+                            bytes: png.clone(),
+                        })
+                        .collect();
                 }
                 f.outcome = match by_file.get(&f.file) {
                     Some(o) if o.opened => {
@@ -687,6 +699,7 @@ mod tests {
                     errors: Vec::new(),
                     opened: true,
                     runs: Vec::new(),
+                    artifacts: Vec::new(),
                 };
                 done(&o);
                 out.push(o);

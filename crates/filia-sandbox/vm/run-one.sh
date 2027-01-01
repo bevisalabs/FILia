@@ -58,7 +58,8 @@
 #                      With TOOL=watermark, steganalysis or audio also
 #                      "analysis.json": the checked report of wm-report.py,
 #                      stego-report.py or audio-report.py (`filia scan` makes
-#                      findings FM-115 … FM-118 of it).
+#                      findings FM-115 … FM-118 of it); with TOOL=audio also
+#                      the spectrograms' raw levels, spectrogram-N.lvl.
 #   OUTDIR=DIR         also unpack the results (the extraction folder) there
 #   SINK=shared|own    with NET=1: the shared sink of sink-pool.sh (default
 #                      when it runs), or a sink VM of this run's own (the
@@ -413,6 +414,23 @@ if [ "$TOOL" = audio ]; then
 fi
 echo "== results (tar listing, read in the parser jail)"
 parse_jail --ro-bind "$W/results.raw" /r.tar -- /usr/bin/tar -tvf /r.tar 2>&1 | head -20 | cat -v
+# the audio analysis' spectrograms: raw levels (FSPG, width, height, bytes), never an image;
+# only regular files of that name, at most 1 MiB each, 16 of them; the host draws the PNG
+if [ "$TOOL" = audio ] && [ -n "${RESULT_DIR:-}" ]; then
+  mkdir -p "$W/spec"
+  parse_jail --ro-bind "$W/results.raw" /r.tar --bind "$W/spec" /out -- \
+    /usr/bin/tar -xf /r.tar -C /out --no-same-owner --no-same-permissions --wildcards \
+    --no-wildcards-match-slash 'out/spectrogram-*.lvl' 2>/dev/null || true
+  n=0
+  for f in "$W"/spec/out/spectrogram-*.lvl; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    b=$(basename "$f")
+    case $b in spectrogram-[0-9].lvl|spectrogram-[0-9][0-9].lvl) ;; *) continue ;; esac
+    [ "$(stat -c %s "$f")" -le 1048576 ] || continue
+    [ "$n" -lt 16 ] || break
+    cp "$f" "$RESULT_DIR/$b"; n=$((n + 1))
+  done
+fi
 if [ -n "${OUTDIR:-}" ]; then
   mkdir -p "$OUTDIR"
   parse_jail --ro-bind "$W/results.raw" /r.tar --bind "$OUTDIR" /out -- \

@@ -113,7 +113,7 @@ struct Cfg {
 }
 
 #[derive(clap::Args)]
-struct OpenArgs {
+pub struct OpenArgs {
     /// Archives or PDFs to open.
     #[arg(required = true)]
     files: Vec<PathBuf>,
@@ -587,6 +587,11 @@ impl phase5::Runner for SandboxRunner {
                 errors: o.errors.iter().map(|e| filia_sandbox::safe(e)).collect(),
                 opened: o.report.is_some(),
                 runs: o.report.as_ref().map(runs_of).unwrap_or_default(),
+                artifacts: o
+                    .report
+                    .as_ref()
+                    .map(|r| r.artifacts.clone())
+                    .unwrap_or_default(),
             }
         };
         let outcomes = match &self.inner {
@@ -656,9 +661,13 @@ pub fn sandbox(args: SandboxArgs) -> Result<()> {
         SandboxCommand::Activate(_) => {
             "scan (it activates Android after a reboot by itself; `filia bundle install` does it after installing)"
         }
-        SandboxCommand::Baseline(_) => "bundle install (it learns the baselines)",
+        SandboxCommand::Baseline(_) => {
+            "bundle baseline [--android DIR] (bundle install learns them by itself)"
+        }
         SandboxCommand::Scripts(_) => "bundle scripts",
+        SandboxCommand::Open(a) if !a.command.is_empty() => "dev sandbox-run FILE… -- COMMAND",
         SandboxCommand::Open(_) => "scan FILE (with [sandbox] enabled = true in the setup)",
+        SandboxCommand::Run(r) if r.dry_run => "scan --update RESULT --dry-run",
         SandboxCommand::Run(_) => {
             "scan --update RESULT (with [sandbox] enabled = true in the setup)"
         }
@@ -1007,36 +1016,46 @@ fn activate(a: ActivateArgs) -> Result<()> {
 }
 
 fn baseline(a: BaselineArgs) -> Result<()> {
-    use std::ffi::OsStr;
     let s = settings(&a.cfg)?.sandbox;
-    let (data, scripts) = setup_paths(&s)?;
-    let inst = filia_sandbox::bundles::installed(&data, &ram_folder());
-    let linux = linux_bundle(&s, &inst).map_err(anyhow::Error::msg)?;
-    let repeat = a.repeat.max(1).to_string();
-    if let Some(samples) = &a.android {
-        let android = newest_android(&data, None)?;
-        let samples = match samples {
-            None => data.join("android-samples"),
-            Some(d) => std::path::absolute(d)?,
-        };
-        let ram = ram_folder();
-        let bl = data.join("android-baseline");
-        return finished(
-            "android-relearn.sh",
-            filia_sandbox::vm::foreground(
-                &scripts.join("android-spike/android-relearn.sh"),
-                &[samples.as_os_str(), OsStr::new(&repeat)],
-                &[
-                    ("FILIA_ANDROID", android.dir.as_os_str()),
-                    ("FILIA_ANDROID_VB", ram.as_os_str()),
-                    ("SINK_VERSION", OsStr::new(&linux.version)),
-                    ("IMG", linux.dir.as_os_str()),
-                    ("ANDROID_BASELINE", bl.as_os_str()),
-                ],
-            )?,
-        );
+    match &a.android {
+        Some(dir) => learn_android_baseline(&s, dir.as_deref(), a.repeat),
+        None => learn_baseline(&s, a.repeat),
     }
-    learn_baseline(&s, a.repeat)
+}
+
+/// The phone's baselines (`android-relearn.sh`) from the benign files in `samples` (default
+/// `android-samples` in the data folder), for the activated snapshot.
+pub fn learn_android_baseline(
+    s: &filia_config::Sandbox,
+    samples: Option<&std::path::Path>,
+    repeat: u32,
+) -> Result<()> {
+    use std::ffi::OsStr;
+    let (data, scripts) = setup_paths(s)?;
+    let inst = filia_sandbox::bundles::installed(&data, &ram_folder());
+    let linux = linux_bundle(s, &inst).map_err(anyhow::Error::msg)?;
+    let android = newest_android(&data, None)?;
+    let samples = match samples {
+        None => data.join("android-samples"),
+        Some(d) => std::path::absolute(d)?,
+    };
+    let repeat = repeat.max(1).to_string();
+    let ram = ram_folder();
+    let bl = data.join("android-baseline");
+    finished(
+        "android-relearn.sh",
+        filia_sandbox::vm::foreground(
+            &scripts.join("android-spike/android-relearn.sh"),
+            &[samples.as_os_str(), OsStr::new(&repeat)],
+            &[
+                ("FILIA_ANDROID", android.dir.as_os_str()),
+                ("FILIA_ANDROID_VB", ram.as_os_str()),
+                ("SINK_VERSION", OsStr::new(&linux.version)),
+                ("IMG", linux.dir.as_os_str()),
+                ("ANDROID_BASELINE", bl.as_os_str()),
+            ],
+        )?,
+    )
 }
 
 /// The Linux baseline (`vm/baseline.sh`): what each program always does on harmless files, for
@@ -1318,7 +1337,9 @@ fn sub_bundles(s: &filia_config::Sandbox) {
     }
 }
 
-fn open(a: OpenArgs) -> Result<()> {
+/// `filia dev sandbox-run FILE… [-- COMMAND]` (and the old `sandbox open`): the files opened
+/// with the setup's sandbox, or with a program of your own in the container image.
+pub fn open(a: OpenArgs) -> Result<()> {
     let s = settings(&a.cfg)?.sandbox;
     let outcomes = if s.engine == "vm" {
         if !a.command.is_empty() {

@@ -497,6 +497,10 @@ pub struct Report {
     pub image: String,
     pub runs: Vec<Run>,
     pub findings: Vec<Finding>,
+    /// Pictures made of the file, drawn on the host from the guest's raw numbers (PNG), by
+    /// name: the audio analysis' spectrograms.
+    #[serde(skip)]
+    pub artifacts: Vec<(String, Vec<u8>)>,
 }
 
 impl Report {
@@ -636,6 +640,7 @@ pub fn open(path: &Path, opts: &Options) -> io::Result<Report> {
         image: opts.image.clone(),
         runs: Vec::new(),
         findings: Vec::new(),
+        artifacts: Vec::new(),
     };
     let first = first_extractor(&tools);
     for (i, tool) in tools.iter().enumerate() {

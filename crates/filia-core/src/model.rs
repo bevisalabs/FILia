@@ -678,6 +678,23 @@ pub struct SandboxFile {
     /// FILia versions and when the phase did not run).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<SandboxRun>,
+    /// Pictures the sandbox made of it (the audio analysis' spectrograms), drawn on the host
+    /// from raw numbers; kept next to the result file (`RESULT.d/`, `path`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<SandboxArtifact>,
+}
+
+/// One picture of phase 5, e.g. `audio-spectrogram-0.png` (the first audio stream).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxArtifact {
+    pub name: String,
+    /// Where it was written, relative to the result file's folder (`r.filia.d/…`); empty
+    /// when the result went to standard output (not kept).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The PNG, until it is written (never part of the result itself).
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
 }
 
 /// One program run of phase 5 on one file.
