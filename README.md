@@ -343,14 +343,14 @@ hidden from the help, print which new command to use, and then do what they did.
 
 | Old | New |
 |---|---|
-| `filia inspect PATH…` | `filia scan PATH…` (static checks on by default; with a setup: its `[inspect]`) |
+| `filia inspect PATH…` | `filia scan PATH…` (static checks on by default; with a setup: its `[inspect]`); `inspect --json` → `scan --json-lines` (the same lines, no result file unless `-o`) |
 | `filia check FILE [--no-sandbox]` | `filia scan FILE` (the sandbox as the setup says) |
 | `filia scan` with a duplicates-only setup or `--set inspect.enabled=false` | unchanged; or `filia index` |
 | `filia sandbox build` | `filia bundle prepare` |
-| `filia sandbox install`, `activate`, `baseline` | `filia bundle install` (installs, learns the baselines, activates Android; after a reboot the first scan that needs Android activates it) |
+| `filia sandbox install`, `activate`, `baseline [--android DIR]` | `filia bundle install` (installs, learns the baselines, activates Android; after a reboot the first scan that needs Android activates it); again later: `filia bundle baseline [--android DIR]` |
 | `filia sandbox check` | `filia bundle check` |
-| `filia sandbox open FILE…`, `filia sandbox run RESULT` | `filia scan FILE` / `filia scan --update RESULT` with `[sandbox] enabled = true` |
-| `filia sandbox scripts`, `clean` | `filia bundle scripts`, `filia bundle clean` |
+| `filia sandbox open FILE…`, `filia sandbox run RESULT` | `filia scan FILE` / `filia scan --update RESULT` with `[sandbox] enabled = true`; `sandbox open -- COMMAND` → `filia dev sandbox-run FILE… -- COMMAND`; `sandbox run --dry-run` → `filia scan --update RESULT --dry-run` |
+| `filia sandbox scripts`, `clean` | `filia bundle scripts`, `filia bundle clean` (`--models [IDS]`: remove installed models) |
 | `filia models list`, `bundle`, `install` | `filia bundle list`, `filia bundle prepare`, `filia bundle install` |
 | `filia bench`, `filia features` | `filia dev bench`, `filia dev features` (developer tools, hidden) |
 
@@ -460,11 +460,25 @@ company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gat
 An entry of your own manifest may name a file next to the manifest instead of a URL
 (`url = "file:model.onnx"`; `filia bundle fill MANIFEST` writes its `sha256` and `bytes`): it is
 bundled without network, checked the same way.
-`[bundle] manifest = "FILE"` (or `--manifest FILE`) uses your own list instead of the one built
-into FILia (same format as [crates/filia-models/models.toml](crates/filia-models/models.toml));
-`bundle install` needs the same manifest and refuses another, so scans trust only what was
-checked at install time. Models live in `models` in FILia's data folder, or `--models DIR` /
-`$FILIA_MODELS`.
+**Manifests of your own add to the built-in list** (owner decision, 1 Jan 2027):
+`[bundle] manifests = ["FILE", …]` (or `--manifest FILE`, repeatable; same format as
+[crates/filia-models/models.toml](crates/filia-models/models.toml)) come after the built-in
+entries; `[bundle] builtin = false` (or `--no-builtin`) leaves the built-in list out, as the old
+single `manifest` key did (which is now read as a one-element `manifests`; `config check` says
+so). Every entry records its **origin**: `builtin`, or the manifest file with its SHA-256. The
+same id twice with the same content is one entry; with other content it is an error naming both
+origins; a `file:` path is relative to the manifest that lists it. `bundle prepare` writes the
+entries of your own that it bundles into `manifest-extra.toml` inside the bundle (covered by
+`SHA256SUMS`, with the FILia version), so **`bundle install` needs no manifest**: built-in
+entries are checked against the list compiled into it, the others against that verified
+`manifest-extra.toml`, whose licences it shows with their origin and asks you to confirm
+(`--accept-extra` for scripts). With `[bundle] manifests` (or `--manifest`) on the machine that
+scans, the bundle's own entries must match them (strict). The installed list (`installed.toml`)
+keeps each origin; a later bundle adds to it, `filia bundle clean --models [IDS]` removes
+entries; `filia bundle list` and `bundle check` show the origin. Models live in `models` in
+FILia's data folder, or `--models DIR` / `$FILIA_MODELS`. Use a release build for real bundles
+(`cargo build --release`): a debug build hashes a bundle of several GiB far more slowly (the
+hashing crates are optimised in debug builds too, but the rest is not).
 
 The bundle is one tar, `filia-bundle-V.tar`, with one hash list (`SHA256SUMS`) over its parts
 (the models, `filia-sandbox-vm-V.tar`, `filia-sandbox-android-V.tar`); `prepare` prints the
@@ -478,7 +492,7 @@ file inside it; a match is finding FM-080. Without installed rule sets nothing c
 setting is `[inspect.yara]`: `enabled` (default `true`) and `rulesets` (installed ids to use;
 `[]` = every installed one; a named set that is missing or changed stops the scan before it
 starts). The engine is the cargo feature `yara` (on by default). The built-in manifest lists no
-YARA rule set yet; use your own manifest (`[bundle] manifest`).
+YARA rule set yet; use your own manifest (`[bundle] manifests`).
 
 #### Quick start: watermark detectors
 
@@ -512,7 +526,7 @@ the template in [models/m6/](models/m6/), and run it in the sandbox VM only when
 cp -r models/m6 ~/m6 && cp /path/to/model.onnx ~/m6/        # the template and your model
 filia bundle fill ~/m6/manifest.toml                         # fills in sha256 and bytes
 filia bundle prepare --skip-sandbox --manifest ~/m6/manifest.toml --types steganalysis --out m6
-filia bundle install m6/filia-bundle-V.tar --manifest ~/m6/manifest.toml   # analysis host, offline
+filia bundle install m6/filia-bundle-V.tar     # analysis host, offline: the entry travels in the bundle
 VERSION=<v> CPUS=2 UIDSLOT=2000 "$(filia bundle scripts)/vm/stego-batch.sh" ~/Pictures/test /tmp/m6-out
 sort -t, -k12 -g -r /tmp/m6-out/summary.csv | head            # already sorted: highest S_local first
 ```
@@ -576,13 +590,16 @@ the selected files it reads, besides the programs:
 | Analysis | On | Needs | Finding |
 |---|---|---|---|
 | `watermark` | photos, videos | `watermark = "onnx"` or `"full"`, installed watermark decoders | FM-115 (info): scheme, rating and payload bits of a mark whose check passed |
-| `steganalysis` | JPEGs | the watermark runtime, an installed steganalysis model (FILia's own M6 as a local entry: `[bundle] manifest`) | FM-116, at most low, "experimental, uncalibrated"; S_spread, S_local, method guess and heatmap kept in the result |
+| `steganalysis` | JPEGs | the watermark runtime, an installed steganalysis model (FILia's own M6 as a local entry: `[bundle] manifests`) | FM-116, at most low, "experimental, uncalibrated"; S_spread, S_local, method guess and heatmap kept in the result |
 | `audio` | WAV, AIFF, MP3, FLAC, Ogg, Opus, M4A, AAC, and **every audio stream of a video** (MP4/MOV/3GP, MKV/WebM, AVI, MPEG-TS, FLV, WMV, Ogg video), each taken out with ffmpeg in the VM | an image bundled since 26 Dec 2026 (the analyser is built into it) | FM-117 (DeepSound payload: medium; LSB: low, not on lossy codecs; echo: info), FM-118 (beacons: low, infrasound: info; privacy); for a video the finding names the stream (index, codec, language) |
 
 `filia bundle prepare` puts in what they need, `filia bundle check` says which can run; one named
 in the setup that cannot run is a warning in the scan, `"auto"` just leaves it out. The reports
 come back through the parser jail (`wm-report.py`, `stego-report.py`, `audio-report.py`) and are
-checked again in Rust before they become findings.
+checked again in Rust before they become findings. The audio analysis' **spectrogram** of each
+file or stream leaves the VM only as raw levels (numbers, never an image file); the host draws the
+PNG and keeps it next to the result (`RESULT.filia.d/<file id>-audio-spectrogram-N.png`, its path in
+the file's sandbox record of the result).
 
 Once per analysis host (engine `"vm"`; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) has the
 prerequisites and every step):

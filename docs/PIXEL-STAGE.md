@@ -66,14 +66,14 @@ have it, the model card: see the comment in the manifest), then:
 ```sh
 filia bundle fill manifest.toml                     # sha256 and bytes of model.onnx into the manifest
 filia bundle prepare --skip-sandbox --manifest manifest.toml --types steganalysis --out m6
-filia bundle install m6/filia-bundle-V.tar --manifest manifest.toml   # analysis host, offline
+filia bundle install m6/filia-bundle-V.tar          # analysis host, offline (the entry travels in the bundle)
 filia bundle list --manifest manifest.toml          # m6-v2  steganalysis … installed
 ```
 
 `url = "file:model.onnx"` is a path relative to the manifest (no `..`, no absolute path). Such an
 entry needs no network, also in a FILia built without the download client; it is checked by
 SHA-256 and size and its licence is shown and accepted exactly like a download's. A different
-`model.onnx` (a later epoch) is refused until you run `filia bundle fill` again. (`[bundle] manifest` and `[bundle] models` in
+`model.onnx` (a later epoch) is refused until you run `filia bundle fill` again. (`[bundle] manifests` and `[bundle] models` in
 the setup put it into every `filia bundle prepare` without these flags.)
 
 **2. The image.** The tool is part of the Linux sub-bundle's Python runtime (`[sandbox] watermark =
@@ -157,8 +157,10 @@ language and handler; owner, 26 Dec 2026; the
 FM-118 tracking signals). Their reports pass the parser jail and are checked again in Rust;
 `"auto"` takes every analysis the installed image and models can run. A video without audio is
 said in the run ("no audio stream"), not a finding; a stream ffmpeg cannot take out is a note, and
-an ffmpeg crash the sandbox's own crash finding. Still open: the spectrogram as an artifact of the result (the result format keeps no images yet),
-calibrated thresholds.
+an ffmpeg crash the sandbox's own crash finding. The spectrogram of each file or stream leaves the VM as raw
+levels only (`--levels`: `FSPG`, width, height, one byte per pixel; run-one.sh takes nothing else
+from the results tar); the host draws the PNG and the scan keeps it next to the result
+(`RESULT.filia.d/`, its path in the file's sandbox record). Still open: calibrated thresholds.
 
 ## The target design (as decided)
 
