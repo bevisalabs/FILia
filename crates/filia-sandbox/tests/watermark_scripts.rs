@@ -386,3 +386,49 @@ fn audio_one_takes_out_every_audio_stream_of_a_video() {
             .ends_with("--max-seconds 600 --compact --levels spectrogram-0.lvl")
     );
 }
+
+/// The recorded output of a real run (wm-detect in the a27 image, 1 Jan 2027) on
+/// tests/watermark/trustmark-q-filia.png, marked by make_trustmark.py with TrustMark's own encoder
+/// (text "FILia"): wm-report.py checks it, and the VM result becomes FM-115 with the payload.
+#[test]
+fn a_recorded_trustmark_detection_is_fm_115() {
+    let Some(py) = python() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/watermark/wm-detect-trustmark-q.jsonl");
+    let (items, json) = (dir.path().join("items"), dir.path().join("analysis.json"));
+    let o = Command::new(py)
+        .arg("-I")
+        .arg(vm("wm-report.py"))
+        .arg(&fixture)
+        .arg(&items)
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let items = std::fs::read_to_string(&items).unwrap();
+    assert_eq!(items, "watermark-detected trustmark-decoder-q\n");
+    // the result folder as run-one.sh leaves it
+    let r = dir.path().join("result");
+    std::fs::create_dir(&r).unwrap();
+    std::fs::write(r.join("new"), &items).unwrap();
+    std::fs::write(r.join("items"), &items).unwrap();
+    std::fs::copy(&json, r.join("analysis.json")).unwrap();
+    std::fs::write(
+        r.join("status"),
+        "complete 1\nprogram_exit 0\nwall 21.0\nbaseline no\nknown 0\ntool watermark\n",
+    )
+    .unwrap();
+    let (_, f) =
+        filia_sandbox::vm::linux_result(&r, "watermark", "png", Path::new("/nonexistent")).unwrap();
+    let wm: Vec<_> = f.iter().filter(|x| x.rule == "FM-115").collect();
+    assert_eq!(wm.len(), 1, "{f:?}");
+    assert!(
+        wm[0].detail.contains("trustmark-decoder-q"),
+        "{}",
+        wm[0].detail
+    );
+    assert!(wm[0].detail.contains("text: FILia"), "{}", wm[0].detail);
+    // the other four detectors found nothing, and an analysis without a baseline adds no note
+    assert_eq!(f.len(), 1, "{f:?}");
+}

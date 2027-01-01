@@ -614,7 +614,10 @@ pub fn linux_result(
             .cloned()
             .collect();
         let mut f = findings_of(tool, tool, &rest, &linux_class, "in the VM, ");
-        f.push(note(
+        // the analyses read the file with their own decoders; baseline.sh learns the viewers,
+        // so only the items no baseline removes count for them, without a note
+        if !is_analysis(tool) {
+            f.push(note(
             tool,
             "FM-113",
             "sandbox:no-baseline",
@@ -626,13 +629,17 @@ pub fn linux_result(
                 new.len()
             ),
         ));
+        }
         f
     } else {
         // without any baseline of the program every item is shown, also what it always does:
         // only the items no baseline removes make findings, the rest is a note
         let hard: Vec<String> = new.iter().filter(|i| never(i)).cloned().collect();
         let mut f = findings_of(tool, tool, &hard, &linux_class, "in the VM, ");
-        f.push(note(
+        // the analyses read the file with their own decoders; baseline.sh learns the viewers,
+        // so only the items no baseline removes count for them, without a note
+        if !is_analysis(tool) {
+            f.push(note(
             tool,
             "FM-113",
             "sandbox:no-baseline",
@@ -642,6 +649,7 @@ pub fn linux_result(
                 new.len() - hard.len()
             ),
         ));
+        }
         f
     };
     if is_analysis(tool) {
