@@ -502,7 +502,7 @@ fn prepare(a: PrepareArgs) -> Result<()> {
             install: false,
             at: at.clone(),
             part: true,
-            merged: Some(m.clone()),
+            merged: Some(Box::new(m.clone())),
         })?;
         parts.push((MODELS_TAR.to_string(), tar));
         // the entries of your own: their list goes along, so install needs no manifest

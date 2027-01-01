@@ -131,7 +131,7 @@ pub(crate) struct BundleArgs {
     /// The list to bundle from, already merged (`filia bundle prepare`: the built-in list and
     /// the manifests of the setup); `None`: `--manifest` or the built-in list.
     #[arg(skip)]
-    pub(crate) merged: Option<Manifest>,
+    pub(crate) merged: Option<Box<Manifest>>,
 }
 
 #[derive(clap::Args)]
@@ -398,7 +398,7 @@ const NO_DOWNLOAD: &str = "this FILia was built without the download client (fea
 
 pub(crate) fn bundle(mut a: BundleArgs) -> Result<()> {
     let m = match a.merged.take() {
-        Some(m) => m,
+        Some(m) => *m,
         None => a.at.manifest()?,
     };
     if m.models.is_empty() {
