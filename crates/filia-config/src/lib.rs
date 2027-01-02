@@ -698,6 +698,9 @@ pub struct Performance {
     /// snapshot kept on disk is restored after a reboot when it still fits. The baselines stay
     /// either way (they belong to the image and the machine, not to a snapshot).
     pub sandbox_phone_snapshot: String,
+    /// VM sandbox: phones (Android runs) at the same time; 0 = as RAM and CPUs allow (half of
+    /// each for the phones, 4.5 GiB and 4 CPUs per phone), at most 3.
+    pub sandbox_phones: usize,
 }
 
 impl Default for Performance {
@@ -708,6 +711,7 @@ impl Default for Performance {
             sandbox_warmup: true,
             sandbox_warmup_every: 0,
             sandbox_phone_snapshot: "new".into(),
+            sandbox_phones: 0,
         }
     }
 }
@@ -778,6 +782,7 @@ pub const KEYS: &[&str] = &[
     "performance.sandbox_warmup",
     "performance.sandbox_warmup_every",
     "performance.sandbox_phone_snapshot",
+    "performance.sandbox_phones",
     "bundle",
     "bundle.models",
     "bundle.manifests",

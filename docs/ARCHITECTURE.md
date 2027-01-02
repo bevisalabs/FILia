@@ -645,7 +645,10 @@ outcome (`opened`, `not-reached`, `error`). `filia-cli/src/sandbox.rs` implement
 sub-bundle of `vm_version`, the activated Android one when `guests` has `android`; per file the
 programs `vm/baseline.sh` learns, each a `vm/run-one.sh` run in a uid slot of its own (3000–31999),
 the phone through `android-run.sh`; runs scheduled by RAM and CPUs, an Android run counted with
-6 GiB and 4 CPUs, one at a time; the shared sink started for the batch; the result files read
+4.5 GiB and 4 CPUs, up to `[performance] sandbox_phones` phones at a time (0: as half the RAM
+and half the CPUs allow, at most 3; each phone its own uid slot 40 + n, sink slot n and run
+folder), an `open` run with 2 GiB and a MemAvailable check before each start; the shared sink
+started for the batch; the result files read
 size-capped and as hostile text; items the baseline does not explain become findings, without a
 baseline only the items no baseline removes), else containers (options from `[sandbox]`: engine,
 runtime, `allow_shared_kernel`, tools, limits, `parallel`); the scan builds it before the static scan, so a missing engine is reported

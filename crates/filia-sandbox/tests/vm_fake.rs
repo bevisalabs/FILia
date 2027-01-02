@@ -2,7 +2,7 @@
 //! scripts that record what they were given and answer with result files in the scripts'
 //! formats (run-one.sh RESULT_DIR, android-run.sh OUT). Checks the arguments (each its own,
 //! no shell), the environment (cleared, the documented names), the uid slots, the sinks
-//! (started, stopped), the Android path (one phone at a time, exit 3 = deviation) and the
+//! (started, stopped), the Android path (phones in parallel lanes, exit 3 = deviation) and the
 //! findings. Runs everywhere on Linux (needs `setpriv` from util-linux).
 //!
 //! The real scripts are tested end to end by tests/vm.rs on an analysis host.
@@ -36,7 +36,7 @@ fn fake_scripts(root: &Path, log: &Path) {
     let rec = format!(
         r#"{{ printf 'CALL %s' "$(basename "$0")"; for a in "$@"; do printf ' [%s]' "$a"; done; echo
   env | cut -d= -f1 | sort | tr '\n' ' ' | sed 's/^/NAMES /'; echo
-  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|MODELS|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH|FILIA_WARM_DIR)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
+  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|MODELS|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH|FILIA_WARM_DIR|SINK_SLOT|RUN)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
 flock "{log}.lock" sh -c 'cat "$1" >>"$2"' rec "{log}.$$" "{log}"; rm -f "{log}.$$"
 "#,
         log = log.display()
@@ -148,6 +148,7 @@ fn linux_and_android_runs_through_the_scripts() {
         analyses: Vec::new(),
         models: None,
         android_short_quiet: false,
+        phones: 1,
         warmup: vm::Warmup::default(),
     };
     let done = std::sync::Mutex::new(Vec::new());
@@ -277,6 +278,7 @@ fn android_not_activated_is_a_finding_not_silence() {
         analyses: Vec::new(),
         models: None,
         android_short_quiet: false,
+        phones: 1,
         warmup: vm::Warmup::default(),
     };
     let out = vm::run_until(std::slice::from_ref(&f), &opts, None, &|_| {});
@@ -332,6 +334,7 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
         analyses: vec!["watermark".into(), "steganalysis".into(), "audio".into()],
         models: Some(models.clone()),
         android_short_quiet: false,
+        phones: 1,
         warmup: vm::Warmup::default(),
     };
     let out = vm::run_until(
@@ -679,6 +682,7 @@ fn warm_up_once_per_memory_size_with_enough_runs() {
         analyses: Vec::new(),
         models: None,
         android_short_quiet: false,
+        phones: 1,
         warmup: vm::Warmup {
             enabled: true,
             every: 4,
@@ -762,6 +766,7 @@ fn no_warm_up_when_switched_off() {
         analyses: Vec::new(),
         models: None,
         android_short_quiet: false,
+        phones: 1,
         warmup: vm::Warmup {
             enabled: false,
             every: 0,
@@ -773,4 +778,94 @@ fn no_warm_up_when_switched_off() {
         !calls.contains("CALL warmup.sh") && !calls.contains("FILIA_WARM_DIR"),
         "{calls}"
     );
+}
+
+#[test]
+fn two_phones_each_with_its_own_slot_sink_slot_and_run_folder() {
+    if !have("setpriv") {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("scripts");
+    let log = t.path().join("calls.log");
+    fake_scripts(&root, &log);
+    let files: Vec<PathBuf> = (0..4)
+        .map(|i| {
+            let f = t.path().join(format!("p{i}.pdf"));
+            fs::write(&f, b"%PDF-1.7 x").unwrap();
+            f
+        })
+        .collect();
+    let data = t.path().join("data");
+    let ram = t.path().join("ram");
+    let opts = VmOptions {
+        scripts: root.clone(),
+        data: data.clone(),
+        linux: Installed {
+            guest: "linux",
+            version: "t1".into(),
+            dir: data.join("vm/t1"),
+            watermark: Some("off"),
+            active: true,
+        },
+        android: Some(Installed {
+            guest: "android",
+            version: "a1".into(),
+            dir: data.join("android/a1"),
+            watermark: None,
+            active: true,
+        }),
+        ram: ram.clone(),
+        timeout: Duration::from_secs(30),
+        tools: vec!["probe".into()],
+        parallel: 0,
+        mem_mib: Some(64 << 10),
+        baseline: None,
+        android_problem: None,
+        analyses: Vec::new(),
+        models: None,
+        android_short_quiet: true,
+        warmup: vm::Warmup::default(),
+        phones: 2,
+    };
+    let out = vm::run_until(&files, &opts, None, &|_| {});
+    assert_eq!(out.len(), 4);
+    let calls = fs::read_to_string(&log).unwrap();
+    // the phones' sink has a slot per phone
+    assert!(calls.contains("CALL sink-pool.sh [start] [2]"), "{calls}");
+    // every phone run: lane n = uid slot 40 + n, sink slot n and its socket, and a run folder of
+    // its own from lane 1 on; the short quiet period passed on
+    let runs: Vec<&str> = calls
+        .split("CALL ")
+        .filter(|r| r.starts_with("android-run.sh"))
+        .collect();
+    assert_eq!(runs.len(), 4, "{calls}");
+    for r in runs {
+        let env = |k: &str| {
+            r.lines()
+                .find_map(|l| l.strip_prefix(&format!("ENV {k}=")))
+                .map(str::to_string)
+        };
+        let lane: u32 = env("SINK_SLOT").unwrap().parse().unwrap();
+        assert!(lane < 2, "{r}");
+        assert_eq!(env("SLOT").unwrap(), (40 + lane).to_string(), "{r}");
+        assert!(
+            env("SINK_SOCK")
+                .unwrap()
+                .ends_with(&format!("/sock/slot{lane}.sock")),
+            "{r}"
+        );
+        match lane {
+            0 => assert_eq!(env("RUN"), None, "{r}"),
+            n => assert_eq!(
+                env("RUN").unwrap(),
+                ram.join("android-a1")
+                    .join(format!("run{n}"))
+                    .display()
+                    .to_string(),
+                "{r}"
+            ),
+        }
+        assert!(r.contains("SETTLE_STEP"), "{r}");
+    }
 }

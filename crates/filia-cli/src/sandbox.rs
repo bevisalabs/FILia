@@ -272,7 +272,8 @@ pub fn runner(s: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
     runner_with(s, &filia_config::Performance::default())
 }
 
-/// [`runner`] with the setup's `[performance]` (the warm-up of the VM sandbox).
+/// [`runner`] with the setup's `[performance]` (the warm-up and the phones at a time of the VM
+/// sandbox).
 pub fn runner_with(
     s: &filia_config::Sandbox,
     p: &filia_config::Performance,
@@ -284,6 +285,7 @@ pub fn runner_with(
             enabled: p.sandbox_warmup,
             every: p.sandbox_warmup_every,
         };
+        o.phones = p.sandbox_phones;
         Inner::Vm(Box::new(o))
     } else {
         Inner::Containers {
@@ -500,6 +502,7 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
         models: models_root,
         android_short_quiet: s.android_quiet == "short",
         warmup: filia_sandbox::vm::Warmup::default(),
+        phones: 0,
     })
 }
 

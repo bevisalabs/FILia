@@ -8,7 +8,8 @@
 //!   its own (`UIDSLOT`, 3000–31999, `vmlib.sh`), against the shared sink (`vm/sink-pool.sh`,
 //!   started here when none runs and stopped again at the end);
 //! * an Android run is `android-spike/android-run.sh SAMPLE OUT` on the activated sub-bundle,
-//!   against a sink of its own (uid slot 65001), one at a time (one run folder and sink slot);
+//!   against a sink of its own (uid slot 65001), up to `phones` at a time: phone n of the batch
+//!   has uid slot 40 + n, sink slot n and its own run folder;
 //! * every argument is passed as its own argument (no shell sees a file name), every path is
 //!   absolute, the environment is cleared down to what the scripts need (a `LIMITS=0`, `NET=0`
 //!   or `HARDEN=` in the caller's shell cannot weaken a run), and each script gets TERM when
@@ -71,6 +72,8 @@ pub struct VmOptions {
     pub android_short_quiet: bool,
     /// The warm-up of the Linux sample VMs (`[performance] sandbox_warmup`, `_every`).
     pub warmup: Warmup,
+    /// Phones at a time (`[performance] sandbox_phones`); 0 = as RAM and CPUs allow, at most 3.
+    pub phones: usize,
 }
 
 /// The warm-up (vm/warmup.sh): at the start of every batch ("analyser start": each call of
@@ -188,10 +191,31 @@ pub struct Job {
 }
 
 impl Job {
-    /// RAM in MiB the job takes on the host (guest + the scope's slack, helpers).
+    /// RAM in MiB the scheduler reserves for the job on the host. `open`, `watermark` and
+    /// `steganalysis` guests have 2560 MiB (their scope caps them at 3072), but the guest only
+    /// touches what it uses: peak QEMU RSS of `open` runs 1.4–1.6 GiB (2 Jan 2027). They are
+    /// reserved at 2048 MiB; before each start the scheduler also checks that the host really
+    /// has the job's cap free ([`Job::cap_mib`], MemAvailable).
     pub fn mem_mib(&self) -> u64 {
         match self.guest {
             Guest::Android => ANDROID_MEM_MIB,
+            Guest::Linux
+                if self.tool == "open"
+                    || self.tool == "watermark"
+                    || self.tool == "steganalysis" =>
+            {
+                2048
+            }
+            Guest::Linux if self.tool == "audio" => 2048 + 512,
+            Guest::Linux => 1024 + 512,
+        }
+    }
+
+    /// The most the job can take on the host: its scope's memory cap (run-one.sh: guest + 512;
+    /// own-qemu.sh: guest + 768 and the helpers).
+    pub fn cap_mib(&self) -> u64 {
+        match self.guest {
+            Guest::Android => 4096 + 768 + 256,
             Guest::Linux
                 if self.tool == "open"
                     || self.tool == "watermark"
@@ -212,8 +236,11 @@ impl Job {
     }
 }
 
-/// An Android run: 4 GiB guest, 0.75 GiB scope slack, the jailed helpers, QEMU itself.
-pub const ANDROID_MEM_MIB: u64 = 6144;
+/// An Android run: 4 GiB guest plus QEMU and the jailed helpers. Measured peak on
+/// hp-dl380-g9: 3.3 GiB (the guest touches only part of its RAM); reserved 4.5 GiB (was 6).
+pub const ANDROID_MEM_MIB: u64 = 4608;
+/// Phones at a time at most when `phones` is 0 (auto).
+pub const MAX_PHONES: usize = 3;
 /// The shared sink of Linux runs with `slots` slots (`sink-pool.sh`: 256 + 64 per slot, and
 /// the scope's 512).
 pub fn sink_mem_mib(slots: u64) -> u64 {
@@ -224,7 +251,8 @@ pub const LINUX_SLOT_BASE: u32 = 3000;
 /// The uid slots of the warm-up VMs (vmlib.sh: 31990–31999, the end of the Linux range).
 pub const WARM_SLOT_BASE: u32 = LINUX_SLOT_END - 9;
 const LINUX_SLOT_END: u32 = 31999;
-/// The Android VM's uid slot (own-qemu.sh SLOT; its helpers get 1040).
+/// The first phone's uid slot (own-qemu.sh SLOT; its helpers get SLOT + 1000). Phone n of a
+/// batch (0, 1, 2) gets slot 40 + n, sink slot n and run folder `run` (n = 0) or `run<n>`.
 pub const ANDROID_SLOT: u32 = 40;
 /// The uid slot of the Android runs' sink (vmlib.sh).
 pub const ANDROID_SINK_SLOT: u32 = 65001;
@@ -1623,7 +1651,7 @@ fn run_linux(
     }
 }
 
-fn run_android(path: &Path, dir: &Path, opts: &VmOptions, sink: &SinkSpec) -> JobResult {
+fn run_android(path: &Path, dir: &Path, opts: &VmOptions, sink: &SinkSpec, lane: u32) -> JobResult {
     let Some(a) = &opts.android else {
         return JobResult::Failed("no Android sub-bundle".into());
     };
@@ -1637,8 +1665,12 @@ fn run_android(path: &Path, dir: &Path, opts: &VmOptions, sink: &SinkSpec) -> Jo
         .env("NET", "sink")
         .env("MOBILE", "1")
         .env("FILIA_SINK_DIR", pool)
-        .env("SINK_SOCK", Path::new(pool).join("sock/slot0.sock"))
-        .env("SLOT", ANDROID_SLOT.to_string())
+        .env(
+            "SINK_SOCK",
+            Path::new(pool).join(format!("sock/slot{lane}.sock")),
+        )
+        .env("SINK_SLOT", lane.to_string())
+        .env("SLOT", (ANDROID_SLOT + lane).to_string())
         .envs(
             opts.android_short_quiet
                 .then_some([("SETTLE_STEP", "0.25"), ("SETTLE_SAME", "3")])
@@ -1646,6 +1678,16 @@ fn run_android(path: &Path, dir: &Path, opts: &VmOptions, sink: &SinkSpec) -> Jo
                 .flatten(),
         )
         .env("RUN_LIMIT", (opts.timeout.as_secs() + 600).to_string());
+    // the first phone keeps own-qemu.sh's run folder ($VB/run); the others one of their own
+    // beside it in the RAM folder (android-env.sh: VB = RAM/android-VERSION)
+    if lane > 0 {
+        c.env(
+            "RUN",
+            opts.ram
+                .join(format!("android-{}", a.version))
+                .join(format!("run{lane}")),
+        );
+    }
     let log = dir.join("log");
     let t = Instant::now();
     match run_logged(c, &log, opts.timeout + Duration::from_secs(1200)) {
@@ -1675,6 +1717,8 @@ pub struct Budget {
     pub cpus: u64,
     /// Runs at a time at most (0: no cap besides RAM and CPUs).
     pub runs: usize,
+    /// Phones at a time at most (at least 1).
+    pub phones: usize,
 }
 
 /// MemAvailable in MiB.
@@ -1700,7 +1744,23 @@ impl Budget {
                 .unwrap_or_else(|| mem_available_mib().unwrap_or(4096).saturating_sub(3072)),
             cpus: cpus.saturating_sub(1).max(1),
             runs,
+            phones: 1,
         }
+    }
+
+    /// Phones at a time: `want`, or with 0 as many as fit in half the RAM and half the CPUs
+    /// (the other half stays for the Linux runs), at most [`MAX_PHONES`], at least 1.
+    /// hp-dl380-g9 (19 CPUs, ~18 GiB for VMs): 2.
+    pub fn with_phones(mut self, want: usize) -> Self {
+        self.phones = if want > 0 {
+            want
+        } else {
+            ((self.mem_mib / 2 / ANDROID_MEM_MIB) as usize)
+                .min((self.cpus / 2 / 4) as usize)
+                .min(MAX_PHONES)
+        }
+        .max(1);
+        self
     }
 }
 
@@ -1721,12 +1781,17 @@ impl Load {
         if self.runs == 0 {
             return true;
         }
-        if job.guest == Guest::Android && self.android > 0 {
+        if self.phone_limited(job, b) {
             return false;
         }
         self.mem + job.mem_mib() <= b.mem_mib
             && self.cpus + job.cpus() <= b.cpus
             && (b.runs == 0 || self.runs < b.runs)
+    }
+
+    /// Whether `job` is a phone run that waits only because `b.phones` phones already run.
+    pub fn phone_limited(&self, job: &Job, b: &Budget) -> bool {
+        job.guest == Guest::Android && self.android >= b.phones
     }
 
     fn add(&mut self, job: &Job, sign: bool) {
@@ -1760,7 +1825,9 @@ pub fn pick(
     if load.fits(&jobs[head], b) {
         return Some(0);
     }
-    if head_skips >= AGING {
+    // a phone run that waits only for a phone to end gains nothing from holding back the rest
+    // (the aging is for jobs that need RAM or CPUs to become free)
+    if head_skips >= AGING && !load.phone_limited(&jobs[head], b) {
         return None;
     }
     queue.iter().position(|&j| load.fits(&jobs[j], b))
@@ -1781,7 +1848,7 @@ pub fn run_until(
     if jobs.is_empty() {
         return outcomes;
     }
-    let mut budget = Budget::of_host(opts.mem_mib, opts.parallel);
+    let mut budget = Budget::of_host(opts.mem_mib, opts.parallel).with_phones(opts.phones);
     let linux_runs = jobs.iter().filter(|j| j.guest == Guest::Linux).count() as u64;
     let any_android = jobs.iter().any(|j| j.guest == Guest::Android);
     let slots = linux_runs
@@ -1808,7 +1875,7 @@ pub fn run_until(
     }
     let mut android_ok = true;
     if any_android {
-        match asink.ensure(1) {
+        match asink.ensure(budget.phones as u64) {
             Ok(true) => started.push(&asink),
             Ok(false) => {}
             Err(e) => {
@@ -1816,7 +1883,9 @@ pub fn run_until(
                 android_ok = false;
             }
         }
-        budget.mem_mib = budget.mem_mib.saturating_sub(sink_mem_mib(1));
+        budget.mem_mib = budget
+            .mem_mib
+            .saturating_sub(sink_mem_mib(budget.phones as u64));
     }
     // (run-one.sh's own folders are "filia-vm.*")
     let work = match tempfile::Builder::new()
@@ -1954,6 +2023,8 @@ pub fn run_until(
     let warm_root = work.path().join("warm");
     let mut queue: VecDeque<usize> = (0..jobs.len()).collect();
     let mut free_slots: Vec<u32> = (LINUX_SLOT_BASE..WARM_SLOT_BASE).rev().collect();
+    // the phones' lanes: uid slot 40 + n, sink slot n, run folder run/run<n>
+    let mut free_lanes: Vec<u32> = (0..budget.phones as u32).rev().collect();
     let mut load = Load::default();
     let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, JobResult)>();
     let mut head_skips = 0u32;
@@ -1964,7 +2035,24 @@ pub fn run_until(
                 let Some(k) = pick(&queue, &jobs, &load, &budget, head_skips) else {
                     break;
                 };
-                head_skips = if k == 0 { 0 } else { head_skips + 1 };
+                // the reservation is below the cap: the host must really have the cap free now
+                // (plus 1 GiB), unless nothing runs (then the job always starts)
+                if load.runs > 0
+                    && opts.mem_mib.is_none()
+                    && mem_available_mib().is_some_and(|a| a < jobs[queue[k]].cap_mib() + 1024)
+                {
+                    break;
+                }
+                let head_waits_for_a_phone = queue
+                    .front()
+                    .is_some_and(|&h| load.phone_limited(&jobs[h], &budget));
+                head_skips = if k == 0 {
+                    0
+                } else if head_waits_for_a_phone {
+                    head_skips
+                } else {
+                    head_skips + 1
+                };
                 let j = queue.remove(k).expect("picked from the queue");
                 let job = &jobs[j];
                 load.add(job, true);
@@ -1974,7 +2062,7 @@ pub fn run_until(
                 let slot = if job.guest == Guest::Linux {
                     free_slots.pop().unwrap_or(LINUX_SLOT_BASE)
                 } else {
-                    0
+                    free_lanes.pop().unwrap_or(0)
                 };
                 // this run's warm-up (and a new one after `every` runs of its memory size)
                 let mut warm_dir = None;
@@ -2028,7 +2116,7 @@ pub fn run_until(
                             JobResult::Failed("the Android runs' sink did not start".into())
                         }
                         Ok(()) if job.guest == Guest::Android => {
-                            run_android(&path, &dir, opts, asink)
+                            run_android(&path, &dir, opts, asink, slot)
                         }
                         Ok(()) => run_linux(job, &path, slot, &dir, opts, warm_dir.as_deref()),
                     };
@@ -2044,6 +2132,8 @@ pub fn run_until(
             load.add(job, false);
             if job.guest == Guest::Linux {
                 free_slots.push(slot);
+            } else {
+                free_lanes.push(slot);
             }
             let st = &mut files[job.file];
             st.left -= 1;
@@ -2674,6 +2764,48 @@ mod tests {
     }
 
     #[test]
+    fn phones_in_parallel_and_no_aging_on_the_phone_limit() {
+        let j = |guest, tool: &str| Job {
+            file: 0,
+            guest,
+            tool: tool.into(),
+            typ: "x".into(),
+        };
+        // hp-dl380-g9: 19 CPUs, ~18 GiB for VMs: 2 phones; a small host: 1; a big one: 3
+        let b = |mem_mib, cpus| Budget {
+            mem_mib,
+            cpus,
+            runs: 0,
+            phones: 1,
+        };
+        assert_eq!(b(18688, 19).with_phones(0).phones, 2);
+        assert_eq!(b(8192, 7).with_phones(0).phones, 1);
+        assert_eq!(b(120_000, 63).with_phones(0).phones, MAX_PHONES);
+        assert_eq!(b(8192, 7).with_phones(2).phones, 2);
+        // two phones run at once, the third waits; Linux jobs behind it keep starting even after
+        // AGING skips (the phone waits only for a phone, not for RAM)
+        let jobs = vec![
+            j(Guest::Android, "android"),
+            j(Guest::Android, "android"),
+            j(Guest::Android, "android"),
+            j(Guest::Linux, "bsdtar"),
+            j(Guest::Linux, "bsdtar"),
+        ];
+        let budget = b(18688, 19).with_phones(0);
+        let mut load = Load::default();
+        let mut q: VecDeque<usize> = (0..jobs.len()).collect();
+        let mut started = Vec::new();
+        while let Some(k) = pick(&q, &jobs, &load, &budget, AGING) {
+            let x = q.remove(k).unwrap();
+            load.add(&jobs[x], true);
+            started.push(x);
+        }
+        assert_eq!(started, [0, 1, 3, 4]);
+        assert_eq!(load.android, 2);
+        assert!(load.phone_limited(&jobs[2], &budget));
+    }
+
+    #[test]
     fn scheduling_by_ram_and_cpus() {
         let j = |guest, tool: &str| Job {
             file: 0,
@@ -2688,12 +2820,13 @@ mod tests {
             j(Guest::Android, "android"),
             j(Guest::Linux, "7z"),
         ];
-        // 8 GiB, 8 CPUs: the phone (6 GiB, 4 CPUs) and one archive run (1.5 GiB) fit; "open"
-        // (3 GiB) does not; a second phone never runs beside the first
+        // 6.25 GiB, 8 CPUs, one phone: the phone (4.5 GiB, 4 CPUs) and one archive run (1.5 GiB)
+        // fit; "open" (2 GiB) does not; a second phone never runs beside the first
         let b = Budget {
-            mem_mib: 8192,
+            mem_mib: 6400,
             cpus: 8,
             runs: 0,
+            phones: 1,
         };
         let mut load = Load::default();
         let mut q: VecDeque<usize> = (0..jobs.len()).collect();
@@ -2706,14 +2839,15 @@ mod tests {
             started.push(x);
         }
         assert_eq!(started, [0, 2]);
-        assert_eq!((load.mem, load.cpus, load.android), (6144 + 1536, 5, 1));
-        // the head waits after AGING passes
+        assert_eq!((load.mem, load.cpus, load.android), (4608 + 1536, 5, 1));
+        // the head ("open", short of RAM) waits after AGING passes
         assert_eq!(pick(&q, &jobs, &load, &b, AGING), None);
         // nothing running: the biggest job starts even over budget
         let small = Budget {
             mem_mib: 1000,
             cpus: 1,
             runs: 1,
+            phones: 1,
         };
         assert!(Load::default().fits(&jobs[0], &small));
         // the run cap
