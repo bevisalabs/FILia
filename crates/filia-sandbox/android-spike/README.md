@@ -127,7 +127,7 @@ builds the Linux sub-bundle too, for the sink) or alone:
 FILIA_ANDROID_WORK=~/.cache/filia-android ./bundle-android.sh 1 ~/bundles   # online, ~10 min + downloads
 ./install-android.sh ~/bundles/filia-sandbox-android-1.tar     # offline: checked, read-only, activated
 FILIA_ANDROID=~/.local/share/filia/android/1 ./android-run.sh suspect.pdf
-./install-android.sh --activate ~/.local/share/filia/android/1 # after a reboot (RAM folder gone)
+./install-android.sh --activate ~/.local/share/filia/android/1 # after a reboot (RAM folder gone): restores the snapshot kept on disk
 ```
 
 The scripts below (`fetch.sh`, `prepare-image.sh`, `spike.sh`, `vb-prepare.sh`) keep their data

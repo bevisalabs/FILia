@@ -54,7 +54,8 @@ filia scan suspicious.zip                 # one file: every engine, one row each
 ```
 
 After a reboot the Android templates are gone from the RAM folder; the first scan that needs the
-phone activates it again by itself (said on stderr; `filia bundle check` shows the state). The
+phone activates it again by itself (said on stderr; `filia bundle check` shows the state): from
+the snapshot kept on disk, with the baselines learned for it, in about a minute. The
 deprecated commands (`filia sandbox build|install|activate|baseline|check`) still work until
 0.3.0; `filia sandbox baseline --android DIR` (the phone's baselines from another folder) has no
 new name yet.
@@ -315,9 +316,23 @@ link into a sink of the Linux sub-bundle, the snapshot only when both links are 
 Ethernet is left. After a reboot the RAM folder's content is gone: the first `filia scan` that
 needs the phone activates it again (`install-android.sh --activate DIR`, with all its checks;
 said on stderr; the folder itself comes back at boot with `setup-analysis-host.sh --android`).
-Runs then need only `FILIA_ANDROID=DIR` (`own-qemu.sh`, `android-run.sh`). Each new
-snapshot gets new baselines: activation relearns every file type from the researcher's benign
-samples (`~/.local/share/filia/android-samples`, `android-relearn.sh`; 37 files, 17 types: 50 min).
+Runs then need only `FILIA_ANDROID=DIR` (`own-qemu.sh`, `android-run.sh`).
+
+**The snapshot outlives a reboot** (2 Jan 2027, `tools/android-snapshot.sh`): activation keeps it
+on disk next to the installed image, `android/V.snapshot` (about 2.6 GB, read-only, its
+`SHA256SUMS`, and `KEY`: image, RAM folder, machine, QEMU version, CPU model and flags). The next
+activation checks owner, modes and `KEY`, copies it into the RAM folder, checks every hash there
+and **restores it once as a test** (the phone is up, on Wi-Fi and mobile, no Ethernet); the
+templates and every later run are checked as before. So the baselines stay valid: they belong to
+the snapshot's id. A **new** snapshot, and baselines learned again, only when it is needed, with
+the reason on stderr: none is kept, another image, machine, QEMU or CPU, other CPU flags, wrong
+hashes or modes, a restore test that failed twice, or `RENEW=1 install-android.sh --activate DIR`. Without
+room for it on disk (its size and 1 GiB) the phone still runs, and the activation says that the
+next reboot needs all of it again. Baselines are learned from the researcher's benign samples
+(`~/.local/share/filia/android-samples`, `android-relearn.sh`; 37 files, 17 types: 40 to 50 min),
+also again when learning was interrupted or FILia's phone analysis changed (`INFO` in the
+baselines' folder). `filia bundle check` says whether snapshot and baselines are current.
+
 A VM is started only under a VM uid (`UIDSLOT`): with `/dev/kvm` 0660 the caller cannot open it,
 and `run-one.sh` says so (`baseline.sh` makes its harmless files in slot 99).
 

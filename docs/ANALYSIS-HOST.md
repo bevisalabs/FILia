@@ -433,6 +433,7 @@ every use).
 | `FILIA_ANDROID_VB` | install-android, android-env, own-qemu, `filia` | the RAM folder, default `/run/filia-vb` (made at boot by `setup-analysis-host.sh --android`); the templates: `VB` = `$FILIA_ANDROID_VB/android-V` with `FILIA_ANDROID`, else `$FILIA_ANDROID_VB/spike` (was `/dev/shm/filia-vb`) |
 | `SINK_VERSION` | install-android, android-relearn | the Linux sub-bundle whose sink the phone uses (default the newest installed) |
 | `BASELINE` | run-one, baseline | the Linux baseline, default `$IMG.baseline` |
+| `RENEW`, `RELEARN` | install-android | `RENEW=1`: a new snapshot even if the kept one fits; `RELEARN=0`: no baselines now |
 | `ANDROID_BASELINE`, `ANDROID_SAMPLES` | android-run, android-relearn, install-android | `~/.local/share/filia/android-baseline`, `~/.local/share/filia/android-samples` |
 | `RESULT_DIR` | run-one | the run's result for programs: `items`, `new`, `status` (`filia` reads them) |
 | (OUT argument) | android-run | the same for a phone run: `items`, `new`, `missing`, `background`, `status` |
@@ -444,7 +445,8 @@ every use).
 | `LIMITS=0`, `NET=0`, `VIEW=usr`, `TRACE=strace`, `HARDEN`, `DBG_INIT`, `DEBUG`, `KEEP` | run-one, vmlib | **diagnosing only**, weaken or change a run; `filia` never passes them |
 
 **Paths** (all the caller's; templates read-only): `~/.local/share/filia/vm/V` (Linux image),
-`vm/V.baseline` (its baseline), `android/V` (Android sub-bundle), `android-baseline/SNAPSHOT/TYPE`,
+`vm/V.baseline` (its baseline), `android/V` (Android sub-bundle), `android/V.snapshot` (the phone's
+snapshot kept over a reboot: `KEY`, `snap/`), `android-baseline/SNAPSHOT/TYPE` (and `INFO`: complete),
 `android-samples/` (the researcher's benign files), `scripts/VERSION-ID` (the scripts of a
 `filia` binary), `models/`; `~/.local/state/filia/checked` (template stamps);
 `/run/filia-vb/android-V` (templates and snapshot in RAM); `$TMPDIR/filia-batch.*` (a `filia` batch), `$TMPDIR/filia-vm.*` (a run of `run-one.sh`),
