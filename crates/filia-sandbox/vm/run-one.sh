@@ -259,8 +259,7 @@ if [ "$NET" = 1 ]; then
   fi
   : >"$W/sample.pcap"; VMFILES="$VMFILES $W/sample.pcap"
   mkdir -m 0700 "$W/net"
-  case $SINK in
-    shared)
+  if [ "$SINK" = shared ]; then
       # a free slot, held for the whole run (fd 8; QEMU does not inherit it)
       slots=$(tr -cd 0-9 <"$POOL/slots"); SS=""
       while [ -z "$SS" ]; do
@@ -274,10 +273,21 @@ if [ "$NET" = 1 ]; then
       # a fresh network namespace and services in that slot, for this run
       mark=$(wc -l <"$POOL/io/control.log")
       "$HERE/sink-pool.sh" send reset "$SS" "$RUN"
-      i=0; until tail -n +"$((mark + 1))" "$POOL/io/control.log" | grep -q "^FILIA:slot $SS ready $RUN"; do
-        i=$((i + 1)); [ $i -lt 200 ] || { echo "sink slot $SS did not reset" >&2; echo "slot $SS did not reset" >"$POOL/recycle"; exit 1; }
+      t0=$(date +%s)
+      until tail -n +"$((mark + 1))" "$POOL/io/control.log" | grep -q "^FILIA:slot $SS ready $RUN"; do
+        if [ $(( $(date +%s) - t0 )) -ge "${SINK_RESET_LIMIT:-20}" ]; then
+          # a busy host, or a sink that hangs: it is retired, and this run takes a sink of its own
+          # (the sample VM has not started yet: nothing of the sample has run)
+          echo "slot $SS did not reset" >"$POOL/recycle"
+          [ "$WANT" = shared ] && { echo "sink slot $SS did not reset" >&2; exit 1; }
+          echo "== network: sink slot $SS did not reset in time, a sink of this run's own instead"
+          SINK=own; exec 8>&- 7>&-; break
+        fi
         sleep 0.05
       done
+  fi
+  case $SINK in
+    shared)
       WIRE=$POOL/sock/slot$SS.sock
       # this run's VM uid may connect to the slot's socket (taken off at the end)
       if [ -n "${UIDSLOT:-}" ]; then sock_acl "u:$UIDSLOT:rw" "$WIRE"; ACL_SOCK=$WIRE; fi
@@ -311,10 +321,10 @@ if [ "$NET" = 1 ]; then
       (VM_CPUS=1 EXEC=exec launch "$W" "$SSLOT" "$IMG/sink.ext4" "$IMG/sink-vmlinuz" "$IMG/sink-initrd" 384 $((TIMEOUT + 60))) \
         >"$W/net/sink-qemu.log" 2>&1 &
       SINK_PID=$!
-      i=0; until grep -q '^FILIA:sink ready' "$W/net/sink-control.log" 2>/dev/null; do
+      # (2 s as a rule; 17 s seen on a busy host, 2 Jan 2027)
+      t0=$(date +%s); until grep -q '^FILIA:sink ready' "$W/net/sink-control.log" 2>/dev/null; do
         grep -q '^FILIA:error' "$W/net/sink-control.log" 2>/dev/null && { echo "sink VM failed:" >&2; grep -a '^FILIA:error' "$W/net/sink-control.log" | cat -v >&2; exit 1; }
-        i=$((i + 1))
-        if [ $i -ge 300 ] || ! kill -0 "$SINK_PID" 2>/dev/null; then
+        if [ $(( $(date +%s) - t0 )) -ge 60 ] || ! kill -0 "$SINK_PID" 2>/dev/null; then
           echo "sink VM did not come up:" >&2; cat -v "$W/net/sink-qemu.log" "$W/net/sink-control.log" >&2; exit 1
         fi
         sleep 0.05

@@ -41,6 +41,10 @@ file /data/misc/profiles/cur/N/com.android.settings/primary.prof
 # The system's app usage statistics start a new file per day: seen when the snapshot was older
 # than a day (restored with the clock 60 days later, 2 Jan 2027: the only other difference).
 file /data/system_ce/N/usagestats/daily/N
+# The system's power statistics (battery meters, written by time, not per file): in every learned
+# run of some types and in none of others; 7 of 26 files had them, always both together (2 Jan 2027).
+file /data/system_de/N/powerstats/log.powerstats.meter.N.N-
+file /data/system_de/N/powerstats/log.powerstats.model.N.N-
 # The package manager's record of which app loaded which code file (AOSP PackageDexUsage),
 # written at most every 15 minutes by a timer: in longer runs of benign files (2 Jan 2027).
 file /data/system/package-dex-usage.pb
