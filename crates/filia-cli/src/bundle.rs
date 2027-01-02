@@ -43,7 +43,7 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Online, once: build ONE installation bundle with exactly what the setup selects (the
     /// YARA rule sets and models, the watermark decoders, the sandbox sub-bundles).
-    Prepare(PrepareArgs),
+    Prepare(Box<PrepareArgs>),
     /// Offline, on the machine that scans: check every hash of a bundle, then install
     /// everything in it (read-only), learn the baselines and activate Android.
     Install(InstallArgs),
@@ -212,7 +212,7 @@ struct InstallArgs {
 
 pub fn run(a: BundleArgs) -> Result<()> {
     match a.command {
-        BundleCommand::Prepare(p) => prepare(p),
+        BundleCommand::Prepare(p) => prepare(*p),
         BundleCommand::Install(i) => install(i),
         BundleCommand::Check(c) => check(&c.cfg),
         BundleCommand::List(l) => {
