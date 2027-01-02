@@ -490,6 +490,17 @@ pub struct Sandbox {
     /// `vm_version`.
     #[serde(skip_serializing_if = "is_no_path")]
     pub vm_scripts: PathBuf,
+    /// `engine = "vm"`, Android: how long each phase of the phone's analysis (scan, thumbnail,
+    /// VIEW, helper) must be quiet before the next one: `"standard"` (two checks 1 s apart, as
+    /// before) or `"short"` (three checks 0.25 s apart; about 5 s less per phone run, once the
+    /// hp-dl380-g9 test shows the same items). Counts in `config.sha256` (it may change what the
+    /// phone shows); left out of the canonical form while `"standard"`.
+    #[serde(skip_serializing_if = "is_standard")]
+    pub android_quiet: String,
+}
+
+fn is_standard(s: &str) -> bool {
+    s == "standard"
 }
 
 fn is_no_path(p: &Path) -> bool {
@@ -574,6 +585,7 @@ impl Default for Sandbox {
             analyses: Vec::new(),
             vm_version: String::new(),
             vm_scripts: PathBuf::new(),
+            android_quiet: "standard".into(),
         }
     }
 }
@@ -728,6 +740,7 @@ pub const KEYS: &[&str] = &[
     "sandbox.analyses",
     "sandbox.vm_version",
     "sandbox.vm_scripts",
+    "sandbox.android_quiet",
     "serve",
     "serve.enabled",
     "serve.bind",
@@ -1161,6 +1174,12 @@ impl Config {
             }
         }
         let sb = &self.sandbox;
+        if !matches!(sb.android_quiet.as_str(), "standard" | "short") {
+            return Err(format!(
+                "sandbox.android_quiet: {:?} (use \"standard\" or \"short\")",
+                sb.android_quiet
+            ));
+        }
         if !matches!(sb.engine.as_str(), "vm" | "auto" | "podman" | "docker") {
             return Err(format!(
                 "sandbox.engine: {:?} is not an engine (use \"vm\", \"auto\", \"podman\" or \"docker\")",

@@ -67,6 +67,10 @@
 #   FILIA_IMG_CHECKED=1  image hashes already checked by the batch
 #   DEBUG=1            kernel log also on a serial port (debug.log)
 #   KEEP=1             keep the work folder
+#   FILIA_PAR_REPORTS=0  the host reports one after another (default: at the same time)
+#   FILIA_PHASES=FILE  append "phase epoch-seconds" lines, the guest's uptime stamps and the
+#                      FILIA-TOOL lines (timing; vm/timing/bench.sh, phases.py)
+#   FILIA_TRACE_COPY=FILE  also keep the sensor trace there (per-viewer times; harmless files)
 #
 # The jail is vmlib.sh (layers 1-5); inside, the program runs as an
 # unprivileged user under strace. The host never mounts a disk the guest
@@ -475,9 +479,11 @@ rep_net() {
     echo "run $RUN: the two captures differ" >"$POOL/recycle"
   fi
 }
-# FILIA_PAR_REPORTS=1: the three reports at the same time (each reads only its own input and
-# writes only its own items file; output shown in the usual order). Timing study, 2 Jan 2027.
-if [ "${FILIA_PAR_REPORTS:-0}" = 1 ]; then
+# The three reports at the same time (each reads only its own input and writes only its own
+# items file, each in its own parser jail; output shown in the usual order): 10.3 s one after
+# another, 5.2 s together on an open run of a JPEG, identical items (report "Scan acceleration",
+# 2 Jan 2027). FILIA_PAR_REPORTS=0: one after another, as before.
+if [ "${FILIA_PAR_REPORTS:-1}" = 1 ]; then
   rep_trace >"$W/rep.trace" 2>&1 & rp1=$!
   rep_fs >"$W/rep.fs" 2>&1 & rp2=$!
   rep_net >"$W/rep.net" 2>&1 & rp3=$!

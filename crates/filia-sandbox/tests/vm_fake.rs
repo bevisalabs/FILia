@@ -138,6 +138,7 @@ fn linux_and_android_runs_through_the_scripts() {
         android_problem: None,
         analyses: Vec::new(),
         models: None,
+        android_short_quiet: false,
     };
     let done = std::sync::Mutex::new(Vec::new());
     let out = vm::run_until(&[a.clone(), b.clone()], &opts, None, &|o| {
@@ -263,6 +264,7 @@ fn android_not_activated_is_a_finding_not_silence() {
         android_problem: Some("not activated".into()),
         analyses: Vec::new(),
         models: None,
+        android_short_quiet: false,
     };
     let out = vm::run_until(std::slice::from_ref(&f), &opts, None, &|_| {});
     let rep = out[0].report.as_ref().unwrap();
@@ -316,6 +318,7 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
         android_problem: None,
         analyses: vec!["watermark".into(), "steganalysis".into(), "audio".into()],
         models: Some(models.clone()),
+        android_short_quiet: false,
     };
     let out = vm::run_until(
         &[jpg.clone(), wav.clone(), zip.clone(), mp4.clone()],

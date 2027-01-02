@@ -126,6 +126,7 @@ fn every_key_is_listed() {
     c.inspect.models_manifest = Some("m.toml".into());
     c.sandbox.vm_version = "1".into();
     c.sandbox.vm_scripts = "s".into();
+    c.sandbox.android_quiet = "short".into();
     c.sandbox.analyses = vec!["auto".into()];
     c.bundle.models = vec!["m".into()];
     c.bundle.manifest = "b.toml".into();
@@ -768,6 +769,16 @@ fn models_keys_parse_resolve_and_change_the_hash() {
         "{:?}",
         c.models_problems()
     );
+}
+
+#[test]
+fn android_quiet_keeps_older_hashes_while_standard() {
+    let c = Config::default();
+    assert!(!c.to_toml().contains("android_quiet"), "{}", c.to_toml());
+    let short = ok("version = 1\n[sandbox]\nandroid_quiet = \"short\"");
+    assert_eq!(short.sandbox.android_quiet, "short");
+    assert_ne!(c.sha256(), short.sha256());
+    assert!(err("version = 1\n[sandbox]\nandroid_quiet = \"fast\"").contains("android_quiet"));
 }
 
 #[test]
