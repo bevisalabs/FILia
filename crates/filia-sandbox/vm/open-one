@@ -52,6 +52,10 @@ chromium() { # the page or file as Chromium renders it (Blink, Skia, PDFium, its
     --screenshot="$out/.chromium.png" "$url"
 }
 firefox() { # the same in Firefox (Gecko, its own decoders, pdf.js)
+  # Firefox's own look for a login page and for the network (firefox-portal-detection.com) off: it
+  # starts some seconds after Firefox, whatever file it shows (a false HIGH, 2 Jan 2027)
+  printf '%s\n' 'user_pref("network.captive-portal-service.enabled", false);' \
+    'user_pref("network.connectivity-service.enabled", false);' >/tmp/firefox-profile/user.js
   v firefox 30 /usr/bin/firefox --headless --no-remote --profile /tmp/firefox-profile \
     --window-size=800,600 --screenshot "$out/.firefox.png" "$url"
 }
