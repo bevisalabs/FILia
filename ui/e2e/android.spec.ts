@@ -14,9 +14,12 @@ function filiaBin(): string {
   return found[0];
 }
 
-/** The phone's phase as the background worker writes it (crates/filia-store/examples/android_fixture.rs). */
-const fixture = (...args: string[]) =>
-  execFileSync("cargo", ["run", "-q", "-p", "filia-store", "--example", "android_fixture", "--", ...args], { cwd: repo, encoding: "utf8" }).trim();
+/** The phone's phase as the background worker writes it (crates/filia-store/examples/android_fixture.rs,
+ *  built by the global setup next to the filia binary). */
+function fixture(...args: string[]): string {
+  const exe = join(repo, "target", "debug", "examples", process.platform === "win32" ? "android_fixture.exe" : "android_fixture");
+  return execFileSync(exe, args, { encoding: "utf8" }).trim();
+}
 
 async function serve(result: string): Promise<{ child: ChildProcess; loginUrl: string }> {
   const child = spawn(filiaBin(), ["serve", result, "--no-open", "--no-config"], { stdio: ["ignore", "ignore", "pipe"] });
@@ -37,6 +40,7 @@ async function serve(result: string): Promise<{ child: ChildProcess; loginUrl: s
 test("the sandbox panel follows the phone from pending to done without a reload", async ({ page, mode, state, problems }) => {
   void problems;
   test.skip(mode !== "server", "an export is a snapshot: nothing runs behind it");
+  test.setTimeout(90_000);
   const result = fixture("make", join(state.dir, "r.filia"), join(state.dir, "android.filia"));
   const s = await serve(result);
   try {

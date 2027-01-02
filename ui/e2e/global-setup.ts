@@ -49,6 +49,8 @@ export default async function setup() {
   // a result with the audio analysis' spectrograms (phase 5), drawn by the host's own code
   const audioResult = join(dir, "audio.filia");
   const audioFile = execFileSync("cargo", ["run", "-q", "-p", "filia-sandbox", "--example", "spectrogram_fixture", "--", db, audioResult], { cwd: repo, encoding: "utf8" }).trim();
+  // the phone's background phase (android.spec.ts): built here, so the test's time goes to the page
+  execFileSync("cargo", ["build", "-q", "-p", "filia-store", "--example", "android_fixture"], { cwd: repo, encoding: "utf8" });
   const audioExportFile = join(dir, "audio.html");
   execFileSync(bin, ["export", audioResult, "--html", audioExportFile]);
 
