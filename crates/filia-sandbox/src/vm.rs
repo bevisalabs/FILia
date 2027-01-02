@@ -2291,23 +2291,39 @@ pub fn linux_baseline(linux: &Installed) -> Option<(String, usize)> {
     Some((info.into_iter().take(2).collect::<Vec<_>>().join(", "), n))
 }
 
-/// The Android baselines of the activated snapshot: the snapshot id and the learned types.
+/// The Android baselines of the activated phone: their id and the learned types. The id is the one
+/// the runs use (`baseline_id` in android-snapshot.sh): `BASEID`, which belongs to the image and the
+/// machine, or, activated by an older FILia without it, the snapshot's.
 pub fn android_baseline(
     data: &Path,
     ram: &Path,
     android: &Installed,
 ) -> Option<(String, Vec<String>)> {
-    let sums = ram
-        .join(format!("android-{}", android.version))
-        .join("snap/SHA256SUMS");
-    let o = Command::new("sha256sum").arg(&sums).output().ok()?;
-    if !o.status.success() {
+    let vb = ram.join(format!("android-{}", android.version));
+    let sums = vb.join("snap/SHA256SUMS");
+    if !sums.is_file() {
+        return None; // not activated
+    }
+    let id: String = match fs::read_to_string(vb.join("BASEID")) {
+        Ok(s) => s
+            .chars()
+            .filter(|c| matches!(c, '0'..='9' | 'a'..='f'))
+            .take(16)
+            .collect(),
+        Err(_) => {
+            let o = Command::new("sha256sum").arg(&sums).output().ok()?;
+            if !o.status.success() {
+                return None;
+            }
+            String::from_utf8_lossy(&o.stdout)
+                .chars()
+                .take(16)
+                .collect()
+        }
+    };
+    if id.len() != 16 {
         return None;
     }
-    let id: String = String::from_utf8_lossy(&o.stdout)
-        .chars()
-        .take(16)
-        .collect();
     let mut types: Vec<String> = fs::read_dir(data.join("android-baseline").join(&id))
         .into_iter()
         .flatten()
@@ -2772,6 +2788,40 @@ mod tests {
         );
         assert_eq!(bundle_name(Path::new("filia-sandbox-vm-a b.tar")), None);
         assert_eq!(bundle_name(Path::new("other.tar")), None);
+    }
+
+    /// `bundle check` said "no baselines" right after they were learned: it looked under the
+    /// snapshot's id, the runs under BASEID (2 Jan 2027).
+    #[test]
+    fn the_phones_baselines_are_found_under_the_id_the_runs_use() {
+        let d = tempfile::tempdir().unwrap();
+        let (data, ram) = (d.path().join("data"), d.path().join("ram"));
+        let a = Installed {
+            guest: "android",
+            version: "1".into(),
+            dir: data.join("android/1"),
+            watermark: None,
+            active: true,
+        };
+        let learned = |id: &str| {
+            let t = data.join("android-baseline").join(id).join("png");
+            fs::create_dir_all(&t).unwrap();
+            fs::write(t.join("always"), "x\n").unwrap();
+        };
+        learned("0123456789abcdef");
+        assert_eq!(android_baseline(&data, &ram, &a), None);
+        fs::create_dir_all(ram.join("android-1/snap")).unwrap();
+        fs::write(ram.join("android-1/snap/SHA256SUMS"), "a snapshot\n").unwrap();
+        // an older activation: the snapshot's id
+        let (id, types) = android_baseline(&data, &ram, &a).unwrap();
+        assert!(types.is_empty());
+        learned(&id);
+        assert_eq!(android_baseline(&data, &ram, &a).unwrap().1, ["png"]);
+        fs::write(ram.join("android-1/BASEID"), "0123456789abcdef\n").unwrap();
+        assert_eq!(
+            android_baseline(&data, &ram, &a),
+            Some(("0123456789abcdef".into(), vec!["png".into()]))
+        );
     }
 
     #[test]

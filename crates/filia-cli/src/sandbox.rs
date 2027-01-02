@@ -1281,10 +1281,9 @@ pub fn check_vm(s: &filia_config::Sandbox) -> Result<bool> {
                     shown(&ram),
                     match bl {
                         Some((id, t)) if !t.is_empty() =>
-                            format!("; baselines of snapshot {id}: {}", t.join(", ")),
-                        Some((id, _)) => format!(
-                            "; no baselines for snapshot {id} yet: filia sandbox baseline --android"
-                        ),
+                            format!("; baselines {id}: {}", t.join(", ")),
+                        Some((id, _)) =>
+                            format!("; no baselines ({id}) yet: filia bundle baseline --android"),
                         None => String::new(),
                     }
                 );
