@@ -445,7 +445,8 @@ esac
     );
     script(
         &spike.join("android-relearn.sh"),
-        r#"HERE=$(cd "$(dirname "$0")" && pwd); echo learn >>"$HERE/../../log"
+        r#"[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # it sources a bash file (sh may be dash)
+HERE=$(cd "$(dirname "$0")" && pwd); echo learn >>"$HERE/../../log"
 . "$HERE/tools/android-snapshot.sh"; d=$ANDROID_BASELINE/$(snap_id "$VB/snap")
 mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d/INFO"
 "#,
