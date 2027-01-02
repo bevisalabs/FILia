@@ -1,7 +1,7 @@
 import type {
   BlockDiff, BlockQuery, ChangeQuery, EvidenceQuery, FindingEvidence, FindingQuery, FindingRow, ChangeRow, Copies, HexDiff, HexQuery, CopyKind, CopyRow, FileRow, FolderRef, FolderSet, GroupDetail, GroupSet,
   SetFolder, SetQuery, SetRoot, SetRootQuery, TileFile, GroupQuery, GroupRow, Issues, Overview, Page, PairDetail, PairQuery, PairRow,
-  LiveStatus, Snapshot, VariantView, CheckInfo, CheckStatus,
+  LiveStatus, Snapshot, VariantView, CheckInfo, CheckStatus, PictureView,
 } from "./types";
 
 /** Where the UI gets its data: the local `filia serve` API, or a snapshot
@@ -26,6 +26,9 @@ export interface DataSource {
   findings(q: FindingQuery): Promise<Page<FindingRow>>;
   /** The bytes behind a finding; reads the file, so only with a server (null in an export). */
   findingEvidence(id: number, q?: EvidenceQuery): Promise<FindingEvidence | null>;
+  /** Where a picture of phase 5 comes from: the server's `/api/artifacts/ID`, or the data: URI
+   *  embedded in the export; null when neither holds it. */
+  pictureUrl(p: PictureView): string | null;
 }
 
 export class ApiError extends Error {
@@ -106,6 +109,7 @@ export class ApiSource implements DataSource {
   hexdiff(q: HexQuery) { return this.orNull(this.get<HexDiff>("hexdiff", { ...q })); }
   findings(q: FindingQuery) { return this.get<Page<FindingRow>>("findings", { ...q }); }
   findingEvidence(id: number, q: EvidenceQuery = {}) { return this.orNull(this.get<FindingEvidence>(`findings/${id}/evidence`, { ...q })); }
+  pictureUrl(p: PictureView) { return p.id === null ? null : `/api/${this.base}artifacts/${p.id}`; }
 
   private async orNull<T>(p: Promise<T>): Promise<T | null> {
     try { return await p; }
@@ -289,6 +293,8 @@ export class LocalSource implements DataSource {
   async blockdiff(_q: BlockQuery): Promise<BlockDiff | null> { return null; }
   async hexdiff(_q: HexQuery): Promise<HexDiff | null> { return null; }
   async findingEvidence(_id: number, _q?: EvidenceQuery): Promise<FindingEvidence | null> { return null; }
+  /** Only a data: URI of an image, as `filia export --html` embeds it. */
+  pictureUrl(p: PictureView) { return p.data?.startsWith("data:image/png;base64,") ? p.data : null; }
 
   async groupSet(group: number, q: SetQuery) {
     const detail = this.groupById.get(group);

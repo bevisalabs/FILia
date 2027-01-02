@@ -432,11 +432,15 @@ fn now_ns() -> Option<i64> {
         .and_then(|d| i64::try_from(d.as_nanos()).ok())
 }
 
-/// The pictures phase 5 made (the audio analysis' spectrograms, drawn on the host) next to the
-/// result file: `RESULT.d/<file id>-<name>.png`, each recorded with its path in the result's
-/// sandbox record (the result itself stays one file, with no images in it). Never into a
-/// scanned tree: the folder is the result's own.
+/// The pictures phase 5 made (the audio analysis' spectrograms, drawn on the host) next to a
+/// JSON result: `RESULT.json.d/<file id>-<name>.png`, each recorded with its path in the
+/// result's sandbox record (the JSON itself holds no images). A `.filia` result keeps them in
+/// its own `artifacts` table instead (filia-store), so nothing is written here for it. Never
+/// into a scanned tree: the folder is the result's own.
 pub(crate) fn write_artifacts(report: &mut ScanReport, output: &Path) -> Result<()> {
+    if !is_json(output) {
+        return Ok(());
+    }
     let Some(phase) = report.sandbox.as_mut() else {
         return Ok(());
     };

@@ -2,6 +2,7 @@
   import { app } from "../lib/context";
   import { num } from "../lib/format";
   import PathText from "./PathText.svelte";
+  import Spectrogram from "./Spectrogram.svelte";
 
   /** Phase 5 of the scan: which files were selected for the sandbox, and what became of them. */
   const { overview: o } = app();
@@ -15,6 +16,9 @@
   };
   const OUTCOME: Record<string, string> = { "not-reached": "not reached", error: "could not be opened" };
   const notReached = $derived(p.files.filter((f) => f.outcome === "not-reached").length);
+  const pictures = p.pictures ?? [];
+  const FIRST = 10;
+  let allPictures = $state(false);
 </script>
 
 <div class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900" data-testid="sandbox-phase" data-status={p.status}>
@@ -42,5 +46,24 @@
       {/each}
     </ul>
     {#if p.files.length > 50}<p class="border-t border-zinc-200 px-4 py-2 text-xs text-zinc-500 dark:border-zinc-800">… and {num(p.total - 50)} more.</p>{/if}
+  {/if}
+  {#if pictures.length}
+    <div class="border-t border-zinc-200 px-4 py-3 dark:border-zinc-800" data-testid="sandbox-pictures">
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-zinc-500">Audio spectrograms</h3>
+      <p class="mt-1 text-xs text-zinc-500">Drawn by FILia from the audio analysis' raw levels, one per audio file or audio stream of a video (findings FM-117, FM-118).</p>
+      <ul class="mt-2 space-y-4">
+        {#each allPictures ? pictures : pictures.slice(0, FIRST) as f (f.file_id)}
+          <li data-testid="sandbox-picture-file">
+            <div class="mb-1 truncate text-sm"><PathText path={f.path} /></div>
+            <div class="grid gap-4 lg:grid-cols-2">
+              {#each f.items as pic (pic.name)}<Spectrogram picture={pic} />{/each}
+            </div>
+          </li>
+        {/each}
+      </ul>
+      {#if pictures.length > FIRST && !allPictures}
+        <button class="mt-2 text-xs text-[var(--n-accent)] hover:underline" onclick={() => (allPictures = true)}>Show all {num(pictures.length)} files</button>
+      {/if}
+    </div>
   {/if}
 </div>

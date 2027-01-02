@@ -12,7 +12,7 @@ mod paths;
 mod read;
 mod schema;
 pub mod view;
-mod write;
+pub(crate) mod write;
 
 pub use error::{Error, Result};
 pub use read::Store;

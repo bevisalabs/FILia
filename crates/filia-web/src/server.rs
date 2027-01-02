@@ -368,6 +368,7 @@ fn app(source: Source, token: String, hosts: Vec<String>, checks: Option<Arc<Che
         .route("/blockdiff", get(blockdiff))
         .route("/findings", get(findings))
         .route("/findings/{id}/evidence", get(finding_evidence))
+        .route("/artifacts/{id}", get(artifact))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,
@@ -1001,6 +1002,39 @@ async fn hexdiff(State(st): St, Query(q): Query<HexQuery>) -> Response {
         Ok(Ok(None)) => (StatusCode::NOT_FOUND, "file not in this report").into_response(),
         Ok(Err((code, msg))) => (code, msg).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "comparison failed").into_response(),
+    }
+}
+
+/// One picture of phase 5 (an audio spectrogram), by its id in the result file only: no name
+/// or path from the request reaches a lookup. Always `image/png` (the store holds nothing
+/// else; `X-Content-Type-Options: nosniff` like every response).
+async fn artifact(State(st): St, UrlPath(id): UrlPath<u64>) -> Response {
+    let Some(store) = st.store() else {
+        return match st.source {
+            Source::Checks => not_yet_text("this page shows single-file checks only"),
+            _ => not_yet(),
+        };
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        let store = store.lock().unwrap_or_else(|p| p.into_inner());
+        store.artifact(id)
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(a))) => (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("image/png")),
+                (
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("inline"),
+                ),
+            ],
+            a.bytes,
+        )
+            .into_response(),
+        Ok(Ok(None)) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "query failed").into_response(),
     }
 }
 

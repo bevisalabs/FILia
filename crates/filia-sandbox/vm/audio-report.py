@@ -11,10 +11,12 @@
 # stream with its "stream" description, or an "extract-failed" line).
 # ITEMS gets "audio-error" or "audio-no-output" when nothing usable came back,
 # "audio-extract-error N" when ffmpeg could not take streams out; JSON_OUT the
-# checked report ({"stream_count", "streams", "failed", "errors"}), which
+# checked report ({"stream_count", "streams", "failed", "errors"}; each stream names its
+# spectrogram's number, "spectrogram"), which
 # `filia scan` turns into findings (FM-117, FM-118) and keeps in the result.
 import json
 import math
+import re
 import sys
 
 
@@ -93,6 +95,11 @@ def check(r):
     if isinstance(e, dict):
         out["echo"] = {"peak_ms": num(e.get("peak_ms"), 0, 1e6), "z": num(e.get("z"), -1e6, 1e6),
                        "echo_like": flag(e.get("echo_like"))}
+    # which spectrogram-N.lvl the analyser wrote for this file or stream (the host labels the
+    # picture with the stream and its sample rate); only the number, 0-15
+    lv = r.get("levels")
+    m = re.fullmatch(r"spectrogram-([0-9]{1,2})\.lvl", lv) if isinstance(lv, str) else None
+    out["spectrogram"] = int(m.group(1)) if m and int(m.group(1)) < 16 else None
     return out
 
 

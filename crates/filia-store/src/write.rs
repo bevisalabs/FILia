@@ -2,11 +2,24 @@ use crate::error::Result;
 use crate::paths::{display, to_bytes};
 use crate::schema::{DDL, SCHEMA_VERSION};
 use crate::view::ChangeSummary;
-use filia_core::{MatchKind, ScanReport, Side};
+use filia_core::{MatchKind, SandboxArtifact, ScanReport, Side};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The signature every PNG starts with.
+pub(crate) const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// One row of the `artifacts` table.
+struct Picture<'a> {
+    id: u64,
+    file: i64,
+    analysis: String,
+    idx: i64,
+    name: String,
+    bytes: &'a [u8],
+}
 
 /// Writes `report` to `path` as a new result file. The database is built in a
 /// temporary file next to `path` and renamed at the end, so a crash never
@@ -75,10 +88,54 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             serde_json::json!({ "rulesets": i.rulesets, "inspected": i.inspected, "reused": i.reused, "covered": i.covered }).to_string(),
         ));
     }
+    // the pictures of phase 5 go into their own table; the sandbox record names them by id
+    let mut pictures: Vec<Picture<'_>> = Vec::new();
     if let Some(sb) = &r.sandbox {
+        let mut sb = sb.clone();
+        let originals = r.sandbox.as_ref().map(|s| &s.files);
+        for (fi, f) in sb.files.iter_mut().enumerate() {
+            for (ai, a) in f.artifacts.iter_mut().enumerate() {
+                a.id = None;
+                let Some(bytes) = originals
+                    .and_then(|o| o.get(fi))
+                    .and_then(|o| o.artifacts.get(ai))
+                    .map(|o| o.bytes.as_slice())
+                    .filter(|b| !b.is_empty())
+                else {
+                    // not drawn in this run (a JSON result's picture keeps its path)
+                    continue;
+                };
+                a.size = bytes.len() as u64;
+                if !bytes.starts_with(PNG_MAGIC) {
+                    a.note = "not kept: not a PNG".into();
+                    continue;
+                }
+                if bytes.len() > SandboxArtifact::MAX_BYTES {
+                    a.note = format!(
+                        "not kept: {} KiB, over the {} KiB a result file keeps per picture",
+                        bytes.len().div_ceil(1024),
+                        SandboxArtifact::MAX_BYTES / 1024
+                    );
+                    continue;
+                }
+                let id = pictures.len() as u64 + 1;
+                let (analysis, idx) = a.analysis_and_index();
+                a.id = Some(id);
+                a.path.clear();
+                a.note.clear();
+                pictures.push(Picture {
+                    id,
+                    file: f.file as i64,
+                    analysis,
+                    idx: idx as i64,
+                    name: a.name.clone(),
+                    bytes,
+                });
+            }
+        }
         meta.push((
             "sandbox",
-            serde_json::to_string(sb).expect("sandbox serialize"),
+            serde_json::to_string(&sb).expect("sandbox serialize"),
         ));
     }
     if let Some(c) = &r.check {
@@ -103,6 +160,20 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             tx.prepare("INSERT INTO ignore_files (id, path, display) VALUES (?1, ?2, ?3)")?;
         for (i, p) in r.ignore_files.iter().enumerate() {
             st.execute(params![i as i64, to_bytes(p), display(p)])?;
+        }
+        let mut st = tx.prepare(
+            "INSERT INTO artifacts (id, file_id, analysis, idx, name, mime, bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'image/png', ?6)",
+        )?;
+        for p in &pictures {
+            st.execute(params![
+                p.id as i64,
+                p.file,
+                p.analysis,
+                p.idx,
+                p.name,
+                p.bytes
+            ])?;
         }
     }
 

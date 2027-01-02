@@ -1468,6 +1468,7 @@ name = "filia-sandbox"
 version = "0.2.0"
 dependencies = [
  "filia-core",
+ "filia-store",
  "png",
  "serde",
  "serde_json",
@@ -1486,6 +1487,7 @@ dependencies = [
 name = "filia-store"
 version = "0.2.0"
 dependencies = [
+ "base64",
  "filia-core",
  "filia-inspect",
  "filia-testkit",

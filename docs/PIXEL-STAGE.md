@@ -159,8 +159,12 @@ FM-118 tracking signals). Their reports pass the parser jail and are checked aga
 said in the run ("no audio stream"), not a finding; a stream ffmpeg cannot take out is a note, and
 an ffmpeg crash the sandbox's own crash finding. The spectrogram of each file or stream leaves the VM as raw
 levels only (`--levels`: `FSPG`, width, height, one byte per pixel; run-one.sh takes nothing else
-from the results tar); the host draws the PNG and the scan keeps it next to the result
-(`RESULT.filia.d/`, its path in the file's sandbox record). Still open: calibrated thresholds.
+from the results tar; the analyser's JSON names the levels file, so the host knows which stream
+each picture shows and its sample rate); the host draws the PNG (indexed, 256 colours) and the
+`.filia` result keeps it in its `artifacts` table (schema 6, ARCHITECTURE section 6; a JSON
+result next to it, `r.json.d/`). The web page and the HTML export show it with the stream's
+label, time and frequency axes (0 to Nyquist) and the 17.5–22 kHz beacon band. Still open:
+calibrated thresholds.
 
 ## The target design (as decided)
 
