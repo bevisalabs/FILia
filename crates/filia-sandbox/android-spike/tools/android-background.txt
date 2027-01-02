@@ -30,6 +30,10 @@ file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_historical_
 # The same app's other two files of that job (benign runs of 12 types, 2 Jan 2027).
 file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_shared_prefs.xml
 file /data/user_de/N/com.android.settings/shared_prefs/app_optimization_mode_shared_prefs.xml
+file /data/user_de/N/com.android.settings/cache/battery-usage-db-vN.lck
+# The system's app usage statistics start a new file per day: seen when the snapshot was older
+# than a day (restored with the clock 60 days later, 2 Jan 2027: the only other difference).
+file /data/system_ce/N/usagestats/daily/N
 # The package manager's record of which app loaded which code file (AOSP PackageDexUsage),
 # written at most every 15 minutes by a timer: in longer runs of benign files (2 Jan 2027).
 file /data/system/package-dex-usage.pb
