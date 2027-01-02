@@ -31,6 +31,25 @@ npm run check     # type check
 npm run build     # rebuild dist/index.html, then rebuild the Rust binary
 ```
 
+## README screenshots
+
+The pictures in `docs/images/` come from a real scan of a small generated sample folder
+(`ui/screenshots/sample.ts`: synthetic photos and a video, FILia's own audio positives from
+`filia-audio-gen`, a JPEG with a ZIP after its end, a PDF with a script, a file named
+`invoice.pdf.exe`; no third-party or personal media). To remake them after a UI change, on Linux
+with Rust, Node 22+ and `script` (util-linux):
+
+```sh
+scripts/screenshots.sh      # builds the CLI, then runs ui/screenshots/readme.spec.ts
+```
+
+It writes WebP files (light theme, the findings page also dark) straight into `docs/images/`;
+check them and commit the ones that changed. The spectrogram is the audio analysis that phase 5
+runs in the VM, run on the host on the generated beacon file and read by the sandbox's own code
+(`spectrogram_fixture` with a file name and an analysis folder). The single-file check shows the
+sandbox as not available, because the capture runs without a container engine. This is not a
+test: `npx playwright test` reads `playwright.config.ts`, which only runs `ui/e2e/`.
+
 ## Tests
 
 ```sh
