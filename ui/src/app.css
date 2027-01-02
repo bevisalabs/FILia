@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* the README screenshot helpers are not part of the page: their inline HTML must not add classes */
+@source not "../screenshots";
 
 /* Dark is the default; the toggle stores "light" or "dark" (data-theme on <html>). */
 @custom-variant dark (&:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *));
