@@ -444,11 +444,15 @@ filia bundle install DIR/filia-bundle-V.tar        # offline: checks every file 
 Which entries go in comes from the setup: the YARA rule sets of `[inspect.yara]` (the named
 `rulesets`, or every `yara-rules` entry of the manifest), the watermark decoders when the VM
 sandbox has a `watermark` runtime, and `[bundle] models = ["ID", …]`; `--only IDS` and `--types
-TYPES` add more for one run. A model bundle of the old `filia models bundle` can also be used
-without installing: `inspect.models = "filia-models.tar"` in the configuration (or
-`--set inspect.models=filia-models.tar` on `scan` and `dev features`) checks it against the
-manifest and uses it for that run only, from a temporary folder; nothing is installed. A folder there is used as another model folder; `inspect.models_manifest` checks a
-bundle against your own manifest. Both are part of the stored configuration of a result.
+TYPES` add more for one run. A bundle can also be used without installing:
+`inspect.models = "filia-bundle-V.tar"` in the configuration (or
+`--set inspect.models=filia-bundle-V.tar` on `scan` and `dev features`) checks every part of the
+installation bundle against its `SHA256SUMS`, the files of its models part against the built-in
+list and the bundle's `manifest-extra.toml`, and uses them for that run only, from a temporary
+folder; nothing is installed. The models part alone (`filia-models.tar`, or a bundle of the old
+`filia models bundle`) works the same way, checked against the manifest. A folder there is used
+as another model folder; `inspect.models_manifest` checks a model bundle against your own
+manifest, and with an installation bundle requires its entries of your own to be in it. Both are part of the stored configuration of a result.
 
 `bundle prepare` asks for each licence. Every entry has a licence class: `permissive`,
 `non-commercial` or `unlicensed`. The last two are offered for your own investigation (owner

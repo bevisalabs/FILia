@@ -657,6 +657,17 @@ fn member_kind(name: &str) -> Option<&'static str> {
 /// a known name and a regular file, every one listed with its hash, every listed one there.
 /// Returns (kind, file) per part and the SHA-256 of the whole bundle.
 pub fn unpack_checked(bundle: &Path, dir: &Path) -> Result<(Vec<(&'static str, PathBuf)>, String)> {
+    unpack_checked_keeping(bundle, dir, &|_| true)
+}
+
+/// Like [`unpack_checked`], but only the parts whose kind `keep` accepts are written to `dir`;
+/// the others are read and checked against the hash list all the same, and left out of the
+/// returned parts.
+fn unpack_checked_keeping(
+    bundle: &Path,
+    dir: &Path,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<(&'static str, PathBuf)>, String)> {
     let f =
         std::fs::File::open(bundle).with_context(|| format!("cannot open {}", bundle.display()))?;
     let mut hashing = Hashing {
@@ -683,8 +694,16 @@ pub fn unpack_checked(bundle: &Path, dir: &Path) -> Result<(Vec<(&'static str, P
                 bail!("{shown}: twice in the bundle; nothing was installed");
             }
             let to = dir.join(name);
-            let mut w = std::fs::File::create(&to)
-                .with_context(|| format!("cannot write {}", to.display()))?;
+            let kept = keep(kind) || matches!(kind, "sums" | "description");
+            // a part not kept is only hashed
+            let mut w = if kept {
+                Some(
+                    std::fs::File::create(&to)
+                        .with_context(|| format!("cannot write {}", to.display()))?,
+                )
+            } else {
+                None
+            };
             let mut sha = Sha256::new();
             let mut buf = vec![0u8; 1 << 20];
             loop {
@@ -693,9 +712,13 @@ pub fn unpack_checked(bundle: &Path, dir: &Path) -> Result<(Vec<(&'static str, P
                     break;
                 }
                 sha.update(&buf[..n]);
-                w.write_all(&buf[..n])?;
+                if let Some(w) = &mut w {
+                    w.write_all(&buf[..n])?;
+                }
             }
-            w.sync_all()?;
+            if let Some(w) = w {
+                w.sync_all()?;
+            }
             got.push((name.to_string(), kind, to, hex(&sha.finalize())));
         }
     }
@@ -745,10 +768,71 @@ pub fn unpack_checked(bundle: &Path, dir: &Path) -> Result<(Vec<(&'static str, P
     }
     let parts = got
         .into_iter()
-        .filter(|(_, k, ..)| !matches!(*k, "sums" | "description"))
+        .filter(|(_, k, ..)| !matches!(*k, "sums" | "description") && keep(k))
         .map(|(_, k, p, _)| (k, p))
         .collect();
     Ok((parts, whole))
+}
+
+/// Whether `p` is an installation bundle of `filia bundle prepare` (every member under
+/// `filia-bundle/`), not a models part (`filia-models.tar`) or anything else.
+pub fn is_installation_bundle(p: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(p) else {
+        return false;
+    };
+    let mut ar = tar::Archive::new(std::io::BufReader::new(f));
+    let Ok(mut entries) = ar.entries() else {
+        return false;
+    };
+    entries
+        .next()
+        .is_some_and(|e| e.is_ok_and(|e| e.path_bytes().starts_with(format!("{ROOT}/").as_bytes())))
+}
+
+/// `inspect.models = "filia-bundle-V.tar"`: the models part of an installation bundle, unpacked
+/// into `dir` after every part was checked against the bundle's SHA256SUMS, and the list to check
+/// its files against: the built-in list and the bundle's own `manifest-extra.toml` (as `bundle
+/// install` does). With `strict` (`inspect.models_manifest`), each entry of your own must be in
+/// that manifest as the bundle lists it. The sandbox sub-bundles are checked, not unpacked.
+pub fn models_part(
+    bundle: &Path,
+    dir: &Path,
+    strict: Option<&Path>,
+) -> Result<(PathBuf, filia_models::Manifest)> {
+    let (parts, _) = unpack_checked_keeping(bundle, dir, &|k| matches!(k, "models" | "extra"))?;
+    let Some((_, models)) = parts.iter().find(|(k, _)| *k == "models") else {
+        bail!("the bundle has no models part ({MODELS_TAR}): it holds no models or rule sets");
+    };
+    let extra = parts
+        .iter()
+        .find(|(k, _)| *k == "extra")
+        .map(|(_, f)| f.as_path());
+    let m = install_manifest(extra)?;
+    let mine: Vec<&filia_models::Entry> = m.models.iter().filter(|e| !e.is_builtin()).collect();
+    if let Some(f) = strict {
+        let want =
+            filia_models::Manifest::load(f).context("cannot read inspect.models_manifest")?;
+        for e in &mine {
+            match want.get(&e.id) {
+                Some(w) if w.sha256.eq_ignore_ascii_case(&e.sha256) && w.url == e.url => {}
+                _ => bail!(
+                    "{} is not in inspect.models_manifest ({}) as the bundle lists it",
+                    filia_inspect::visible(&e.id),
+                    f.display()
+                ),
+            }
+        }
+    }
+    for e in &mine {
+        eprintln!(
+            "Models: {} ({}, {}) is an entry of your own, listed in {} (the bundle's manifest-extra.toml)",
+            filia_inspect::visible(&e.id),
+            filia_inspect::visible(&e.licence),
+            e.licence_class.as_str(),
+            filia_inspect::visible(&e.origin)
+        );
+    }
+    Ok((models.clone(), m))
 }
 
 fn install(a: InstallArgs) -> Result<()> {

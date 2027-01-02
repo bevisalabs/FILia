@@ -176,15 +176,31 @@ fn attach_given(
         attach_from(rules, &dir, y);
         return Ok(());
     }
-    let m = match manifest {
-        Some(f) => {
-            filia_models::Manifest::load(f).context("cannot read inspect.models_manifest")?
-        }
-        None => filia_models::Manifest::pinned(),
-    };
     let tmp = tempfile::tempdir().context("cannot create a temporary folder")?;
-    let dir = filia_models::ModelDir::new(tmp.path());
-    let mut f = std::fs::File::open(p).with_context(|| format!("cannot open {}", p.display()))?;
+    // an installation bundle of `filia bundle prepare`: its models part, every part checked
+    // against its SHA256SUMS, the files against the built-in list + its manifest-extra.toml
+    let (m, models_tar) = if crate::bundle::is_installation_bundle(p) {
+        let parts = tmp.path().join("bundle");
+        std::fs::create_dir(&parts).context("cannot create a temporary folder")?;
+        let (tar, m) = crate::bundle::models_part(p, &parts, manifest).with_context(|| {
+            format!(
+                "inspect.models: {} is not a usable installation bundle",
+                p.display()
+            )
+        })?;
+        (m, tar)
+    } else {
+        let m = match manifest {
+            Some(f) => {
+                filia_models::Manifest::load(f).context("cannot read inspect.models_manifest")?
+            }
+            None => filia_models::Manifest::pinned(),
+        };
+        (m, p.to_path_buf())
+    };
+    let dir = filia_models::ModelDir::new(tmp.path().join("models"));
+    let mut f = std::fs::File::open(&models_tar)
+        .with_context(|| format!("cannot open {}", models_tar.display()))?;
     let r = filia_models::install(&mut f, &m, &dir).with_context(|| {
         format!(
             "inspect.models: {} is not a usable model bundle",
@@ -478,12 +494,25 @@ pub fn rules(a: RulesArgs) -> Result<()> {
 
 /// `scan --json-lines`: one JSON line per file with findings, or checked only in part, in the
 /// format of the old `filia inspect --json` (path, findings: rule, severity, title, detail,
-/// offset; coverage). Every severity; the consumer filters.
-pub fn print_json_lines(r: &ScanReport) -> Result<()> {
+/// offset; coverage). Every severity; the consumer filters. `given` pairs each root as the
+/// scan resolved it with the path named on the command line: the lines show the paths as
+/// given (relative stays relative), in the order of the arguments, as `inspect --json` did.
+/// The result file keeps the resolved, absolute paths.
+pub fn print_json_lines(r: &ScanReport, given: &[(PathBuf, PathBuf)]) -> Result<()> {
     use std::io::Write;
     let Some(i) = &r.inspection else {
         return Ok(());
     };
+    let mut coverage: Vec<(usize, PathBuf, &filia_core::FileCoverage)> = i
+        .coverage
+        .iter()
+        .map(|c| {
+            let (root, path) = as_given(&r.files[c.file].path, given);
+            (root, path, c)
+        })
+        .collect();
+    // per argument, then path order (that of `inspect`: each folder's entries sorted)
+    coverage.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
     let title = |id: &str| -> String {
         i.rules
             .iter()
@@ -491,7 +520,7 @@ pub fn print_json_lines(r: &ScanReport) -> Result<()> {
             .map_or_else(String::new, |x| x.title.clone())
     };
     let mut out = std::io::stdout().lock();
-    for c in &i.coverage {
+    for (_, path, c) in coverage {
         let mut hits: Vec<&filia_core::Finding> =
             i.findings.iter().filter(|f| f.file == c.file).collect();
         let partly = c.coverage.level == CoverageLevel::Partial;
@@ -500,7 +529,7 @@ pub fn print_json_lines(r: &ScanReport) -> Result<()> {
         }
         hits.sort_by_key(|x| std::cmp::Reverse(x.severity));
         let line = serde_json::json!({
-            "path": r.files[c.file].path.to_string_lossy(),
+            "path": path.to_string_lossy(),
             "findings": hits.iter().map(|h| serde_json::json!({
                 "rule": h.rule,
                 "severity": h.severity,
@@ -513,6 +542,26 @@ pub fn print_json_lines(r: &ScanReport) -> Result<()> {
         writeln!(out, "{line}")?;
     }
     Ok(())
+}
+
+/// `path` (resolved by the scan) under the argument it was found through, as given: the index
+/// of that argument and the path. The widest argument that holds it counts (the scan walks
+/// only that one); a path under none stays as it is, after all others.
+fn as_given(path: &Path, given: &[(PathBuf, PathBuf)]) -> (usize, PathBuf) {
+    given
+        .iter()
+        .enumerate()
+        .filter_map(|(n, (canon, shown))| {
+            let rest = path.strip_prefix(canon).ok()?;
+            let p = if rest.as_os_str().is_empty() {
+                shown.clone()
+            } else {
+                shown.join(rest)
+            };
+            Some((canon.components().count(), n, p))
+        })
+        .min_by_key(|(depth, n, _)| (*depth, *n))
+        .map_or_else(|| (given.len(), path.to_path_buf()), |(_, n, p)| (n, p))
 }
 
 /// The findings of a scan with `inspect.enabled`, before the read issues.

@@ -133,8 +133,9 @@ struct ScanArgs {
     #[arg(long, value_parser = severity, value_name = "SEVERITY", default_value = "medium")]
     min_severity: filia_core::Severity,
     /// Print one JSON line per file with findings (or checked only in part) on standard output,
-    /// as `filia inspect --json` did (path, findings with rule, severity, title, detail, offset,
-    /// coverage); no result file is written unless -o names one.
+    /// as `filia inspect --json` did (path as given, findings with rule, severity, title, detail,
+    /// offset, coverage), for one file as for folders; no result file is written unless -o
+    /// names one.
     #[arg(long, conflicts_with = "json")]
     json_lines: bool,
     /// With --update RESULT (or --rescan): only list what phase 5 would open in that result,
@@ -360,6 +361,7 @@ fn scan_command(a: ScanArgs) -> Result<()> {
             cfg: r.cfg.clone(),
             serve: r.serve,
             json: a.json,
+            json_lines: a.json_lines,
             output: r.output.clone(),
             force: r.force,
             sandbox: None,
@@ -886,7 +888,16 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
         );
     }
     if reporting.json_lines {
-        inspect::print_json_lines(&report)?;
+        // the paths as given on the command line, as `inspect --json` printed them
+        let given: Vec<(PathBuf, PathBuf)> = a
+            .paths
+            .iter()
+            .filter_map(|g| {
+                let canon = filia_core::walk::normalize_roots(&[resolve(g)]).ok()?;
+                Some((canon.into_iter().next()?, g.clone()))
+            })
+            .collect();
+        inspect::print_json_lines(&report, &given)?;
     }
     if let Some(s) = server {
         s.live

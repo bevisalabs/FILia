@@ -478,6 +478,60 @@ fn bundle_check_reports_what_the_setup_needs() {
     );
 }
 
+/// `scan --json-lines` prints exactly what the deprecated `inspect --json` printed, byte for
+/// byte: paths as given (relative stays relative), one file or folders, in argument order.
+#[test]
+fn scan_json_lines_are_the_lines_of_inspect_json() {
+    let t = tree();
+    let root = t.path();
+    std::fs::create_dir_all(root.join("a/deep")).unwrap();
+    std::fs::write(root.join("a/deep/x.jpg"), b"GIF89a").unwrap();
+    std::fs::write(root.join("b/s.txt"), b"hi").unwrap();
+    std::fs::write(root.join("b/y.png"), b"GIF89a").unwrap();
+    let abs_a = root.join("a").to_string_lossy().into_owned();
+    let abs_jpg = root.join("a/invoice.jpg").to_string_lossy().into_owned();
+    let cases: Vec<Vec<String>> = vec![
+        vec!["a".into()],
+        vec!["a/".into()],
+        vec!["./b".into()],
+        vec!["b".into(), "a".into()],
+        vec![".".into()],
+        vec!["a/invoice.jpg".into()],
+        vec!["a/deep/x.jpg".into()],
+        vec![abs_a],
+        vec![abs_jpg],
+    ];
+    for args in &cases {
+        let run = |cmd: &[&str]| {
+            let o = filia()
+                .current_dir(root)
+                .args(cmd)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{cmd:?} {args:?}: {}", stderr(&o));
+            o.stdout
+        };
+        let new = run(&["scan", "--no-config", "-q", "--json-lines"]);
+        let old = run(&["inspect", "--no-config", "--json"]);
+        assert!(!new.is_empty(), "{args:?}: no lines");
+        assert_eq!(
+            String::from_utf8_lossy(&new),
+            String::from_utf8_lossy(&old),
+            "{args:?}"
+        );
+        // the paths as given: relative arguments, relative lines
+        if !Path::new(&args[0]).is_absolute() {
+            for l in String::from_utf8_lossy(&new).lines() {
+                let v: Value = serde_json::from_str(l).unwrap();
+                assert!(!Path::new(v["path"].as_str().unwrap()).is_absolute(), "{l}");
+            }
+        }
+    }
+    // no result file was written by any of them
+    assert!(!root.join("filia-report.filia").exists());
+}
+
 #[test]
 fn the_old_functions_have_new_homes() {
     let t = tree();
@@ -490,10 +544,6 @@ fn the_old_functions_have_new_homes() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
-    let new: Vec<Value> = stdout(&o)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
     assert!(!work.path().join("filia-report.filia").exists());
     let o = filia()
         .args(["inspect", "--no-config", "--json"])
@@ -505,27 +555,6 @@ fn the_old_functions_have_new_homes() {
         "{}",
         stderr(&o)
     );
-    let old: Vec<Value> = stdout(&o)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(new.len(), old.len(), "{new:?}\n{old:?}");
-    for (n, o) in new.iter().zip(&old) {
-        // (scan resolves the roots: on Windows a long path where inspect kept the short one)
-        let name = |v: &Value| {
-            v["path"]
-                .as_str()
-                .unwrap()
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(name(n), name(o));
-        assert_eq!(n["findings"][0]["rule"], o["findings"][0]["rule"]);
-        assert_eq!(n["findings"][0]["title"], o["findings"][0]["title"]);
-        assert_eq!(n["coverage"], o["coverage"]);
-    }
     // sandbox run --dry-run: scan --update RESULT --dry-run
     let db = work.path().join("r.filia");
     let o = filia()
