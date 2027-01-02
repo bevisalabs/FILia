@@ -185,7 +185,7 @@ jobs:
         run: |
           name="filia-${{ needs.check.outputs.version }}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp README.md LICENSE docs/filia.example.toml "dist/$name/"
+          cp README.md LICENSE docs/USAGE.md docs/filia.example.toml "dist/$name/"
           [[ "${{ matrix.target }}" == *linux* ]] && cp packaging/systemd/filia-scan@.service packaging/systemd/filia-scan@.timer "dist/$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/filia.exe" "dist/$name/"
