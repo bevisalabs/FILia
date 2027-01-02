@@ -832,6 +832,7 @@ fn two_phones_each_with_its_own_slot_sink_slot_and_run_folder() {
         android_short_quiet: true,
         warmup: vm::Warmup::default(),
         phones: 2,
+        android_only: false,
     };
     let out = vm::run_until(&files, &opts, None, &|_| {});
     assert_eq!(out.len(), 4);
