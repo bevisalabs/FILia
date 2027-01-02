@@ -228,6 +228,7 @@ mod sim {
             mem_mib: 24 * 1024 - 3072 - (256 + 64 * 19 + 512) - (256 + 64 + 512),
             cpus: 19,
             runs: 0,
+            phones: 1,
         };
         println!("budget: {} MiB, {} vCPUs", b.mem_mib, b.cpus);
         let today = Variant {

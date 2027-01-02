@@ -169,6 +169,7 @@ split_rules = false             # also spread the rules of one file over the thr
 sandbox_warmup = true           # VM sandbox: restore each Linux run from a snapshot taken at the batch's start
 sandbox_warmup_every = 0        # ... and take a new one after this many runs per memory size (0 = once per batch)
 sandbox_phone_snapshot = "new"  # Android: a new phone snapshot at every activation ("kept": reuse the one kept on disk)
+sandbox_phones = 0              # VM sandbox: phones at the same time (0 = as RAM and CPUs allow, at most 3)
 
 [bundle]                        # what `filia bundle prepare` adds to the installation bundle
 # Besides what the setup selects by itself (the YARA rule sets of [inspect.yara], the watermark
