@@ -997,6 +997,8 @@ pub fn print(report: &ScanReport) {
 
 #[cfg(test)]
 mod tests {
+    // the phone's tests run on Linux only (its types come from filia-sandbox)
+    #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
     use super::*;
     use filia_config::MinSeverity;
     use filia_core::Inspection;
@@ -1407,6 +1409,8 @@ mod tests {
         (d, r)
     }
 
+    // the phone's types come from filia-sandbox, built on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_phone_gets_every_file_in_scope_after_the_rest() {
         let (_d, r) = with_phone_pending();
@@ -1445,6 +1449,8 @@ mod tests {
         );
     }
 
+    // the phone's types come from filia-sandbox, built on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_phone_opens_the_files_with_findings_first_then_by_type() {
         let (_d, mut r) = with_phone_pending();
@@ -1516,6 +1522,8 @@ mod tests {
         assert!(again.order.lock().unwrap().is_empty());
     }
 
+    // the phone's types come from filia-sandbox, built on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_stop_keeps_the_cut_file_pending_and_a_budget_pauses() {
         let (_d, mut r) = with_phone_pending();
@@ -1605,6 +1613,8 @@ mod tests {
         }
     }
 
+    // the phone's types come from filia-sandbox, built on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn results_of_phones_in_parallel_are_recorded_one_at_a_time() {
         let (_d, mut r) = with_phone_pending();
@@ -1625,6 +1635,8 @@ mod tests {
         );
     }
 
+    // the phone's types come from filia-sandbox, built on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn android_selected_but_not_ready_is_a_finding_per_file() {
         let (_d, mut r) = sample();
@@ -1663,6 +1675,8 @@ mod tests {
         assert!(r.sandbox.as_ref().unwrap().android.is_none());
     }
 
+    // the phone's types come from filia-sandbox, built on Linux only
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_rescan_takes_over_what_the_phone_already_opened() {
         let (_d, mut old) = with_phone_pending();
