@@ -852,6 +852,8 @@ pub struct FileRun {
     pub cfg: ConfigArgs,
     pub serve: bool,
     pub json: bool,
+    /// `scan FILE --json-lines`: the line of the old `inspect --json` instead of the table.
+    pub json_lines: bool,
     pub output: Option<PathBuf>,
     pub force: bool,
     /// Open the file in the sandbox: `None` = as the setup says (`sandbox.enabled`; a sandbox
@@ -869,6 +871,7 @@ pub fn check(a: CheckArgs) -> Result<()> {
         cfg: a.cfg,
         serve: a.serve,
         json: a.json,
+        json_lines: false,
         output: a.output,
         force: a.force,
         sandbox: Some(!a.no_sandbox),
@@ -929,6 +932,9 @@ pub fn scan_file(a: FileRun) -> Result<()> {
     if a.json {
         let mut out = std::io::stdout().lock();
         crate::write_json(&mut out, &report, true)?;
+    } else if a.json_lines {
+        // the path as given, as `inspect --json` printed it
+        crate::inspect::print_json_lines(&report, &[(file.clone(), a.file.clone())])?;
     } else {
         print(&report);
         if let Some(o) = &a.output {

@@ -56,12 +56,16 @@ open_archives = true
 temp_limit = "64GiB"
 
 # Models and YARA rule sets to use instead of the installed ones (`filia
-# bundle install`): a model bundle (used directly, nothing is installed;
-# every file is checked against the manifest) or a model folder.
+# bundle install`): an installation bundle (`filia-bundle-V.tar` of `filia
+# bundle prepare`: its models part, every part checked against its SHA256SUMS
+# and the files against the built-in list and its manifest-extra.toml), a
+# model bundle (`filia-models.tar`, checked against the manifest) or a model
+# folder. A bundle is used directly; nothing is installed.
 # Unset: the installed ones.
-#models = "models-bundle.tar"
-# With a bundle: check it against this manifest instead of the one built into
-# FILia (as `filia bundle install --manifest` does).
+#models = "filia-bundle-V.tar"
+# With a model bundle: check it against this manifest instead of the one built
+# into FILia. With an installation bundle: its entries of your own must be in
+# this manifest (as `filia bundle install --manifest` does).
 #models_manifest = "manifest.toml"
 
 # YARA rule sets installed offline with `filia bundle install` (role

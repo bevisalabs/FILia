@@ -587,6 +587,80 @@ fn bundle_prepare_and_install_what_the_setup_selects() {
     );
     assert!(!offline.join("test-rules").exists());
 
+    // the installation bundle used directly (inspect.models), nothing installed: its models
+    // part, checked against its SHA256SUMS and the built-in list + its manifest-extra.toml
+    let pics = dir.path().join("pics");
+    std::fs::create_dir(&pics).unwrap();
+    let mut jpg = b"\xFF\xD8\xFF\xFE\x00\x20FILIA-YARA-TEST-MARKER in a comment".to_vec();
+    jpg.extend_from_slice(b"\xFF\xD9");
+    std::fs::write(pics.join("a.jpg"), &jpg).unwrap();
+    let nothing = dir.path().join("nothing-installed");
+    let use_bundle = |t: &Path, extra: &[String]| {
+        let mut c = filia(&nothing);
+        c.env("FILIA_HOME", &home)
+            .current_dir(dir.path())
+            .args(["scan", "--no-config", "-q", "--json-lines", "--set"])
+            .arg(format!("inspect.models={}", toml_path(t)));
+        for e in extra {
+            c.args(["--set", e]);
+        }
+        c.arg(&pics).output().unwrap()
+    };
+    for extra in [
+        vec![],
+        vec![format!("inspect.models_manifest={}", toml_path(&manifest))],
+    ] {
+        let o = use_bundle(&tar, &extra);
+        let text = ok(&o);
+        assert!(text.contains("(not installed)"), "{text}");
+        assert!(
+            text.contains("test-rules") && text.contains("manifest-extra.toml"),
+            "{text}"
+        );
+        if cfg!(feature = "yara") {
+            assert_eq!(text.matches("FM-080").count(), 1, "{text}");
+        }
+    }
+    assert!(
+        !nothing.exists(),
+        "nothing may be written to the model folder"
+    );
+    // strict with a manifest that does not list the entry of your own
+    let o = use_bundle(
+        &tar,
+        &[format!("inspect.models_manifest={}", toml_path(&other))],
+    );
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("is not in inspect.models_manifest") && err.contains("installation bundle"),
+        "{err}"
+    );
+    // a damaged installation bundle is refused
+    let o = use_bundle(&bad, &[]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("differs from"), "{err}");
+    // the models part alone (the old model bundle) still works, against the manifest
+    let part = dir.path().join("part");
+    std::fs::create_dir(&part).unwrap();
+    let mut ar = tar::Archive::new(std::fs::File::open(&tar).unwrap());
+    for e in ar.entries().unwrap() {
+        let mut e = e.unwrap();
+        if e.path().unwrap().ends_with("filia-models.tar") {
+            e.unpack(part.join("filia-models.tar")).unwrap();
+        }
+    }
+    let o = use_bundle(
+        &part.join("filia-models.tar"),
+        &[format!("inspect.models_manifest={}", toml_path(&manifest))],
+    );
+    let text = ok(&o);
+    assert!(text.contains("(not installed)"), "{text}");
+    if cfg!(feature = "yara") {
+        assert_eq!(text.matches("FM-080").count(), 1, "{text}");
+    }
+
     let text = ok(&install(&tar, &["--manifest", manifest.to_str().unwrap()]));
     assert!(text.contains(&whole), "{text}");
     assert!(text.contains("installed test-rules"), "{text}");
