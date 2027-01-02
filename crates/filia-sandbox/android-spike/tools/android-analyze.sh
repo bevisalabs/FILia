@@ -34,8 +34,12 @@ settle() {   # until the trace line count is unchanged for two checks (max 20 s)
     sleep 1; i=$((i + 1))
   done
 }
+# Only events with a file name count: do_mmap is also called for memory without a file, the name
+# is then "(fault)", and the kernel's filter compared what the event before had left in the buffer.
+# Until 2 Jan 2027 any process that got memory during a phase could so be listed as a reader of
+# the sample (servicemanager, netd, the network stack, even this script's own wc and sh).
 readers() {  # tgid -> process name (cmdline, else comm), with event counts
-  awk 'match($0, /\( *[0-9]+\)/) { t = substr($0, RSTART + 1, RLENGTH - 2); gsub(/ /, "", t); n[t]++ }
+  awk '/ name="/ && match($0, /\( *[0-9]+\)/) { t = substr($0, RSTART + 1, RLENGTH - 2); gsub(/ /, "", t); n[t]++ }
        END { for (t in n) print n[t], t }' $T/trace | sort -rn | while read c t; do
     nm=$({ tr '\0' ' ' < /proc/$t/cmdline; } 2>/dev/null | cut -d' ' -f1)
     [ -n "$nm" ] || nm="exited:$t"   # short-lived (the helper, app_process): gone before the summary

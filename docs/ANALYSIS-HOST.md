@@ -390,13 +390,21 @@ makes for itself (Chromium: namespaces, chroot, seccomp, ptrace by its crash han
 /proc/self/exe`, reading `/proc/self/maps`) carry the process name (`call unshare by
 chromium`), so the baseline allows them for that program and never for another. (3) Everything
 else, compared with the baseline. Paths are normalised by known patterns only (pids, UUIDs,
-hex strings, random temp names in temp and cache folders), never inside canaries.
+hex strings, random temp names in temp and cache folders; names programs make up by a fixed
+pattern of their own: the viewers' link `filia-open.XXXXXX`, Chromium's and Firefox's downloads,
+gwenview's socket, the number in `/proc/self/fd/N`; the number of a pool thread: `made_up` and
+`thread` in `trace-report.sh`, the first also in `scratch-report.sh`), never inside canaries. The
+folder, the fixed part and the extension stay: a `.desktop` file in `Downloads` is never a
+download of the photo that was opened. A change of these rules needs a new baseline
+(`filia bundle baseline`).
 
 **Baseline** (`baseline.sh`, once per installed image, on the analysis host, offline): a VM with
 the test program `mkbenign` makes harmless files with the image's own programs (video: mp4, mkv,
-webm, avi; audio: mp3, wav, flac, ogg; images: jpg, png, gif, webp, tiff, bmp; a PDF; tar, zip,
-7z, tar.gz of them), then every program FILia uses for a type opens every file of that type
-twice. The union of their items per program and type is the baseline
+webm, avi; audio: mp3, wav, flac, ogg; images: jpg, png, gif, webp, tiff, bmp, avif, heic, jxl; a
+PDF; tar, zip, 7z, tar.gz of them; since 2 Jan 2027 also files of an ordinary size: 30 s of 720p
+video with sound as mp4, mkv, webm, avi, a 6-megapixel jpg, png, heic, and 8 pages of PDF with
+text and a photo, because viewers do more on them than on a 1 s clip), then every program FILia
+uses for a type opens every file of that type twice (a run that did not finish is repeated once). The union of their items per program and type is the baseline
 (`~/.local/share/filia/vm/VERSION.baseline/TOOL-TYPE.items`); real harmless files (the
 evaluation corpus) added to its `samples/` make it better. A run then prints only what is new:
 
@@ -617,7 +625,8 @@ zip opened by bsdtar:
 | **eBPF sensor `filia-sensor`** (aya; ready 0.11 s after start) | 1.05 s | **4.98 s** | **1.15 s** |
 | the same after the review's hardening (guest kernel, jail, reports) | 1.1–1.5 s | ≈ 3.5–5 s (archives), 25–40 s (`open`: every viewer, browsers) | see the load distribution report |
 
-The baseline (19 harmless files, 48 runs, 4 at a time) takes about 2 minutes. With
+The baseline (30 harmless files, 70 runs, 4 at a time) takes about 12 minutes on the
+nested test host (19 files and 48 runs: 2 minutes on the first one). With
 `filia-sensor` instead of bpftrace the sample image shrank from 2.37 GB to 1.59 GB (no LLVM), the
 VM of an `fsprobe` run from 6.2 s to 2.9 s, and refused attempts are told apart
 (`open-write /etc/cron.d/evil (refused)`); a non-blocking connect under way (EINPROGRESS) is not

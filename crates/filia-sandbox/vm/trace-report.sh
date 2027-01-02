@@ -23,19 +23,41 @@ if ! in_jail; then
   exit 0
 fi
 tr -d '\r' <"$TR" | awk -v out="$OUT" '
+  # Names that programs of the image make up at random, each by its own fixed pattern and only in
+  # the folder where that program puts it (the same function in trace-report.sh and
+  # scratch-report.sh; a test compares them). First, before the rules for numbers and hex cut a
+  # random name into pieces. What stays visible: the folder, the fixed part and the extension.
+  function made_up(p) {
+    # mktemp in open-one: the link the viewers get; Chromium: "download" of what it cannot show
+    gsub(/filia-open\.[A-Za-z0-9]{6}/, "filia-open.X", p)
+    gsub(/org\.chromium\.Chromium\.[A-Za-z0-9]{6}/, "org.chromium.Chromium.X", p)
+    # Firefox: eight characters of base64url, the extension of the file, ".part" while it loads
+    if (p ~ /^\/?home\/sandbox\/Downloads\/[A-Za-z0-9_-]{8}\.[a-z0-9]+(\.part)?$/)
+      sub(/\/[A-Za-z0-9_-]{8}\./, "/X.", p)
+    # KDE: the local socket of a program for its helper processes
+    gsub(/\/xdg-run\/gwenview[A-Za-z]{5,6}/, "/xdg-run/gwenviewX", p)
+    # the number of an open file (GLib and KDE save through /proc/self/fd/N); 0 to 2 are fixed
+    gsub(/\/proc\/self\/fd\/([3-9]|[0-9][0-9]+)/, "/proc/self/fd/#", p)
+    return p
+  }
   function norm(p) {          # known variable parts only (review A21)
     if (p ~ /^\/home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p
+    p = made_up(p)
     gsub(/\/proc\/[0-9]+\//, "/proc/#/", p)
     gsub(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, "#uuid", p)
+    # random names, only where programs make them (temp, cache, state folders); the separated
+    # ones before the numbers ("-X" for ".ab1234", not ".ab#")
+    own = (p ~ /^\/tmp\// || p ~ /^\/home\/sandbox\/\.(cache|local\/share)\//)
+    if (own) gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
     gsub(/[0-9a-f]{8,}/, "#hex", p)
     gsub(/(^|[^0-9])[0-9]{4,}/, "&#", p); gsub(/[0-9]{4,}#/, "#", p)
-    # random names, only where programs make them (temp, cache, state folders)
-    if (p ~ /^\/tmp\// || p ~ /^\/home\/sandbox\/\.(cache|local\/share)\//) {
-      gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
+    if (own) {
       gsub(/[a-z]+[A-Z][A-Za-z]*[a-z][A-Za-z]*/, "X", p)
     }
     return p
   }
+  # a thread of a pool: "TaskCon~ller #0" and "#3" are the same program part
+  function thread(c) { sub(/#[0-9]+$/, "#", c); return c }
   # the path as the kernel would read it, for matching (not for display):
   # //, /./ collapsed; /proc/self and /proc/thread-self as /proc/#
   function canon(p) {
@@ -91,13 +113,13 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
     # baseline allows them for that program only, never for another
     else if (ev == "call" && $7 ~ /^(unshare|setns|mount|chroot|pivot_root|ptrace|process_vm|clone-newns|seccomp|capset)/) { c = $7; sub(/-0x.*/, "", c); sub(/-[0-9]+$/, "", c); item("call " c " by " comm) }
     else if (ev == "call")    { item("call " $7) }
-    else if (ev == "signal" && $8 == "handled") { item("signal-handled-" $7 " " comm) }
+    else if (ev == "signal" && $8 == "handled") { item("signal-handled-" $7 " " thread(comm)) }
     else if (ev == "signal")  { item("crash signal-" $7 " " comm) }
     else if (ev == "exec-failed") { item("exec-failed " norm($7)) }
     else if (ev == "truncate") { p = $7; if (!inside(p)) item("truncate " norm(p)) }
     else if (ev == "kill")    { item("kill signal-" $8) }
-    else if (ev == "mprotect-exec" || ev == "mmap-anon-exec") { item("exec-memory " comm) }
-    else if (ev == "symlink" || ev == "hardlink") { p = $7; t = $9; if (!inside(p) || t ~ /^\// || t ~ /\.\./) t = norm(t); gsub(/\+[0-9]+/, "+#", t); item("link " norm(p) " -> " t) }
+    else if (ev == "mprotect-exec" || ev == "mmap-anon-exec") { item("exec-memory " thread(comm)) }
+    else if (ev == "symlink" || ev == "hardlink") { p = $7; t = $9; if (!inside(p) || t ~ /^\// || t ~ /\.\./) t = norm(t); gsub(/\+[0-9]+/, "+#", t); if (p ~ /\/SingletonLock$/) sub(/-[0-9]+$/, "-#", t); item("link " norm(p) " -> " t) }
     else if (ev == "setid-mode") { item("setid " norm($8)) }
     else if (ev == "rename" || ev == "unlink") { p = $7; if (!inside(p) && p !~ /^[^\/]/ || p ~ /\.\./) item(ev " " norm(p)) }
     else if (ev == "open" || ev == "open2") {

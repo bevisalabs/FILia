@@ -27,9 +27,9 @@ proc android.hardware.threadnetwork-service
 file /data/user_de/N/com.android.settings/databases/battery-usage-db-vN-shm
 file /data/user_de/N/com.android.settings/databases/battery-usage-db-vN-wal
 file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_historical_logs.xml
-# servicemanager (binder's service registry, parses no media) listed as a reader at random in
-# benign runs (21 and 22 Dec 2026), in any phase.
-reader scan servicemanager
-reader thumbnail servicemanager
-reader view servicemanager
-reader helper servicemanager
+# The same app's other two files of that job (benign runs of 12 types, 2 Jan 2027).
+file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_shared_prefs.xml
+file /data/user_de/N/com.android.settings/shared_prefs/app_optimization_mode_shared_prefs.xml
+# The package manager's record of which app loaded which code file (AOSP PackageDexUsage),
+# written at most every 15 minutes by a timer: in longer runs of benign files (2 Jan 2027).
+file /data/system/package-dex-usage.pb

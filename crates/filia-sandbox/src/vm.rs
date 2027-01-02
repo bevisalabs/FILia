@@ -408,9 +408,9 @@ fn temp_item(word: &str, rest: &str) -> bool {
             .any(|d| p.starts_with(d))
                 && !p.starts_with("/home/sandbox/.local/share/applications/")
                 && !p.split('/').any(|c| c == "..");
-            let fd = t
-                .strip_prefix("/proc/self/fd/")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            let fd = t.strip_prefix("/proc/self/fd/").is_some_and(|n| {
+                n == "#" || (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            });
             (own_state && fd)
                 || (in_tmp(p)
                     && !t.split('/').any(|c| c == "..")
@@ -2180,6 +2180,12 @@ mod tests {
                 "link /home/sandbox/.local/share/gwenview/recentfolders/X -> /proc/self/fd/23 (refused)",
                 "FM-109",
             ),
+            // the number normalised (trace-report.sh)
+            (
+                "link /home/sandbox/.local/share/user-X.xbel -> /proc/self/fd/#",
+                "FM-109",
+            ),
+            ("link up -> /proc/self/fd/#", "FM-103"),
             ("link up -> /proc/self/fd/3", "FM-103"),
             (
                 "link /home/sandbox/.local/share/applications/x.desktop -> /proc/self/fd/3",

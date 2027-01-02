@@ -41,7 +41,9 @@ SNAP=1 SAMPLE="$F" "$HERE/own-qemu.sh" start > "$OUT/start.txt" 2>&1 || { cat -v
 # the marker before the sample arrives: processes, time, files are compared against it
 "$HERE/own-qemu.sh" sh 'T=/data/local/tmp; date +%s > $T/filia-t0; ps -A -o NAME | sed -E "s/[0-9]+/N/g" | sort -u > $T/filia-ps0; touch $T/filia-mark' >/dev/null
 "$HERE/own-qemu.sh" analyze > "$OUT/analysis.txt" 2>&1
-"$HERE/own-qemu.sh" sh "N='$(printf %s "$name" | tr -cd 'A-Za-z0-9._-')'; $(cat "$HERE/tools/android-items-guest.sh")" > "$OUT/guest.txt" 2>&1
+# the delivered file's name in the guest, as own-qemu.sh start makes it: "sample" and the extension
+ext=$(printf '%s' "$name" | tr -d '\n' | sed -n 's/.*\.\([A-Za-z0-9]\{1,8\}\)$/\1/p' | tr 'A-Z' 'a-z')
+"$HERE/own-qemu.sh" sh "N='sample${ext:+.$ext}'; $(cat "$HERE/tools/android-items-guest.sh")" > "$OUT/guest.txt" 2>&1
 "$HERE/own-qemu.sh" stop
 sleep 1   # the sink flushes its last log lines
 
@@ -86,7 +88,8 @@ comm -23 "$OUT/items" "$OUT/known" | comm -12 - "$OUT/bgknown" > "$OUT/backgroun
 # missing: only what belongs to the file's own path (who read it, the outcome of each phase, its
 # traces under /data/media); the phone's timer-driven services (a daemon, a settings cache) are in
 # "always" by chance after few learning runs, and their absence says nothing about the file
-comm -23 "$BASE/always" "$OUT/items" | grep -E '^(reader|result|helper|mediaid) |^file /data/media/' > "$OUT/missing"
+# (nor does that of what it does on its own, android-background.txt)
+comm -23 "$BASE/always" "$OUT/items" | comm -23 - "$OUT/bgknown" | grep -E '^(reader|result|helper|mediaid) |^file /data/media/' > "$OUT/missing"
 echo "  baseline: $(ls "$BASE/runs" | wc -l) benign runs of $type"
 echo "  new this time ($(wc -l < "$OUT/new")): what benign $type files never made the phone do"; sed 's/^/    + /' "$OUT/new" | cat -v
 [ -s "$OUT/background" ] && echo "  background ($(wc -l < "$OUT/background")): what the phone does on its own (tools/android-background.txt)" && sed 's/^/    . /' "$OUT/background" | cat -v

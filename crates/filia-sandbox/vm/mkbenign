@@ -23,6 +23,30 @@ for t in jpg png gif webp tiff bmp avif heic jxl; do magick -size 64x48 gradient
 # no fonts in the image: a drawing, not text
 magick -size 200x100 xc:white -fill black -draw 'rectangle 10,10 120,60' document.pdf
 cd ..
+# Files of an ordinary size too (not in the archives below): on a 1 s clip or a one-rectangle PDF
+# the viewers stop before their later work starts (Firefox compiles the PDF viewer's JavaScript on
+# helper threads, players start more decoder threads), and that became findings on every benign
+# longer video and PDF (2 Jan 2027).
+L="-f lavfi -i testsrc2=duration=30:size=1280x720:rate=25 -f lavfi -i sine=frequency=330:duration=30"
+X="-c:v libx264 -preset ultrafast -pix_fmt yuv420p -shortest"
+ff $L $X long.mp4
+ff $L $X long.mkv
+ff $L -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 1M -c:a libopus -shortest long.webm
+ff $L -c:v mpeg4 -b:v 2M -shortest long.avi
+magick -size 3000x2000 plasma:fractal -quality 90 large.jpg
+magick large.jpg large.png
+magick large.jpg large.heic
+# a PDF with text on several pages (Helvetica is one of the fonts every PDF reader brings: the
+# image has none) and a photo
+i=1; while [ $i -le 8 ]; do
+  { echo "%%MediaBox 0 0 595 842"; echo "%%Font F1 Helvetica"
+    [ $i != 2 ] || echo "%%Image I1 large.jpg"
+    echo "BT /F1 11 Tf 60 780 Td 14 TL"
+    l=1; while [ $l -le 45 ]; do echo "(Page $i, line $l: an ordinary sentence of an ordinary letter, $((i * l)) words.) Tj T*"; l=$((l + 1)); done
+    echo "ET"; [ $i != 2 ] || echo "q 400 0 0 267 60 60 cm /I1 Do Q"; } >p$i.txt
+  i=$((i + 1))
+done
+mutool create -o long.pdf p1.txt p2.txt p3.txt p4.txt p5.txt p6.txt p7.txt p8.txt; rm -f p?.txt
 bsdtar -cf archive.tar -C b . ; bsdtar --format zip -cf archive.zip -C b . ; (cd b && 7z a -bd -bso0 ../archive.7z . >/dev/null)
 gzip -c archive.tar >archive.tar.gz
 mv b/* . && rmdir b
