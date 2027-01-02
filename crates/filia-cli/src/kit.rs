@@ -117,6 +117,7 @@ fn setup(c: &filia_config::Config) -> String {
     c.scan.exclude_from.clear();
     c.bundle.manifests.clear();
     c.bundle.manifest = PathBuf::new();
+    c.output.file = filia_config::Output::default().file;
     format!(
         "# The setup this kit was made for (filia bundle prepare --kit). Folders to scan are given\n# to run.sh.\n{}",
         c.to_toml()

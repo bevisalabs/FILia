@@ -225,7 +225,12 @@ fn a_kit_is_unpacked_and_run() {
         .unwrap());
     let kit = there.join("filia-kit-t2");
     let toml = std::fs::read_to_string(kit.join("filia.toml")).unwrap();
-    assert!(!toml.contains("/only/on/this/machine"), "{toml}");
+    // (the stand-in scripts' folder is named on purpose)
+    let other = toml.lines().filter(|l| !l.starts_with("vm_scripts"));
+    for l in other {
+        assert!(!l.contains(&d.display().to_string()), "{l}");
+        assert!(!l.contains("/only/on/this/machine"), "{l}");
+    }
     let home = there.join("home");
     let pics = there.join("my files");
     std::fs::create_dir(&pics).unwrap();
