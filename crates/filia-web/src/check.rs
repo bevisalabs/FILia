@@ -244,6 +244,34 @@ impl CheckLive {
         }
     }
 
+    /// A row whose engine runs now but after the others (the phone): added after the rows of
+    /// its group if it was not planned, shown as running with `note` until [`CheckLive::done`].
+    pub fn pending(&self, key: &str, group: &str, label: &str, note: &str) {
+        let mut st = self.lock();
+        let e = LiveEngine {
+            key: key.to_string(),
+            group: group.to_string(),
+            label: label.to_string(),
+            phase: "running",
+            state: None,
+            note: note.to_string(),
+            rules: Vec::new(),
+            worst: None,
+        };
+        match st.status.engines.iter_mut().find(|x| x.key == key) {
+            Some(x) => *x = e,
+            None => {
+                let at = st
+                    .status
+                    .engines
+                    .iter()
+                    .rposition(|x| x.group == group)
+                    .map_or(st.status.engines.len(), |i| i + 1);
+                st.status.engines.insert(at, e);
+            }
+        }
+    }
+
     /// Removes a placeholder row (e.g. the sandbox's, once its programs are known).
     pub fn remove(&self, key: &str) {
         self.lock().status.engines.retain(|e| e.key != key);
@@ -619,6 +647,46 @@ pub(crate) fn free_space(p: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phone's row of a single-file check: pending (running, after the other programs of
+    /// its group) while the phone opens the file, then done in the same place.
+    #[test]
+    fn the_phones_row_is_pending_then_done() {
+        let live = CheckLive::new("c1", "photo.jpg", 3, true);
+        live.plan(&[
+            ("names", "static", "Names"),
+            ("sandbox", "sandbox", "Sandbox"),
+        ]);
+        live.done(&EngineRow::new(
+            "sandbox:open",
+            "sandbox",
+            "open",
+            EngineState::Clean,
+        ));
+        live.remove("sandbox");
+        live.pending(
+            "sandbox:android",
+            "sandbox",
+            "android",
+            "pending: the phone opens it now",
+        );
+        let st = live.status();
+        let keys: Vec<&str> = st.engines.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["names", "sandbox:open", "sandbox:android"]);
+        let a = &st.engines[2];
+        assert_eq!((a.phase, a.state), ("running", None));
+        assert!(a.note.starts_with("pending"));
+        live.done(&EngineRow::new(
+            "sandbox:android",
+            "sandbox",
+            "android",
+            EngineState::Findings,
+        ));
+        let st = live.status();
+        assert_eq!(st.engines.len(), 3);
+        assert_eq!(st.engines[2].phase, "done");
+        assert_eq!(st.engines[2].state, Some(EngineState::Findings));
+    }
 
     #[test]
     fn loopback_hosts() {

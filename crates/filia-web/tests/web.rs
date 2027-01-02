@@ -767,7 +767,9 @@ fn fixture_with_spectrogram() -> (Fixture, Vec<u8>) {
                 1000,
                 png.clone(),
             )],
+            android: String::new(),
         }],
+        android: None,
     });
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("r.filia");

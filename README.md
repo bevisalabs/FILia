@@ -67,7 +67,8 @@ machine. For this picture it ran on FILia's own generated beacon file.</p>
   findings, YARA, duplicates, the result file and its web page.
 - **New**, thresholds still provisional: the audio checks.
 - **Prototype:** the VM sandbox (tested on one development host).
-- **Experimental:** the Android guest and the analyses in the VM.
+- **Experimental:** the Android guest (it opens every file in the background, after the rest of
+  the scan has written its result: `filia scan --status RESULT`) and the analyses in the VM.
 
 The [releases](https://github.com/bevisalabs/FILia/releases) have a single binary for Linux,
 macOS and Windows (and an Arch package), but the latest one, v0.1.1, predates the commands below.

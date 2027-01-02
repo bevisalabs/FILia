@@ -45,6 +45,7 @@ fn options(tools: &[&str], baseline: Option<&Path>) -> Option<VmOptions> {
         android_short_quiet: false,
         warmup: vm::Warmup::default(),
         phones: 0,
+        android_only: false,
     })
 }
 

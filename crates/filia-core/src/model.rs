@@ -654,6 +654,12 @@ pub struct SandboxPhase {
     /// The selected files, in the order they were sent (the most suspicious
     /// first), each with what became of it.
     pub files: Vec<SandboxFile>,
+    /// The Android guest's phase (`sandbox.guests` has `"android"`): it opens every file in
+    /// scope the phone can open, after the rest of the scan, in the background (owner, 2 Jan
+    /// 2027); `status` and the other fields above describe the rest (Linux VMs, analyses).
+    /// `None` when Android is not selected, and in results of older FILia versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<AndroidPhase>,
 }
 
 impl SandboxPhase {
@@ -661,6 +667,76 @@ impl SandboxPhase {
     pub fn ran(&self) -> bool {
         matches!(self.status.as_str(), "done" | "partial")
     }
+
+    /// The files the phone still has to open.
+    pub fn android_pending(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|f| f.android == ANDROID_PENDING)
+            .count()
+    }
+
+    /// The files the phone opened or tried to (done or error).
+    pub fn android_done(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|f| f.android == ANDROID_DONE || f.android == ANDROID_ERROR)
+            .count()
+    }
+
+    /// Whether the Android phase still has work: pending files and not given up.
+    pub fn android_open(&self) -> bool {
+        self.android
+            .as_ref()
+            .is_some_and(|a| a.status != "not-run" && a.status != "done")
+            && self.android_pending() > 0
+    }
+
+    /// Recounts [`AndroidPhase::total`] and [`AndroidPhase::done`] from the files.
+    pub fn recount_android(&mut self) {
+        let total = self.files.iter().filter(|f| !f.android.is_empty()).count() as u64;
+        let done = self.android_done() as u64;
+        if let Some(a) = self.android.as_mut() {
+            a.total = total;
+            a.done = done;
+        }
+    }
+}
+
+/// [`SandboxFile::android`]: the phone has still to open it.
+pub const ANDROID_PENDING: &str = "pending";
+/// [`SandboxFile::android`]: the phone opened it; its findings are in the result.
+pub const ANDROID_DONE: &str = "done";
+/// [`SandboxFile::android`]: the phone's run of it failed (an FM-108 finding says why).
+pub const ANDROID_ERROR: &str = "error";
+/// [`SandboxFile::android`]: Android is selected but cannot run here (an FM-108 finding).
+pub const ANDROID_NOT_RUN: &str = "not-run";
+
+/// The Android phase of phase 5: the phone opens the files one at a time, after the rest of the
+/// scan has written its result; each file's findings are added to the result as it finishes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidPhase {
+    /// `pending` (the rest of the scan is written, the phone has not started yet), `running`,
+    /// `paused` (stopped, its time budget `sandbox.android_max_time` ran out, or the background
+    /// run ended early: `filia scan --resume RESULT` or a rescan goes on), `done`, or `not-run`
+    /// (Android cannot run here; FM-108 findings say why).
+    pub status: String,
+    /// What happened, for people.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// Files for the phone (every file in scope of a type it opens).
+    pub total: u64,
+    /// Of them, opened (or failed).
+    pub done: u64,
+    /// Seconds the phone spent so far, over all runs of the phase.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seconds: u64,
+    /// Files whose phone result was taken over from an earlier result (same content).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reused: u64,
+    /// When the phase last changed, nanoseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ns: Option<i64>,
 }
 
 /// One file of phase 5.
@@ -683,6 +759,11 @@ pub struct SandboxFile {
     /// JSON result keeps it next to the result file (`RESULT.d/`, `path`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<SandboxArtifact>,
+    /// The phone (the Android guest): `pending`, `done`, `error` or `not-run`
+    /// ([`ANDROID_PENDING`] …); empty when the phone does not open this file (not a type it
+    /// opens, or Android is not selected) and in results of older FILia versions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub android: String,
 }
 
 /// One picture of phase 5, e.g. `audio-spectrogram-0.png` (the first audio stream).

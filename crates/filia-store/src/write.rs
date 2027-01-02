@@ -2,7 +2,9 @@ use crate::error::Result;
 use crate::paths::{display, to_bytes};
 use crate::schema::{DDL, SCHEMA_VERSION};
 use crate::view::ChangeSummary;
-use filia_core::{MatchKind, SandboxArtifact, ScanReport, Side};
+use filia_core::{
+    FileId, Finding, MatchKind, RuleInfo, SandboxArtifact, SandboxPhase, ScanReport, Side,
+};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::Path;
@@ -334,26 +336,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             st.execute(params![to_bytes(&e.path), display(&e.path), e.message])?;
         }
         if let Some(i) = &r.inspection {
-            let mut st = tx.prepare(
-                "INSERT INTO findings (file_id, rule, severity, sev_rank, detail, offset, ev_location, ev_offset, ev_bytes, ev_start, ev_len)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            )?;
-            for f in &i.findings {
-                let ev = f.evidence.as_ref();
-                st.execute(params![
-                    f.file as i64,
-                    f.rule,
-                    f.severity.as_str(),
-                    3 - f.severity as i64,
-                    f.detail,
-                    f.offset.map(|o| o as i64),
-                    ev.map(|e| &e.location),
-                    ev.and_then(|e| e.offset).map(|o| o as i64),
-                    ev.map(|e| &e.bytes),
-                    ev.map(|e| e.start),
-                    ev.map(|e| e.len),
-                ])?;
-            }
+            insert_findings(tx, &i.findings)?;
             let mut st = tx.prepare(
                 "INSERT INTO coverage (file_id, level, stages, content, inside, reasons) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
@@ -368,19 +351,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
                     serde_json::to_string(&v.reasons).expect("reasons"),
                 ])?;
             }
-            let mut st = tx.prepare(
-                "INSERT INTO inspection_rules (id, severity, title, description, refs, ruleset) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for x in &i.rules {
-                st.execute(params![
-                    x.id,
-                    x.severity.as_str(),
-                    x.title,
-                    x.description,
-                    serde_json::to_string(&x.references).expect("refs"),
-                    x.ruleset
-                ])?;
-            }
+            insert_rules(tx, &i.rules, "INSERT")?;
         }
         if let Some(c) = &r.changes {
             let mut st = tx.prepare(
@@ -401,5 +372,116 @@ fn insert(tx: &rusqlite::Transaction<'_>, r: &ScanReport) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn insert_findings(tx: &rusqlite::Transaction<'_>, findings: &[Finding]) -> Result<()> {
+    let mut st = tx.prepare(
+        "INSERT INTO findings (file_id, rule, severity, sev_rank, detail, offset, ev_location, ev_offset, ev_bytes, ev_start, ev_len)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    for f in findings {
+        let ev = f.evidence.as_ref();
+        st.execute(params![
+            f.file as i64,
+            f.rule,
+            f.severity.as_str(),
+            3 - f.severity as i64,
+            f.detail,
+            f.offset.map(|o| o as i64),
+            ev.map(|e| &e.location),
+            ev.and_then(|e| e.offset).map(|o| o as i64),
+            ev.map(|e| &e.bytes),
+            ev.map(|e| e.start),
+            ev.map(|e| e.len),
+        ])?;
+    }
+    Ok(())
+}
+
+/// `verb`: `INSERT` into a new file, `INSERT OR REPLACE` into an existing one.
+fn insert_rules(tx: &rusqlite::Transaction<'_>, rules: &[RuleInfo], verb: &str) -> Result<()> {
+    let mut st = tx.prepare(&format!(
+        "{verb} INTO inspection_rules (id, severity, title, description, refs, ruleset) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+    ))?;
+    for x in rules {
+        st.execute(params![
+            x.id,
+            x.severity.as_str(),
+            x.title,
+            x.description,
+            serde_json::to_string(&x.references).expect("refs"),
+            x.ruleset
+        ])?;
+    }
+    Ok(())
+}
+
+/// What the background Android phase adds to a result file in place ([`update_sandbox`]).
+pub struct SandboxUpdate<'a> {
+    /// The new phase 5 record (as [`crate::Store::load_report`] gives it: picture ids kept).
+    pub phase: &'a SandboxPhase,
+    /// The files whose findings `replaced` accepts are removed first (a file the phone opened
+    /// again); then `findings` are added.
+    pub files: &'a [FileId],
+    pub findings: &'a [Finding],
+    /// Rule descriptions to add or replace (the sandbox rules of the new findings).
+    pub rules: &'a [RuleInfo],
+}
+
+/// Updates phase 5 of the result file `path` in place, in one SQLite transaction: readers (the
+/// page of `filia serve`) see the file before or after, never in between. The writer must be
+/// the only one (the Android phase holds the result's lock, `RESULT.lock`). `replaced(rule,
+/// detail)`: whether an existing finding of one of `u.files` is replaced.
+pub fn update_sandbox(
+    path: &Path,
+    u: &SandboxUpdate<'_>,
+    replaced: &dyn Fn(&str, &str) -> bool,
+) -> Result<()> {
+    let mut conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    // the findings table exists from layout 3, the sandbox record is meta JSON
+    if version
+        .as_deref()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_none_or(|v| !(3..=SCHEMA_VERSION).contains(&v))
+    {
+        return Err(crate::Error::Schema {
+            found: version,
+            expected: SCHEMA_VERSION,
+        });
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    {
+        let mut sel = tx.prepare("SELECT id, rule, detail FROM findings WHERE file_id = ?1")?;
+        let mut del = tx.prepare("DELETE FROM findings WHERE id = ?1")?;
+        for &f in u.files {
+            let rows: Vec<(i64, String, String)> = sel
+                .query_map([f as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (id, rule, detail) in rows {
+                if replaced(&rule, &detail) {
+                    del.execute([id])?;
+                }
+            }
+        }
+    }
+    insert_findings(&tx, u.findings)?;
+    insert_rules(&tx, u.rules, "INSERT OR REPLACE")?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('sandbox', ?1)",
+        [serde_json::to_string(u.phase).expect("sandbox serialize")],
+    )?;
+    tx.commit()?;
     Ok(())
 }

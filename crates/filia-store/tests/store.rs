@@ -685,6 +685,7 @@ fn with_pictures(r: &mut ScanReport, big: usize) -> Vec<u8> {
         outcome: "opened".into(),
         runs: Vec::new(),
         artifacts,
+        android: String::new(),
     };
     let mut huge = png.clone();
     huge.resize(big, 7);
@@ -694,6 +695,7 @@ fn with_pictures(r: &mut ScanReport, big: usize) -> Vec<u8> {
         status: "done".into(),
         message: "2 files opened".into(),
         matched: 2,
+        android: None,
         files: vec![
             file(
                 0,
@@ -826,4 +828,129 @@ fn a_damaged_picture_row_is_not_served() {
     drop(c);
     let store = Store::open(&path).unwrap();
     assert!(store.artifact(1).unwrap().is_none());
+}
+
+/// The background Android phase adds each file's findings to a written result in place, in one
+/// transaction: a reader (the page of `filia serve`) that reads meanwhile always sees a whole
+/// result, the counts only grow, and the phone's earlier findings
+/// of a file it opens again are replaced, not doubled.
+#[test]
+fn the_android_phase_adds_findings_in_place_while_readers_read() {
+    use filia_core::{AndroidPhase, Finding, RuleInfo, Severity};
+    use filia_store::view::FindingQuery;
+    use filia_store::{SandboxUpdate, update_sandbox};
+    let lib = generate_library(5, 1);
+    let mut r = scan(&lib.tree);
+    with_pictures(&mut r, 64);
+    r.inspection = Some(Default::default());
+    let n = 40.min(r.files.len());
+    {
+        let p = r.sandbox.as_mut().unwrap();
+        p.files.clear();
+        for id in 0..n {
+            p.files.push(filia_core::SandboxFile {
+                file: id,
+                reason: "in scope".into(),
+                outcome: "opened".into(),
+                runs: Vec::new(),
+                artifacts: Vec::new(),
+                android: "pending".into(),
+            });
+        }
+        p.android = Some(AndroidPhase {
+            status: "running".into(),
+            total: n as u64,
+            ..Default::default()
+        });
+    }
+    let (_d, path, _store) = stored(&r);
+    let phone =
+        |rule: &str, d: &str| d.starts_with("sandbox (android)") && rule.starts_with("FM-1");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let path = path.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let (mut reads, mut last_done, mut last_total) = (0u64, 0u64, 0u64);
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let s = Store::open(&path).expect("a reader always opens the result");
+                let v = s.overview().expect("and reads it whole").sandbox.unwrap();
+                let a = v.android.unwrap();
+                let total = s.findings(&FindingQuery::default()).unwrap().total;
+                assert!(
+                    a.done >= last_done && total >= last_total,
+                    "never backwards"
+                );
+                // read after the record: at least its files' findings (one per file)
+                assert!(total >= a.done, "{total} findings, {} files", a.done);
+                (last_done, last_total) = (a.done, total);
+                reads += 1;
+            }
+            reads
+        })
+    };
+    let mut phase = r.sandbox.clone().unwrap();
+    let rule = RuleInfo {
+        id: "FM-105".into(),
+        severity: Severity::High,
+        title: "network".into(),
+        description: "the phone tried the network".into(),
+        references: Vec::new(),
+        ruleset: "filia-sandbox@test".into(),
+    };
+    for id in 0..n {
+        phase.files[id].android = "done".into();
+        phase.android.as_mut().unwrap().done = id as u64 + 1;
+        let f = vec![Finding {
+            file: id,
+            rule: "FM-105".into(),
+            severity: Severity::High,
+            detail: format!("sandbox (android): dns evil{id}.example"),
+            offset: None,
+            evidence: None,
+        }];
+        update_sandbox(
+            &path,
+            &SandboxUpdate {
+                phase: &phase,
+                files: &[id],
+                findings: &f,
+                rules: std::slice::from_ref(&rule),
+            },
+            &phone,
+        )
+        .unwrap();
+    }
+    // the first file again: its phone finding is replaced
+    let again = vec![Finding {
+        file: 0,
+        rule: "FM-114".into(),
+        severity: Severity::Low,
+        detail: "sandbox (android): deviation".into(),
+        offset: None,
+        evidence: None,
+    }];
+    update_sandbox(
+        &path,
+        &SandboxUpdate {
+            phase: &phase,
+            files: &[0],
+            findings: &again,
+            rules: &[],
+        },
+        &phone,
+    )
+    .unwrap();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(reader.join().unwrap() > 0);
+    let s = Store::open(&path).unwrap();
+    let back = s.load_report().unwrap();
+    let i = back.inspection.unwrap();
+    assert_eq!(i.findings.len(), n);
+    assert_eq!(i.findings.iter().filter(|f| f.file == 0).count(), 1);
+    assert!(i.findings.iter().any(|f| f.file == 0 && f.rule == "FM-114"));
+    assert!(i.rules.iter().any(|x| x.id == "FM-105"));
+    let p = back.sandbox.unwrap();
+    assert!(p.files.iter().all(|f| f.android == "done"));
+    assert_eq!(p.android.unwrap().done, n as u64);
 }

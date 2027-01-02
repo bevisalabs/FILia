@@ -87,7 +87,9 @@ fn main() {
             outcome: "opened".into(),
             runs: Vec::new(),
             artifacts: pics,
+            android: String::new(),
         }],
+        android: None,
     });
     let ins = r.inspection.get_or_insert_with(Default::default);
     ins.findings.extend(found);

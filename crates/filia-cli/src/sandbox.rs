@@ -267,6 +267,51 @@ enum Inner {
     Vm(Box<filia_sandbox::vm::VmOptions>),
 }
 
+impl SandboxRunner {
+    /// The runner of the rest of phase 5: the same without the phone's runs (they come after
+    /// the result is written, [`SandboxRunner::android_only`]). Android's problem, if any, stays:
+    /// the files the phone would open get their FM-108 finding in the Linux batch.
+    pub fn without_android(&self) -> SandboxRunner {
+        let inner = match &self.inner {
+            Inner::Containers { opts, parallel } => Inner::Containers {
+                opts: opts.clone(),
+                parallel: *parallel,
+            },
+            Inner::Vm(o) => {
+                let mut o = o.clone();
+                o.android = None;
+                o.android_only = false;
+                Inner::Vm(o)
+            }
+        };
+        SandboxRunner { inner }
+    }
+
+    /// The runner of the Android phase: only the phone's runs; `None` when the phone cannot run.
+    pub fn android_only(&self) -> Option<SandboxRunner> {
+        match &self.inner {
+            Inner::Vm(o) if o.android.is_some() => {
+                let mut o = o.clone();
+                o.android_only = true;
+                o.android_problem = None;
+                Some(SandboxRunner {
+                    inner: Inner::Vm(o),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether an Android sub-bundle is installed on this machine (for `filia config init`).
+pub fn android_installed() -> bool {
+    data_dir().is_ok_and(|d| {
+        filia_sandbox::bundles::installed(&d, &ram_folder())
+            .iter()
+            .any(|i| i.guest == "android")
+    })
+}
+
 /// The runner of phase 5 for `[sandbox]`, or why the sandbox cannot run.
 pub fn runner(s: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
     runner_with(s, &filia_config::Performance::default())
@@ -503,6 +548,7 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
         android_short_quiet: s.android_quiet == "short",
         warmup: filia_sandbox::vm::Warmup::default(),
         phones: 0,
+        android_only: false,
     })
 }
 
@@ -563,6 +609,17 @@ fn installed_kinds() -> Vec<String> {
 }
 
 impl phase5::Runner for SandboxRunner {
+    fn android(&self) -> phase5::Android {
+        match &self.inner {
+            Inner::Vm(o) if o.android.is_some() => phase5::Android::Ready,
+            Inner::Vm(o) => match &o.android_problem {
+                Some(why) => phase5::Android::Problem(filia_sandbox::safe(why)),
+                None => phase5::Android::NotSelected,
+            },
+            Inner::Containers { .. } => phase5::Android::NotSelected,
+        }
+    }
+
     fn name(&self) -> String {
         match &self.inner {
             Inner::Containers { opts, parallel } => {
@@ -662,6 +719,13 @@ pub fn runs_of(r: &filia_sandbox::Report) -> Vec<filia_core::SandboxRun> {
 /// before leaving.
 pub fn remove_containers_on_interrupt() {
     let _ = ctrlc::set_handler(|| {
+        if crate::android::GRACEFUL.load(std::sync::atomic::Ordering::SeqCst) {
+            // the phone's phase: stop its VM, record where it stopped, then end normally
+            crate::android::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+            let v = filia_sandbox::vm::stop_live();
+            eprintln!("stopping: ended {v} VM run(s); the file being opened stays pending");
+            return;
+        }
         let n = filia_sandbox::remove_live();
         let v = filia_sandbox::vm::stop_live();
         eprintln!("interrupted: removed {n} sandbox container(s), stopped {v} VM run(s)");

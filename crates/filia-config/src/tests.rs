@@ -128,6 +128,7 @@ fn every_key_is_listed() {
     c.sandbox.vm_scripts = "s".into();
     c.sandbox.android_quiet = "short".into();
     c.sandbox.analyses = vec!["auto".into()];
+    c.sandbox.android_max_time = 3600;
     c.bundle.models = vec!["m".into()];
     c.bundle.manifest = "b.toml".into();
     c.bundle.manifests = vec!["c.toml".into()];
@@ -475,6 +476,7 @@ fn the_starter_file_is_short_and_holds_the_answers() {
         preset: Preset::Thorough,
         output: "photos.filia".into(),
         serve: true,
+        android: false,
     };
     let text = starter(&s);
     assert!(text.contains(r"'C:\Users\me\Fotos'"), "{text}");
@@ -494,6 +496,33 @@ fn the_starter_file_is_short_and_holds_the_answers() {
         ..Starter::default()
     }));
     assert!(!d.inspect.enabled);
+}
+
+/// An installed Android sub-bundle: the analysis profile selects the phone (owner, 2 Jan 2027:
+/// on every file, by default, in the background), with no budget of its own.
+#[test]
+fn the_analysis_profile_selects_android_when_it_is_installed() {
+    let c = ok(&starter(&Starter {
+        android: true,
+        ..Starter::default()
+    }));
+    assert_eq!(c.sandbox.guests, ["linux", "android"]);
+    assert_eq!(c.sandbox.android_max_time, 0);
+    let without = ok(&starter(&Starter::default()));
+    assert_eq!(without.sandbox.guests, ["linux"]);
+    // other profiles have no sandbox, so no phone
+    let s = ok(&starter(&Starter {
+        android: true,
+        preset: Preset::Static,
+        ..Starter::default()
+    }));
+    assert!(!s.sandbox.enabled);
+    // the key: a duration, 0 by default, left out of the canonical form while 0
+    let t = ok("version = 1\n[sandbox]\nandroid_max_time = \"12h\"\n");
+    assert_eq!(t.sandbox.android_max_time, 12 * 3600);
+    assert!(!Config::default().to_toml().contains("android_max_time"));
+    assert!(t.to_toml().contains("android_max_time"));
+    assert_ne!(t.sha256(), Config::default().sha256());
 }
 
 #[test]

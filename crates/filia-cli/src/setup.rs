@@ -251,6 +251,7 @@ pub fn ask(
         preset,
         output,
         serve,
+        android: crate::sandbox::android_installed(),
     })
 }
 

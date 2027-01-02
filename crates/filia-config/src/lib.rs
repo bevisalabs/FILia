@@ -441,6 +441,14 @@ pub struct Sandbox {
     /// progress finish); the files not reached are listed. 0 = no limit.
     #[serde(deserialize_with = "de_max_time")]
     pub max_time: u64,
+    /// `engine = "vm"` with `"android"` in `guests`: the time budget of the Android phase,
+    /// which runs after the rest of the scan has written its result (in the background; owner,
+    /// 2 Jan 2027). No file is started on the phone after it; the rest stay pending and
+    /// `filia scan --resume RESULT` or a rescan goes on with them. Counted per run of the
+    /// phase. 0 = no limit (the default). `max_time` is the budget of the rest of phase 5.
+    /// Counts in `config.sha256`; left out of the canonical form while 0.
+    #[serde(deserialize_with = "de_max_time", skip_serializing_if = "is_zero")]
+    pub android_max_time: u64,
     /// `"vm"`: FILia's own KVM VMs (the VM sandbox of the analysis host: a jailed QEMU per run,
     /// the installed sub-bundles of `guests`; no container engine). Or a container engine:
     /// `"auto"` (docker when Kata Containers is installed, since Kata does not support Podman;
@@ -501,6 +509,10 @@ pub struct Sandbox {
 
 fn is_standard(s: &str) -> bool {
     s == "standard"
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 fn is_no_path(p: &Path) -> bool {
@@ -572,6 +584,7 @@ impl Default for Sandbox {
                 .map(|s| s.to_string())
                 .collect(),
             max_time: 0,
+            android_max_time: 0,
             engine: "auto".into(),
             runtime: "auto".into(),
             allow_shared_kernel: false,
@@ -754,6 +767,7 @@ pub const KEYS: &[&str] = &[
     "sandbox.also_rules",
     "sandbox.also_signals",
     "sandbox.max_time",
+    "sandbox.android_max_time",
     "sandbox.engine",
     "sandbox.runtime",
     "sandbox.allow_shared_kernel",
@@ -1682,6 +1696,9 @@ pub struct Starter {
     pub output: String,
     /// `serve.enabled`.
     pub serve: bool,
+    /// An Android sub-bundle is installed on this machine: the analysis profile selects the
+    /// phone too (`guests = ["linux", "android"]`; owner, 2 Jan 2027: on every file, by default).
+    pub android: bool,
 }
 
 /// A TOML string: a literal one ('…') where possible, so Windows paths stay
@@ -1791,11 +1808,24 @@ pub fn starter(s: &Starter) -> String {
             &format!("\"{}\"", p.engine),
             "FILia's own KVM VMs (no Docker); or \"docker\"/\"podman\"",
         ));
-        t.push_str(&kv(
-            "guests",
-            "[\"linux\"]",
-            "+ \"android\" (x86-64-v3 CPU); install: filia bundle install",
-        ));
+        if s.android {
+            t.push_str(&kv(
+                "guests",
+                "[\"linux\", \"android\"]",
+                "the phone opens every file in scope, in the background after the rest",
+            ));
+            t.push_str(&kv(
+                "android_max_time",
+                "0",
+                "the phone's own time budget; 0 = no limit",
+            ));
+        } else {
+            t.push_str(&kv(
+                "guests",
+                "[\"linux\"]",
+                "+ \"android\" (x86-64-v3 CPU); install: filia bundle install",
+            ));
+        }
         t.push_str(&kv(
             "parallel",
             "0",

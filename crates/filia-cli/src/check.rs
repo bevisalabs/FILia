@@ -514,6 +514,8 @@ impl Progress for LiveProgress<'_> {
 
 /// Runs the investigation tree on `job.file`. `root` is what is scanned:
 /// the folder holding only the upload, or the file itself.
+// outside Linux the sandbox runner is uninhabited: the phone's part is unreachable there
+#[cfg_attr(not(target_os = "linux"), allow(unreachable_code, unused_variables))]
 pub fn run(
     eff: &Effective,
     rules: &Ruleset,
@@ -617,14 +619,51 @@ pub fn run(
                 live.running("sandbox", "opening the file with the programs for its type");
                 live.step("Sandbox");
                 let ctx = phase5::Context::new(filia_inspect::Scope::All, Some(rules));
+                // the other programs first, then the phone (owner, 2 Jan 2027: the other
+                // results are there while the phone still works)
+                let rest = runner.without_android();
                 phase5::run(
                     &mut report,
                     &s,
                     &ctx,
-                    Ok(&runner as &dyn phase5::Runner),
+                    Ok(&rest as &dyn phase5::Runner),
                     &|_, f| live.finding(f.severity),
                     &|_, _| {},
                 );
+                phase5::mark_android(&mut report, &ctx, &phase5::Runner::android(&runner), None);
+                if report.sandbox.as_ref().is_some_and(|p| p.android_open())
+                    && let Some(phone) = runner.android_only()
+                {
+                    let rows = engines(&report, file, rules, &yara, &SandboxState::Ran);
+                    if rows.iter().any(|r| r.key.starts_with("sandbox:")) {
+                        live.remove("sandbox");
+                    }
+                    for r in rows
+                        .iter()
+                        .filter(|r| r.group != "static" && r.key != "android")
+                    {
+                        live.done(r);
+                    }
+                    live.remove("android");
+                    live.pending(
+                        "sandbox:android",
+                        "sandbox",
+                        "android",
+                        "pending: the phone opens it now, after the other engines (about half a minute)",
+                    );
+                    live.step("Android guest");
+                    phase5::run_android(
+                        &mut report,
+                        Ok(&phone as &dyn phase5::Runner),
+                        None,
+                        &crate::android::STOP,
+                        &mut |st| {
+                            for f in st.findings {
+                                live.finding(f.severity);
+                            }
+                        },
+                    );
+                }
                 SandboxState::Ran
             }
         }
@@ -632,6 +671,9 @@ pub fn run(
     let rows = engines(&report, file, rules, &yara, &sandbox);
     if rows.iter().any(|r| r.key.starts_with("sandbox:")) {
         live.remove("sandbox");
+    }
+    if rows.iter().any(|r| r.key == "sandbox:android") {
+        live.remove("android");
     }
     for r in rows.iter().filter(|r| r.group != "static") {
         live.done(r);

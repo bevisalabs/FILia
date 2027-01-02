@@ -459,7 +459,23 @@ snapshot kept over a reboot: `KEY`, `snap/`), `android-baseline/SNAPSHOT/TYPE` (
 `android-samples/` (the researcher's benign files), `scripts/VERSION-ID` (the scripts of a
 `filia` binary), `models/`; `~/.local/state/filia/checked` (template stamps);
 `/run/filia-vb/android-V` (templates and snapshot in RAM); `$TMPDIR/filia-batch.*` (a `filia` batch), `$TMPDIR/filia-vm.*` (a run of `run-one.sh`),
-`$TMPDIR/filia-sink-*` (sink pools).
+`$TMPDIR/filia-sink-*` (sink pools); next to a `.filia` result: `RESULT.lock` (a rescan or the
+phone's phase), `RESULT.android.pid` and `RESULT.android.log` (the phone's background worker).
+
+**The phone in a scan** (owner, 2 Jan 2027: every file, by default, in the background; the
+decision and its lifecycle: [ARCHITECTURE.md](ARCHITECTURE.md) section 0.2 *Android in a scan*).
+`filia scan` runs the Linux VMs and the analyses first and writes its result; then a worker
+(`filia scan --resume RESULT --android-worker`, its own process group) runs `android-run.sh`
+one file at a time, the files with findings first, and adds each file's findings to the result
+in place. The worker is an ordinary `filia` process of the FILia user: the same environment,
+uid slots (Android slot 40, helpers 1040, sink 65001), scopes and `setpriv --pdeathsig` as a run
+in the foreground, so it needs no rights of its own, and its VM ends with it. It lives as long as
+the user's processes do: after logout only with `loginctl enable-linger USER` (or run the scan
+from a systemd service or timer, or with `--wait-android`); after a reboot the RAM folder is
+gone, the next scan or `filia scan --resume RESULT` activates the phone again and goes on with
+the pending files. `[sandbox] android_max_time` is its budget (0 = none); `max_time` covers the
+rest. `filia scan --status|--wait|--stop RESULT` follow, wait for and stop it
+([USAGE.md](USAGE.md#sandbox-phase-5-optional-after-the-static-scan)).
 
 **Uid slots** (slot *n* is host uid subordinate base + *n* − 1; the range must hold 65536):
 

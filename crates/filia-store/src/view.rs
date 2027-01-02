@@ -56,6 +56,9 @@ pub struct SandboxView {
     /// has one, also beyond [`SandboxView::MAX_FILES`].
     #[serde(default)]
     pub pictures: Vec<FilePictures>,
+    /// The Android phase (in the background after the rest of the scan), when selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<filia_core::AndroidPhase>,
 }
 
 impl SandboxView {
@@ -121,6 +124,9 @@ pub struct SandboxFileRow {
     /// `opened`, `not-reached`, `error`, or empty (the phase did not run).
     #[serde(default)]
     pub outcome: String,
+    /// The phone: `pending`, `done`, `error`, `not-run`, or empty (not for the phone).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub android: String,
 }
 
 /// The configuration a result was made with.

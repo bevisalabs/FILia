@@ -177,6 +177,8 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.execute_batch("PRAGMA query_only = 1;")?;
+        // the background Android phase updates a result in place: wait out its short writes
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let found: Option<String> = conn
             .query_row(
                 "SELECT value FROM meta WHERE key = 'schema_version'",
@@ -752,6 +754,7 @@ impl Store {
                 path,
                 reason: f.reason.clone(),
                 outcome: f.outcome.clone(),
+                android: f.android.clone(),
             });
         }
         let mut pictures = Vec::new();
@@ -796,6 +799,7 @@ impl Store {
             total: p.files.len() as u64,
             files,
             pictures,
+            android: p.android,
         }))
     }
 

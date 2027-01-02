@@ -47,6 +47,20 @@ pub fn runner_with(
     runner(s)
 }
 
+impl SandboxRunner {
+    pub fn without_android(&self) -> SandboxRunner {
+        match *self {}
+    }
+    pub fn android_only(&self) -> Option<SandboxRunner> {
+        match *self {}
+    }
+}
+
+/// No phone outside Linux.
+pub fn android_installed() -> bool {
+    false
+}
+
 /// Nothing to clean up: no sandbox containers outside Linux.
 pub fn remove_containers_on_interrupt() {}
 
