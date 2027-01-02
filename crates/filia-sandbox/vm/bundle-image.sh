@@ -58,7 +58,9 @@ image() {
   cp "$T/k-$1/boot/filia-vmlinuz" "$T/b/${3}vmlinuz"; cp "$T/k-$1/boot/filia-initrd.img" "$T/b/${3}initrd"
   root=rootfs.ext4; [ -z "$3" ] || root=${3%-}.ext4
   size=$(( $(stat -c %s "$T/$1.tar") / 1048576 * 12 / 10 + 64 ))M
-  mkfs.ext4 -q -F -L "filia-$1" -O ^has_journal -d "$T/$1.tar" "$T/b/$root" "$size"
+  # a UTF-8 locale: mkfs.ext4 refuses a tar with names outside ASCII in the C locale (LANG unset:
+  # ssh, cron), and Python 3.14's venv makes a program called U+1D70B "thon"
+  LC_ALL=C.UTF-8 mkfs.ext4 -q -F -L "filia-$1" -O ^has_journal -d "$T/$1.tar" "$T/b/$root" "$size"
   rm -f "$T/$1.tar"
   { printf 'image-%s kernel %s archive %s\n' "$1" \
       "$($ENGINE run --rm --network=none "$tag" sh -c 'ls /usr/lib/modules 2>/dev/null || ls /lib/modules')" \
