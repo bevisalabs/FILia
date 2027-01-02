@@ -143,6 +143,10 @@ Re-run only what failed while you fix it. Run the full suite again before you co
   (environment, uid slots, exit codes) in step, and never let a file name reach a shell.
 - **Record decisions** in `docs/ARCHITECTURE.md` (and the feature's own doc). If you change a
   default, a rule id, a key in the configuration or the result schema, say so in the PR.
+- **User documentation:** the README stays short and welcoming (pitch, first steps, feedback).
+  Commands, configuration keys and their details go into `docs/USAGE.md`; layers, rule counts
+  and blind spots into `docs/DETECTION.md`; building, the UI, tests and releases into
+  `docs/BUILDING.md`.
 - **Configuration:** every setting lives in the TOML configuration (`filia-config`);
   `docs/filia.example.toml` is generated from the same text as `filia config init --full`, and
   a test checks that they match. A new key needs a default that equals the old behaviour, a

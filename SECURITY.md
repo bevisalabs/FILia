@@ -24,4 +24,4 @@ you prefer otherwise. FILia is early, experimental software: only the latest rel
 receive fixes.
 
 A detection that FILia misses, or a false alarm, is not a security problem: open a normal issue
-(README, "Tell us what FILia misses").
+([README, "Tell us what FILia misses"](README.md#tell-us-what-filia-misses)).

@@ -484,8 +484,8 @@ most once a second and opens the new file when a rescan replaced it.
 **Packaging:** `packaging/systemd/filia-scan@.service` runs
 `filia scan -c %E/filia/%i.toml --rescan` (i.e. `~/.config/filia/NAME.toml`), and
 `filia-scan@.timer` starts it daily (`systemctl --user enable --now filia-scan@NAME.timer`). The
-summary of each run goes to the journal. cron, launchd and Task Scheduler recipes are in the
-README.
+summary of each run goes to the journal. cron, launchd and Task Scheduler recipes are in
+[USAGE.md](USAGE.md#recurring-scans).
 
 Code: `filia-cli/src/rescan.rs` (lock, copies, pruning), `filia-web/src/server.rs`
 (`SingleReport`). Tests: CLI tests for rotation, pruning and the lock; a web test for the
@@ -931,7 +931,7 @@ Renovate or Dependabot keeps these current, and CI gates updates with `cargo den
 
 * `cargo build --release` produces the single `filia` binary with the UI inside; Node is
   only needed to change the UI (`cd ui && npm ci --ignore-scripts && npm run build`).
-* Tests (see README): seeded generators of realistic files and trees; a brute-force oracle that
+* Tests (see [BUILDING.md](BUILDING.md#tests) and [TESTING.md](../TESTING.md)): seeded generators of realistic files and trees; a brute-force oracle that
   compares bytes directly; randomized trees around the 50 KiB boundary; store round-trip and
   query tests; web security tests; CLI end-to-end tests; Playwright tests that run the same
   UI checks against `filia serve` and the exported HTML; an opt-in scale test.
