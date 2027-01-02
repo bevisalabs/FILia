@@ -119,6 +119,22 @@ fn analyse_binary_writes_json_png_and_extracted_files() {
             .unwrap()
             .starts_with(b"The meeting")
     );
+    // --levels: the raw levels, and the JSON names them (the host labels the picture by them)
+    let o = Command::new(env!("CARGO_BIN_EXE_filia-audio-analyze"))
+        .arg(dir.path().join("deepsound-normal.wav"))
+        .arg("--compact")
+        .arg("--levels")
+        .arg(out.join("spectrogram-3.lvl"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["levels"], "spectrogram-3.lvl");
+    assert!(
+        std::fs::read(out.join("spectrogram-3.lvl"))
+            .unwrap()
+            .starts_with(b"FSPG")
+    );
     // not audio: an error, exit 1
     let o = Command::new(env!("CARGO_BIN_EXE_filia-audio-analyze"))
         .arg(dir.path().join("manifest.tsv"))

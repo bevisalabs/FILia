@@ -15,6 +15,8 @@ png = "0.18.1"
 tempfile.workspace = true
 
 [dev-dependencies]
+# examples/spectrogram_fixture.rs (a result for the UI tests)
+filia-store.workspace = true
 serde_json.workspace = true
 png = "0.18.1"
 tempfile.workspace = true

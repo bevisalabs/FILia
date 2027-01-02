@@ -52,10 +52,65 @@ pub struct SandboxView {
     /// All selected files (the first [`SandboxView::MAX_FILES`]).
     pub total: u64,
     pub files: Vec<SandboxFileRow>,
+    /// The pictures phase 5 made (the audio analysis' spectrograms), per file: every file that
+    /// has one, also beyond [`SandboxView::MAX_FILES`].
+    #[serde(default)]
+    pub pictures: Vec<FilePictures>,
 }
 
 impl SandboxView {
     pub const MAX_FILES: usize = 1000;
+}
+
+/// A picture as stored (`Store::artifact`).
+#[derive(Debug, Clone)]
+pub struct Artifact {
+    pub file_id: u64,
+    pub name: String,
+    /// Always `image/png`.
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The pictures of one file of phase 5.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FilePictures {
+    pub file_id: u64,
+    pub path: String,
+    pub items: Vec<PictureView>,
+}
+
+/// One picture of phase 5, e.g. the spectrogram of one audio stream.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PictureView {
+    /// Id in the result file: `filia serve` serves it at `/api/artifacts/ID`; `None` when the
+    /// result does not hold the picture (see `note`, `path`).
+    pub id: Option<u64>,
+    /// `audio-spectrogram-N.png`.
+    pub name: String,
+    /// The analysis that made it (`audio`) and its number N (the audio stream, from 0).
+    pub analysis: String,
+    pub index: u64,
+    /// What it shows, e.g. `audio stream 1 (aac, eng, 12.0 s)`, `audio`.
+    pub label: String,
+    /// Sample rate in Hz (frequency axis 0 to `rate / 2`), 0 when not known.
+    pub rate: u64,
+    /// Length of the analysed samples in milliseconds (time axis), 0 when not known.
+    pub ms: u64,
+    pub size: u64,
+    /// Why it is not in the result (or not in this export), empty otherwise.
+    pub note: String,
+    /// Where an older FILia wrote it, next to the result file.
+    pub path: String,
+    /// The PNG as a `data:` URI: only in the HTML export (within its size budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+impl PictureView {
+    /// The total size of the pictures the HTML export embeds; later ones are left out with a
+    /// note (the server shows them all).
+    pub const EXPORT_BUDGET: usize = 32 << 20;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

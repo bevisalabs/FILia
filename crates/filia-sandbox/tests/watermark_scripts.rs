@@ -236,8 +236,8 @@ fn audio_report_takes_every_stream_of_a_video() {
     // two streams, one that ffmpeg could not take out
     let (out, j, it) = run(concat!(
         "{\"tool\": \"audio-streams\", \"streams\": 3}\n",
-        "{\"codec\": \"pcm\", \"rate\": 48000, \"channels\": 2, \"seconds\": 2.0, \"lsb_skipped\": \"lossy codec\", \"stream\": {\"index\": \"1\", \"codec\": \"aac\", \"language\": \"eng\", \"evil\": \"x\"}, \"beacons\": {\"carriers\": [{\"hz\": 19000}], \"fsk\": false}}\n",
-        "{\"codec\": \"pcm\", \"rate\": 44100, \"channels\": 1, \"seconds\": 1.0, \"stream\": {\"index\": \"2\", \"codec\": \"pcm_s16le\", \"handler\": \"Sound\\u001b[2J\"}, \"deepsound\": {\"encrypted\": false, \"files\": []}}\n",
+        "{\"codec\": \"pcm\", \"rate\": 48000, \"channels\": 2, \"seconds\": 2.0, \"lsb_skipped\": \"lossy codec\", \"levels\": \"spectrogram-0.lvl\", \"stream\": {\"index\": \"1\", \"codec\": \"aac\", \"language\": \"eng\", \"evil\": \"x\"}, \"beacons\": {\"carriers\": [{\"hz\": 19000}], \"fsk\": false}}\n",
+        "{\"codec\": \"pcm\", \"rate\": 44100, \"channels\": 1, \"seconds\": 1.0, \"levels\": \"../../x/spectrogram-1.lvl\", \"stream\": {\"index\": \"2\", \"codec\": \"pcm_s16le\", \"handler\": \"Sound\\u001b[2J\"}, \"deepsound\": {\"encrypted\": false, \"files\": []}}\n",
         "{\"tool\": \"audio-streams\", \"stream\": 2, \"status\": \"extract-failed\", \"rc\": 1}\n",
     ));
     assert_eq!(j["stream_count"], 3.0);
@@ -246,6 +246,9 @@ fn audio_report_takes_every_stream_of_a_video() {
     assert!(j["streams"][0]["stream"].get("evil").is_none());
     assert!(!j.to_string().contains('\u{1b}'));
     assert_eq!(j["failed"][0]["rc"], 1.0);
+    // which spectrogram shows which stream: only a number 0-15, never a path
+    assert_eq!(j["streams"][0]["spectrogram"], 0);
+    assert!(j["streams"][1]["spectrogram"].is_null(), "{j}");
     assert!(out.contains("audio stream 1 (aac, eng"), "{out}");
     assert_eq!(it, "audio-extract-error 1\n");
     // a video without audio: said, no item

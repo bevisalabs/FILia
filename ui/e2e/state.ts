@@ -14,6 +14,10 @@ export interface State {
   pid: number;
   /** first_path of the first rows per groups query string, from the server API (SQL). */
   groupLists: Record<string, string[]>;
+  /** A result with two audio spectrograms of one file (audioFile) and an FM-118 finding, and its export. */
+  audioResult: string;
+  audioExportFile: string;
+  audioFile: string;
 }
 
 export const STATE_FILE = join(import.meta.dirname, ".state.json");

@@ -1,5 +1,5 @@
 /// Version of the SQLite layout written by this FILia.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 /// Oldest layout this FILia can still read (version 1 lacks the rescan data:
 /// it can be browsed, and serves `--update` only to classify changes).
 pub const MIN_READ_VERSION: u32 = 1;
@@ -94,6 +94,19 @@ CREATE TABLE coverage (
     reasons TEXT    NOT NULL
 );
 CREATE INDEX coverage_level ON coverage(level);
+-- pictures of phase 5, drawn by FILia from the sandbox's raw numbers (schema 6): the audio
+-- analysis' spectrograms, PNG, at most SandboxArtifact::MAX_BYTES each; `id` is the one in the
+-- file's sandbox record (meta 'sandbox') and in /api/artifacts/ID
+CREATE TABLE artifacts (
+    id       INTEGER PRIMARY KEY,
+    file_id  INTEGER NOT NULL,
+    analysis TEXT    NOT NULL,
+    idx      INTEGER NOT NULL,
+    name     TEXT    NOT NULL,
+    mime     TEXT    NOT NULL,
+    bytes    BLOB    NOT NULL
+);
+CREATE INDEX artifacts_file ON artifacts(file_id);
 CREATE TABLE removed (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE ignore_files (id INTEGER PRIMARY KEY, path BLOB NOT NULL, display TEXT NOT NULL);
 

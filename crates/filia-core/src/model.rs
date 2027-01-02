@@ -679,7 +679,8 @@ pub struct SandboxFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<SandboxRun>,
     /// Pictures the sandbox made of it (the audio analysis' spectrograms), drawn on the host
-    /// from raw numbers; kept next to the result file (`RESULT.d/`, `path`).
+    /// from raw numbers. A `.filia` result keeps the PNG in its `artifacts` table (`id`); a
+    /// JSON result keeps it next to the result file (`RESULT.d/`, `path`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<SandboxArtifact>,
 }
@@ -687,14 +688,69 @@ pub struct SandboxFile {
 /// One picture of phase 5, e.g. `audio-spectrogram-0.png` (the first audio stream).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxArtifact {
+    /// `audio-spectrogram-N.png`: N counts the audio streams from 0 (an audio file: 0).
     pub name: String,
-    /// Where it was written, relative to the result file's folder (`r.filia.d/…`); empty
-    /// when the result went to standard output (not kept).
+    /// What it shows, e.g. `audio stream 1 (aac, eng, 12.0 s)` for a stream of a video, or
+    /// `audio` for an audio file; empty in results of older FILia versions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Sample rate of the analysed samples in Hz: the picture's frequency axis runs from 0 at
+    /// the bottom to `rate / 2` (Nyquist) at the top; 0 when not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rate: u64,
+    /// Length of the analysed samples in milliseconds (the time axis, left to right; at most
+    /// the analysis' own limit); 0 when not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ms: u64,
+    /// Size of the PNG in bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size: u64,
+    /// Its id in the `.filia` result file's `artifacts` table (served by `filia serve` at
+    /// `/api/artifacts/ID`); `None` in a JSON result and when it was not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    /// Where it was written, relative to the result file's folder (`r.json.d/…`): JSON results
+    /// and `.filia` results of FILia before result store layout 6; empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
-    /// The PNG, until it is written (never part of the result itself).
+    /// Why it was not kept, e.g. over the size limit of the result file; empty when kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// The PNG (never part of the JSON; a `.filia` result stores it in its own table).
     #[serde(skip)]
     pub bytes: Vec<u8>,
+}
+
+impl SandboxArtifact {
+    /// The largest picture a result file keeps. A spectrogram is at most 1600 × 1024 levels
+    /// drawn as an indexed PNG (one byte per pixel): typically 100–400 KiB, and even
+    /// incompressible levels stay under 1.6 MiB plus the PNG's own overhead.
+    pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    /// A PNG drawn by FILia, with what it shows.
+    pub fn png(name: String, label: String, rate: u64, ms: u64, bytes: Vec<u8>) -> Self {
+        Self {
+            size: bytes.len() as u64,
+            name,
+            label,
+            rate,
+            ms,
+            bytes,
+            ..Self::default()
+        }
+    }
+
+    /// The analysis that made it (`audio` for `audio-spectrogram-N.png`) and the index N.
+    pub fn analysis_and_index(&self) -> (String, u64) {
+        let stem = self.name.strip_suffix(".png").unwrap_or(&self.name);
+        match stem.rsplit_once('-') {
+            Some((head, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => (
+                head.split('-').next().unwrap_or(head).to_string(),
+                n.parse().unwrap_or(0),
+            ),
+            _ => (stem.split('-').next().unwrap_or(stem).to_string(), 0),
+        }
+    }
 }
 
 /// One program run of phase 5 on one file.

@@ -208,6 +208,39 @@ export interface SandboxView {
   total: number;
   /** outcome: "opened", "not-reached", "error", or "" when the phase did not run. */
   files: { file_id: number; path: string; reason: string; outcome?: string }[];
+  /** The pictures phase 5 made (audio spectrograms), per file: every file that has one. */
+  pictures?: FilePictures[];
+}
+
+/** The pictures of one file of phase 5. */
+export interface FilePictures {
+  file_id: number;
+  path: string;
+  items: PictureView[];
+}
+
+/** One picture of phase 5: the spectrogram of an audio file or of one audio stream of a video.
+ *  Time runs left to right (0 to `ms`), frequency from 0 Hz at the bottom to `rate / 2` (Nyquist) at the top. */
+export interface PictureView {
+  /** Id in the result file (`/api/artifacts/ID`); null when the result does not hold it (see `note`, `path`). */
+  id: number | null;
+  name: string;
+  /** "audio", and N of audio-spectrogram-N.png (the audio stream, from 0). */
+  analysis: string;
+  index: number;
+  /** e.g. "audio stream 1 (aac, eng, 12.0 s)", or "audio" for an audio file. */
+  label: string;
+  /** Sample rate in Hz, 0 when not known. */
+  rate: number;
+  /** Length of the analysed samples in ms, 0 when not known. */
+  ms: number;
+  size: number;
+  /** Why it is not in the result or this export. */
+  note: string;
+  /** Where an older FILia wrote it, next to the result file. */
+  path: string;
+  /** The PNG as a data: URI (the HTML export only). */
+  data?: string;
 }
 
 /** A scan running under `filia scan --serve` (`/api/live`). */

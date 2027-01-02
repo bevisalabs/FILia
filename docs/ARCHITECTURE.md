@@ -288,7 +288,7 @@ Why SQLite (`rusqlite` with the `bundled` feature, so there is no system depende
 * Handles millions of rows. The UI pages through results and does not load them all at once.
 * One portable file. Easy to query with other tools.
 
-Tables (`meta.schema_version`, currently 1; a file with another version is refused):
+Tables (`meta.schema_version`, currently 6; files of versions 1–6 are read, others refused):
 
 ```
 meta(key, value)              -- schema_version, tool_version, hasher, prefix_size, created_unix, stats (JSON)
@@ -304,7 +304,31 @@ variants(group_id, idx, size, full_md5) ; variant_prefix_of(group_id, shorter, l
 folder_pairs(id, a, b, relation, common, only_a, only_b, partial_only_a, partial_only_b,
              a_more_complete, b_more_complete, jaccard, keep, keep_folder, reason)
 empty_files(...) ; errors(path BLOB, display, message)
+artifacts(id, file_id, analysis, idx, name, mime, bytes BLOB)   -- schema 6, see below
 ```
+
+**Pictures of phase 5 (schema 6, 2 Jan 2027).** The audio analysis' spectrograms leave the VM
+as raw levels only; the host draws each as an indexed PNG (`vm::spectrogram_png`, 256-colour
+palette, at most 1600 × 1024 pixels) and the result file keeps it in `artifacts`: one row per
+picture, keyed by `file_id`, `analysis` (`audio`) and `idx` (N of `audio-spectrogram-N.png`,
+the audio stream from 0), `mime` always `image/png`, at most `SandboxArtifact::MAX_BYTES`
+(2 MiB, above the largest PNG such levels can give; a larger or non-PNG picture is not stored
+and its record says why, `note`). The file's sandbox record in `meta.sandbox` names each
+picture by that `id`, with `label` (the stream as the findings name it, e.g. `audio stream 1
+(aac, eng, 12.0 s)`, or `audio`), `rate` (sample rate: the frequency axis runs from 0 to
+`rate / 2`), `ms` (length: the time axis) and `size`. The result stays one file (no folder
+next to it, so it moves to another machine whole); `load_report` puts the bytes back, so a
+rescan that writes the result again keeps them. A **JSON** result (`-o r.json`) holds no
+images: the pictures go next to it (`r.json.d/<file id>-audio-spectrogram-N.png`, `path` in
+the record), and `filia export --json` of a `.filia` names them by `id`. `.filia` results of
+schema 5 written by FILia between #52 and this change kept them in `RESULT.filia.d/` (`path`);
+they are shown by that path. `filia serve` serves a picture at `GET /api/artifacts/<id>`
+(session cookie, the id only, `image/png`, `nosniff`); the HTML export embeds them as `data:`
+URIs, at most 32 MiB in all (`PictureView::EXPORT_BUDGET`; later ones say "not in this
+export"). The overview carries them per file (`sandbox.pictures`), and the UI shows them in the
+sandbox panel and beside FM-117/FM-118 with the time and frequency axes and the 17.5–22 kHz
+beacon band marked. Neither CSP changed: `img-src 'self' data:` (server) and `img-src data:`
+(export) were already there.
 
 * **Writing:** one transaction into `<out>.filia-partial` (journal off, then `ANALYZE`),
   then an atomic rename. An interrupted scan never leaves a half-written report.
@@ -783,6 +807,9 @@ colors are always paired with a text label.
   `Origin` = `http://<Host>`, no `multipart/` or form body (the raw file is the body), a name,
   one check at a time. The name as given is kept for the result and shown escaped; the stored
   file gets it with `/`, `\` and NUL replaced (at most 255 bytes), in the check's own folder.
+* **Pictures** of phase 5 (`/api/artifacts/<id>`) come from the result file only, looked up by
+  their numeric id (no name or path from the request), served as `image/png` only if the stored
+  row is a PNG within the size limit, with `X-Content-Type-Options: nosniff` like every response.
 * **File contents** are read only by the byte comparison (`/api/blockdiff`, `/api/hexdiff`)
   and the evidence of a finding (`/api/findings/<id>/evidence`):
   files are named by their id in the report (no paths from the request) and opened

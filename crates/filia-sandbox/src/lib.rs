@@ -497,10 +497,10 @@ pub struct Report {
     pub image: String,
     pub runs: Vec<Run>,
     pub findings: Vec<Finding>,
-    /// Pictures made of the file, drawn on the host from the guest's raw numbers (PNG), by
-    /// name: the audio analysis' spectrograms.
+    /// Pictures made of the file, drawn on the host from the guest's raw numbers (PNG), with
+    /// what they show: the audio analysis' spectrograms.
     #[serde(skip)]
-    pub artifacts: Vec<(String, Vec<u8>)>,
+    pub artifacts: Vec<filia_core::SandboxArtifact>,
 }
 
 impl Report {

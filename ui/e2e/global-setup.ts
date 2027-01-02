@@ -46,6 +46,11 @@ export default async function setup() {
   sql.close();
   const oldExportFile = join(dir, "old.html");
   execFileSync(bin, ["export", old, "--html", oldExportFile]);
+  // a result with the audio analysis' spectrograms (phase 5), drawn by the host's own code
+  const audioResult = join(dir, "audio.filia");
+  const audioFile = execFileSync("cargo", ["run", "-q", "-p", "filia-sandbox", "--example", "spectrogram_fixture", "--", db, audioResult], { cwd: repo, encoding: "utf8" }).trim();
+  const audioExportFile = join(dir, "audio.html");
+  execFileSync(bin, ["export", audioResult, "--html", audioExportFile]);
 
   // the single-file check of the page keeps its work folder in the test folder
   const { child, loginUrl } = await start(bin, ["serve", db, "--no-open", "--no-config", "--set", `serve.check_dir=${JSON.stringify(join(dir, "check-work"))}`]);
@@ -62,7 +67,7 @@ export default async function setup() {
   const groupLists: Record<string, string[]> = {};
   for (const q of GROUP_QUERIES) groupLists[q] = (await api(`groups?${q}&limit=20`)).items.map((g: { first_path: string }) => g.first_path);
 
-  const state: State = { dir, root, loginUrl, origin, exportFile, oldExportFile, first, pid: child.pid!, groupLists };
+  const state: State = { dir, root, loginUrl, origin, exportFile, oldExportFile, first, pid: child.pid!, groupLists, audioResult, audioExportFile, audioFile };
   writeFileSync(STATE_FILE, JSON.stringify(state));
   child.unref();
 }

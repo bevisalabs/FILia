@@ -10,7 +10,8 @@
 //! as the sandbox's `audio-one` writes them): the JSON gets a "stream" object, and for a lossy
 //! codec the LSB statistics are left out (they say nothing on decoded lossy audio).
 //! `--levels OUT` writes the spectrogram as raw levels (`FSPG`, width, height, one byte per
-//! pixel): what the sandbox hands back, the host draws the PNG. Exit 0 on success, 2 on
+//! pixel): what the sandbox hands back, the host draws the PNG; the JSON then names the file
+//! (`"levels"`), so the host knows which stream a picture shows. Exit 0 on success, 2 on
 //! usage errors, 1 if the file does not decode.
 
 use std::path::PathBuf;
@@ -88,12 +89,15 @@ fn main() {
     if lossy {
         report.lsb.clear();
     }
+    let mut levels_written = None;
     if let Some(p) = levels_out {
         match filia_audio::spectrogram::levels(&decoded.mono()) {
             Ok((w, h, l)) => {
-                if let Err(e) = std::fs::write(&p, filia_audio::spectrogram::levels_file(w, h, &l))
-                {
-                    eprintln!("spectrogram levels not written: {e}");
+                match std::fs::write(&p, filia_audio::spectrogram::levels_file(w, h, &l)) {
+                    Ok(()) => {
+                        levels_written = p.file_name().map(|n| n.to_string_lossy().into_owned())
+                    }
+                    Err(e) => eprintln!("spectrogram levels not written: {e}"),
                 }
             }
             Err(e) => eprintln!("spectrogram not made: {e}"),
@@ -128,6 +132,10 @@ fn main() {
         }
     }
     let mut v = serde_json::to_value(&report).unwrap_or_default();
+    if let Some(n) = levels_written {
+        // which spectrogram belongs to this file or stream (the host labels the picture)
+        v["levels"] = n.into();
+    }
     if let Some(s) = stream {
         v["stream"] = serde_json::Value::Object(s);
         if lossy {

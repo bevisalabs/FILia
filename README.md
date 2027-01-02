@@ -598,8 +598,10 @@ in the setup that cannot run is a warning in the scan, `"auto"` just leaves it o
 come back through the parser jail (`wm-report.py`, `stego-report.py`, `audio-report.py`) and are
 checked again in Rust before they become findings. The audio analysis' **spectrogram** of each
 file or stream leaves the VM only as raw levels (numbers, never an image file); the host draws the
-PNG and keeps it next to the result (`RESULT.filia.d/<file id>-audio-spectrogram-N.png`, its path in
-the file's sandbox record of the result).
+PNG and the `.filia` result keeps it inside (its `artifacts` table; a JSON result: next to it,
+`r.json.d/`). `filia serve` and `filia export --html` show each one in the sandbox panel and beside
+FM-117/FM-118: labelled with the stream, time left to right, 0 Hz up to the Nyquist frequency,
+the 17.5–22 kHz beacon band marked.
 
 Once per analysis host (engine `"vm"`; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) has the
 prerequisites and every step):

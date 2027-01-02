@@ -2,6 +2,7 @@ use crate::error::{Error, Result};
 use crate::paths::from_bytes;
 use crate::schema::{MIN_READ_VERSION, SCHEMA_VERSION};
 use crate::view::*;
+use base64::Engine as _;
 use filia_core::{
     Change, Changes, Coverage, CoverageCounts, CoverageLevel, Digest, DupGroup, Evidence,
     FileCoverage, FileEntry, Finding, Folder, FolderPair, FolderRelation, Inspection, MatchKind,
@@ -753,6 +754,39 @@ impl Store {
                 outcome: f.outcome.clone(),
             });
         }
+        let mut pictures = Vec::new();
+        for f in p.files.iter().filter(|f| !f.artifacts.is_empty()) {
+            let path = self
+                .file_location(f.file as u64)?
+                .map(|l| l.display)
+                .unwrap_or_default();
+            let items = f
+                .artifacts
+                .iter()
+                .map(|a| {
+                    let (analysis, index) = a.analysis_and_index();
+                    crate::view::PictureView {
+                        // only an id this file really holds
+                        id: a.id.filter(|&id| self.has_artifact(id, f.file as u64)),
+                        name: a.name.clone(),
+                        analysis,
+                        index,
+                        label: a.label.clone(),
+                        rate: a.rate,
+                        ms: a.ms,
+                        size: a.size,
+                        note: a.note.clone(),
+                        path: a.path.clone(),
+                        data: None,
+                    }
+                })
+                .collect();
+            pictures.push(crate::view::FilePictures {
+                file_id: f.file as u64,
+                path,
+                items,
+            });
+        }
         Ok(Some(crate::view::SandboxView {
             select: p.select,
             selection: p.selection,
@@ -761,7 +795,72 @@ impl Store {
             matched: p.matched,
             total: p.files.len() as u64,
             files,
+            pictures,
         }))
+    }
+
+    fn has_artifact(&self, id: u64, file: u64) -> bool {
+        self.version >= 6
+            && self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM artifacts WHERE id = ?1 AND file_id = ?2",
+                    params![id as i64, file as i64],
+                    |_| Ok(()),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .is_some()
+    }
+
+    /// One picture of phase 5 by its id (`/api/artifacts/ID`): its media type and bytes. Only
+    /// PNG is ever stored; anything else (a damaged or foreign file) is `None`, as is an
+    /// unknown id or a result older than layout 6.
+    pub fn artifact(&self, id: u64) -> Result<Option<crate::view::Artifact>> {
+        if self.version < 6 {
+            return Ok(None);
+        }
+        let row: Option<(i64, String, String, Vec<u8>)> = self
+            .conn
+            .query_row(
+                "SELECT file_id, name, mime, bytes FROM artifacts WHERE id = ?1",
+                [i64::try_from(id).unwrap_or(-1)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(file, name, mime, bytes)| {
+            (mime == "image/png"
+                && bytes.starts_with(crate::write::PNG_MAGIC)
+                && bytes.len() <= filia_core::SandboxArtifact::MAX_BYTES)
+                .then_some(crate::view::Artifact {
+                    file_id: file as u64,
+                    name,
+                    mime,
+                    bytes,
+                })
+        }))
+    }
+
+    /// The phase 5 record with the pictures' bytes back in it (so a result written again, e.g.
+    /// by a rescan, keeps them).
+    fn load_sandbox(&self) -> Result<Option<filia_core::SandboxPhase>> {
+        let Some(mut p) = self.json_meta::<filia_core::SandboxPhase>("sandbox")? else {
+            return Ok(None);
+        };
+        for f in &mut p.files {
+            for a in &mut f.artifacts {
+                if let Some(id) = a.id
+                    && let Some(x) = self.artifact(id)?
+                    && x.file_id == f.file as u64
+                {
+                    a.bytes = x.bytes;
+                } else {
+                    a.id = None;
+                }
+            }
+        }
+        Ok(Some(p))
     }
 
     pub fn groups(&self, q: &GroupQuery) -> Result<Page<GroupRow>> {
@@ -1373,9 +1472,32 @@ impl Store {
                 folders.insert(f, r);
             }
         }
+        let mut overview = self.overview()?;
+        // the pictures of phase 5 as data: URIs, within the export's budget
+        if let Some(sb) = overview.sandbox.as_mut() {
+            let mut left = crate::view::PictureView::EXPORT_BUDGET;
+            for p in sb.pictures.iter_mut().flat_map(|f| f.items.iter_mut()) {
+                let Some(id) = p.id else { continue };
+                let Some(a) = self.artifact(id)? else {
+                    continue;
+                };
+                if a.bytes.len() > left {
+                    p.note = format!(
+                        "not in this export: its pictures exceed {} MiB (filia serve shows it)",
+                        crate::view::PictureView::EXPORT_BUDGET >> 20
+                    );
+                    continue;
+                }
+                left -= a.bytes.len();
+                p.data = Some(format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&a.bytes)
+                ));
+            }
+        }
         Ok(Snapshot {
             folders,
-            overview: self.overview()?,
+            overview,
             groups,
             pairs,
             folder_files,
@@ -1588,7 +1710,7 @@ impl Store {
             changes,
             inspection: self.load_inspection()?,
             config: self.config_record()?,
-            sandbox: self.json_meta("sandbox")?,
+            sandbox: self.load_sandbox()?,
             check: self.json_meta("check")?,
         })
     }

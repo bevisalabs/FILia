@@ -4,6 +4,7 @@
   import { href, navigate, route } from "../lib/router.svelte";
   import type { FindingRow, Severity } from "../lib/types";
   import FindingEvidence from "./FindingEvidence.svelte";
+  import Spectrogram from "./Spectrogram.svelte";
   import Loading from "./Loading.svelte";
   import SearchBox from "./SearchBox.svelte";
   import Segmented from "./Segmented.svelte";
@@ -56,6 +57,15 @@
     info: { label: "Info", color: "var(--n-dim)", icon: "○" },
   };
   const ruleInfo = $derived(new Map(ins.rules.map((r) => [r.id, r])));
+  /** The audio analysis' spectrograms per file, shown beside its findings (FM-117 hidden data, FM-118 beacons). */
+  const pictures = new Map((overview.sandbox?.pictures ?? []).map((f) => [f.file_id, f.items]));
+  const AUDIO_RULES = new Set(["FM-117", "FM-118"]);
+  let pictured = $state<Set<number>>(new Set());
+  function togglePictures(id: number) {
+    const n = new Set(pictured);
+    if (!n.delete(id)) n.add(id);
+    pictured = n;
+  }
   const hx = (n: number) => `0x${n.toString(16)}`;
 </script>
 
@@ -138,6 +148,7 @@
         <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800">
           {#each items as f (f.id)}
             {const canShow = $derived(source.mode === "server" && (f.has_evidence || f.offset !== null))}
+            {const pics = $derived(AUDIO_RULES.has(f.rule) ? (pictures.get(f.file_id) ?? []) : [])}
             <tr data-testid="finding" data-rule={f.rule} data-severity={f.severity}>
               <td class="px-4 py-2 align-top text-xs font-semibold uppercase text-zinc-700 dark:text-zinc-300"><span aria-hidden="true" style="color:{SEV[f.severity].color}">{SEV[f.severity].icon}</span> {SEV[f.severity].label}</td>
               <td class="max-w-0 px-4 py-2">
@@ -150,10 +161,18 @@
                 {#if canShow}
                   <button class="mt-1 font-sans text-xs text-[var(--n-accent)] hover:underline" onclick={() => toggle(f.id)} aria-expanded={shown.has(f.id)} data-testid="show-bytes">{shown.has(f.id) ? "hide bytes" : "show bytes"}</button>
                 {/if}
+                {#if pics.length}
+                  <button class="mt-1 block w-full text-right font-sans text-xs text-[var(--n-accent)] hover:underline" onclick={() => togglePictures(f.id)} aria-expanded={pictured.has(f.id)} data-testid="show-spectrogram">{pictured.has(f.id) ? "hide spectrogram" : "spectrogram"}</button>
+                {/if}
               </td>
             </tr>
             {#if shown.has(f.id)}
               <tr data-testid="finding-bytes"><td colspan="3" class="px-4 pb-4 pt-1"><FindingEvidence finding={f} /></td></tr>
+            {/if}
+            {#if pictured.has(f.id) && pics.length}
+              <tr data-testid="finding-spectrograms"><td colspan="3" class="px-4 pb-4 pt-1">
+                <div class="grid gap-4 lg:grid-cols-2">{#each pics as pic (pic.name)}<Spectrogram picture={pic} />{/each}</div>
+              </td></tr>
             {/if}
           {:else}
             {#if !busy}<tr><td colspan="3" class="px-4 py-10 text-center text-zinc-500">No findings match.</td></tr>{/if}

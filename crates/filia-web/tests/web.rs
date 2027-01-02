@@ -741,3 +741,155 @@ async fn serve_has_no_live_scan() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body, "null");
 }
+
+/// A result with phase 5: one spectrogram of the first file (id 1).
+fn fixture_with_spectrogram() -> (Fixture, Vec<u8>) {
+    use filia_core::{SandboxArtifact, SandboxFile, SandboxPhase};
+    let lib = generate_library(22, 1);
+    let mut r =
+        filia_core::scan(&[lib.tree.root().to_path_buf()], &ScanOptions::default()).unwrap();
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 1, 2, 255, 0x3c]].concat();
+    r.sandbox = Some(SandboxPhase {
+        select: "in-scope".into(),
+        selection: "audio".into(),
+        status: "done".into(),
+        message: "1 file opened".into(),
+        matched: 1,
+        files: vec![SandboxFile {
+            file: 0,
+            reason: "audio".into(),
+            outcome: "opened".into(),
+            runs: Vec::new(),
+            artifacts: vec![SandboxArtifact::png(
+                "audio-spectrogram-0.png".into(),
+                "audio".into(),
+                44100,
+                1000,
+                png.clone(),
+            )],
+        }],
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.filia");
+    write_report(&r, &path).unwrap();
+    (
+        Fixture {
+            _lib: lib,
+            _dir: dir,
+            path,
+        },
+        png,
+    )
+}
+
+async fn get_bytes(
+    app: &Router,
+    uri: &str,
+    cookie: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut b = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header(header::HOST, HOST);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    let res = app
+        .clone()
+        .oneshot(b.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = res.into_parts();
+    (
+        parts.status,
+        parts.headers,
+        body.collect().await.unwrap().to_bytes().to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn spectrograms_are_served_by_id_only_as_png_with_a_session() {
+    let (f, png) = fixture_with_spectrogram();
+    let app = app(&f);
+    // no session: refused
+    let (s, _, _) = get_bytes(&app, "/api/artifacts/1", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = get_bytes(&app, "/api/artifacts/1", Some("filia_session=wrong")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // with the session: the bytes, as PNG, never sniffed, never cached
+    let (s, h, body) = get_bytes(&app, "/api/artifacts/1", Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body, png);
+    assert_eq!(h[header::CONTENT_TYPE], "image/png");
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    assert!(
+        h[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("img-src 'self' data:")
+    );
+    // unknown ids: 404; anything but a number (names, paths, traversal): refused before a lookup
+    for uri in ["/api/artifacts/2", "/api/artifacts/0"] {
+        let (s, _, _) = get_bytes(&app, uri, Some(&session())).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+    }
+    for uri in [
+        "/api/artifacts/-1",
+        "/api/artifacts/audio-spectrogram-0.png",
+        "/api/artifacts/..%2F..%2Fetc%2Fpasswd",
+        "/api/artifacts/1%2F..%2F2",
+        "/api/artifacts/18446744073709551616",
+    ] {
+        let (s, _, body) = get_bytes(&app, uri, Some(&session())).await;
+        assert!(s.is_client_error(), "{uri}: {s}");
+        assert!(!body.starts_with(b"\x89PNG"), "{uri}");
+    }
+    for uri in [
+        "/api/artifacts/../artifacts/1",
+        "/api/artifacts/1/x",
+        "/api/artifacts/",
+    ] {
+        let (s, _, body) = get_bytes(&app, uri, Some(&session())).await;
+        assert!(
+            s == StatusCode::NOT_FOUND || s.is_client_error(),
+            "{uri}: {s}"
+        );
+        assert!(!body.starts_with(b"\x89PNG"), "{uri}");
+    }
+    // read-only: no other method
+    let (s, _, _) = send(
+        &app,
+        "POST",
+        "/api/artifacts/1",
+        Some(HOST),
+        Some(&session()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+    // the overview names it by id, with its label and axes
+    let (s, _, body) = send(&app, "GET", "/api/overview", Some(HOST), Some(&session())).await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let p = &v["sandbox"]["pictures"][0]["items"][0];
+    assert_eq!(p["id"], 1);
+    assert_eq!(p["rate"], 44100);
+    assert!(p.get("data").is_none(), "the server sends no base64: {p}");
+}
+
+#[test]
+fn export_embeds_spectrograms_as_data_uris() {
+    let (f, png) = fixture_with_spectrogram();
+    let html = filia_web::export_html(&Store::open(&f.path).unwrap().snapshot().unwrap());
+    use base64::Engine as _;
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    assert!(html.contains(&uri), "the picture is in the page");
+    // the export's CSP lets data: pictures show and nothing else load
+    let csp_start = html.find("Content-Security-Policy").unwrap();
+    let csp = &html[csp_start..csp_start + html[csp_start..].find("/>").unwrap()];
+    assert!(csp.contains("img-src data:"), "{csp}");
+    assert!(csp.contains("connect-src 'none'"), "{csp}");
+}

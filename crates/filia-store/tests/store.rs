@@ -673,3 +673,157 @@ fn inspection_findings_round_trip_and_query() {
     assert!(plain.inspection_summary().unwrap().is_none());
     assert_eq!(plain.findings(&FindingQuery::default()).unwrap().total, 0);
 }
+
+/// A report with phase 5 on its first two files: a spectrogram each, one picture too large to
+/// keep, one that is not a PNG, one of an older result that has only a path.
+fn with_pictures(r: &mut ScanReport, big: usize) -> Vec<u8> {
+    use filia_core::{SandboxArtifact, SandboxFile, SandboxPhase};
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"levels as a picture"].concat();
+    let file = |id: usize, artifacts: Vec<SandboxArtifact>| SandboxFile {
+        file: id,
+        reason: "audio".into(),
+        outcome: "opened".into(),
+        runs: Vec::new(),
+        artifacts,
+    };
+    let mut huge = png.clone();
+    huge.resize(big, 7);
+    r.sandbox = Some(SandboxPhase {
+        select: "in-scope".into(),
+        selection: "audio".into(),
+        status: "done".into(),
+        message: "2 files opened".into(),
+        matched: 2,
+        files: vec![
+            file(
+                0,
+                vec![
+                    SandboxArtifact::png(
+                        "audio-spectrogram-0.png".into(),
+                        "audio stream 1 (aac, eng)".into(),
+                        48000,
+                        2500,
+                        png.clone(),
+                    ),
+                    SandboxArtifact::png(
+                        "audio-spectrogram-1.png".into(),
+                        "audio stream 2 (opus)".into(),
+                        48000,
+                        2500,
+                        huge,
+                    ),
+                ],
+            ),
+            file(
+                1,
+                vec![
+                    SandboxArtifact::png(
+                        "audio-spectrogram-0.png".into(),
+                        "audio".into(),
+                        44100,
+                        1000,
+                        b"GIF89a not a png".to_vec(),
+                    ),
+                    SandboxArtifact {
+                        name: "audio-spectrogram-1.png".into(),
+                        path: "r.filia.d/1-audio-spectrogram-1.png".into(),
+                        ..SandboxArtifact::default()
+                    },
+                ],
+            ),
+        ],
+    });
+    png
+}
+
+#[test]
+fn spectrograms_are_kept_in_the_result_file_within_the_size_limit() {
+    let lib = generate_library(4, 1);
+    let mut r = scan(&lib.tree);
+    let max = filia_core::SandboxArtifact::MAX_BYTES;
+    let png = with_pictures(&mut r, max + 1);
+    let (_d, path, store) = stored(&r);
+    // no folder next to the result: the result is one file
+    assert!(!path.with_file_name("report.filia.d").exists());
+
+    let view = store.overview().unwrap().sandbox.unwrap();
+    assert_eq!(view.pictures.len(), 2);
+    let a = &view.pictures[0];
+    assert_eq!(a.file_id, 0);
+    let p = &a.items[0];
+    assert_eq!(p.id, Some(1));
+    assert_eq!((p.analysis.as_str(), p.index), ("audio", 0));
+    assert_eq!(p.label, "audio stream 1 (aac, eng)");
+    assert_eq!((p.rate, p.ms, p.size), (48000, 2500, png.len() as u64));
+    assert!(p.data.is_none(), "only the export embeds the bytes");
+    // over the limit: not kept, said why
+    let big = &a.items[1];
+    assert_eq!(big.id, None);
+    assert!(big.note.contains("over the"), "{}", big.note);
+    assert_eq!(big.size, max as u64 + 1);
+    // not a PNG: not kept; an older result's path stays as it was
+    let b = &view.pictures[1];
+    assert_eq!(b.items[0].id, None);
+    assert!(b.items[0].note.contains("not a PNG"));
+    assert_eq!(b.items[1].path, "r.filia.d/1-audio-spectrogram-1.png");
+
+    // by id only, the bytes as drawn
+    let got = store.artifact(1).unwrap().unwrap();
+    assert_eq!(got.bytes, png);
+    assert_eq!(got.mime, "image/png");
+    assert_eq!(got.file_id, 0);
+    assert!(store.artifact(2).unwrap().is_none());
+    assert!(store.artifact(0).unwrap().is_none());
+    assert!(store.artifact(u64::MAX).unwrap().is_none());
+
+    // the round trip: loaded back with the bytes, written again, the same pictures
+    let back = store.load_report().unwrap();
+    let f0 = &back.sandbox.as_ref().unwrap().files[0];
+    assert_eq!(f0.artifacts[0].bytes, png);
+    assert_eq!(f0.artifacts[0].id, Some(1));
+    let again = path.with_file_name("again.filia");
+    write_report(&back, &again).unwrap();
+    let s2 = Store::open(&again).unwrap();
+    assert_eq!(s2.artifact(1).unwrap().unwrap().bytes, png);
+    assert_eq!(
+        s2.overview().unwrap().sandbox,
+        store.overview().unwrap().sandbox
+    );
+    // the JSON of the result names the picture by id, never its bytes
+    let json = serde_json::to_string(&back).unwrap();
+    assert!(json.contains("\"id\":1"), "{json}");
+    assert!(!json.contains("levels as a picture"));
+}
+
+#[test]
+fn the_export_snapshot_embeds_spectrograms_as_data_uris() {
+    let lib = generate_library(5, 1);
+    let mut r = scan(&lib.tree);
+    let png = with_pictures(&mut r, 10);
+    let (_d, _p, store) = stored(&r);
+    let snap = store.snapshot().unwrap();
+    let p = &snap.overview.sandbox.as_ref().unwrap().pictures[0].items[0];
+    use base64::Engine as _;
+    assert_eq!(
+        p.data.as_deref().unwrap(),
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        )
+    );
+}
+
+#[test]
+fn a_damaged_picture_row_is_not_served() {
+    let lib = generate_library(6, 1);
+    let mut r = scan(&lib.tree);
+    with_pictures(&mut r, 10);
+    let (_d, path, store) = stored(&r);
+    drop(store);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute("UPDATE artifacts SET mime = 'text/html' WHERE id = 1", [])
+        .unwrap();
+    drop(c);
+    let store = Store::open(&path).unwrap();
+    assert!(store.artifact(1).unwrap().is_none());
+}

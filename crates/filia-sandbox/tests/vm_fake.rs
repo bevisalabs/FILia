@@ -68,7 +68,7 @@ case $2 in
     printf '{{"models": [{{"id": "m6-v2", "status": "scored", "s_spread": -2.0, "s_local": -0.5}}]}}' >"$RESULT_DIR/analysis.json" ;;
   audio) : >"$RESULT_DIR/new"
     printf 'FSPG\002\000\000\000\001\000\000\000\000\377' >"$RESULT_DIR/spectrogram-0.lvl"
-    printf '{{"beacons": {{"carriers": [{{"hz": 19500}}], "fsk": false}}, "lsb": [], "echo": {{}}}}' >"$RESULT_DIR/analysis.json" ;;
+    printf '{{"rate": 44100, "seconds": 2.0, "spectrogram": 0, "beacons": {{"carriers": [{{"hz": 19500}}], "fsk": false}}, "lsb": [], "echo": {{}}}}' >"$RESULT_DIR/analysis.json" ;;
   *) : >"$RESULT_DIR/new" ;;
 esac
 cp "$RESULT_DIR/new" "$RESULT_DIR/items"
@@ -372,7 +372,12 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
         .unwrap()
         .artifacts;
     assert_eq!(pics.len(), 1, "{pics:?}");
-    assert!(pics[0].1.starts_with(b"\x89PNG"));
+    assert!(pics[0].bytes.starts_with(b"\x89PNG"));
+    // labelled from the checked report: an audio file, 44.1 kHz (axis to 22.05 kHz), 2 s
+    assert_eq!(
+        (pics[0].label.as_str(), pics[0].rate, pics[0].ms),
+        ("audio", 44100, 2000)
+    );
     // the archive: no analysis reads it
     assert!(!runs(2).iter().any(|t| vm::is_analysis(t)));
     // the models folder reaches the model tools, and their own time limits stay

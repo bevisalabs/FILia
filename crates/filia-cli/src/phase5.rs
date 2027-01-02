@@ -28,8 +28,8 @@ pub struct Opened {
     pub opened: bool,
     /// Each program run on it, with its findings' rule ids.
     pub runs: Vec<filia_core::SandboxRun>,
-    /// Pictures made of it (PNG, drawn on the host), by name.
-    pub artifacts: Vec<(String, Vec<u8>)>,
+    /// Pictures made of it (PNG, drawn on the host), with what they show.
+    pub artifacts: Vec<filia_core::SandboxArtifact>,
 }
 
 /// Opens files in the sandbox. One call per scan, with every selected file.
@@ -331,15 +331,7 @@ pub fn run(
             for f in files.iter_mut().filter(|f| f.outcome.is_empty()) {
                 if let Some(o) = by_file.get(&f.file) {
                     f.runs = o.runs.clone();
-                    f.artifacts = o
-                        .artifacts
-                        .iter()
-                        .map(|(name, png)| filia_core::SandboxArtifact {
-                            name: name.clone(),
-                            path: String::new(),
-                            bytes: png.clone(),
-                        })
-                        .collect();
+                    f.artifacts = o.artifacts.clone();
                 }
                 f.outcome = match by_file.get(&f.file) {
                     Some(o) if o.opened => {

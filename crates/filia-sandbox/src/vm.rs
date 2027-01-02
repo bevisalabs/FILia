@@ -1046,10 +1046,19 @@ fn audio_stream_findings(tool: &str, r: &serde_json::Value, f: &mut Vec<Finding>
 /// The spectrograms of an audio run (`spectrogram-N.lvl` in its result folder: `FSPG`, width,
 /// height, one level byte per pixel, as `filia-audio-analyze --levels` writes them in the VM),
 /// drawn here as PNG: only raw numbers leave the guest, never an image file (PIXEL-STAGE: what
-/// crosses back is checked numbers). A file of the wrong size or dimensions is left out.
-pub fn spectrograms(dir: &Path) -> Vec<(String, Vec<u8>)> {
+/// crosses back is checked numbers). A file of the wrong size or dimensions is left out. Each
+/// picture is labelled from the checked report (`analysis.json`: the stream whose
+/// `"spectrogram"` is N, its description and sample rate; an audio file: "audio").
+pub fn spectrograms(dir: &Path) -> Vec<filia_core::SandboxArtifact> {
+    let report = analysis_report(dir);
+    let streams: Vec<&serde_json::Value> =
+        match report.get("streams").and_then(serde_json::Value::as_array) {
+            Some(v) => v.iter().take(16).collect(),
+            None if report.is_object() => vec![&report],
+            None => Vec::new(),
+        };
     let mut out = Vec::new();
-    for n in 0..16 {
+    for n in 0..16u64 {
         let p = dir.join(format!("spectrogram-{n}.lvl"));
         let mut b = Vec::new();
         if fs::File::open(&p)
@@ -1058,14 +1067,50 @@ pub fn spectrograms(dir: &Path) -> Vec<(String, Vec<u8>)> {
         {
             continue;
         }
-        if let Some(png) = spectrogram_png(&b) {
-            out.push((format!("audio-spectrogram-{n}.png"), png));
-        }
+        let Some(png) = spectrogram_png(&b) else {
+            continue;
+        };
+        // the stream that names this picture; an audio file (no stream list): the one report
+        let s = streams
+            .iter()
+            .find(|s| number(s, "spectrogram") == Some(n as f64))
+            .or_else(|| {
+                (streams.len() == 1 && report.get("streams").is_none()).then(|| &streams[0])
+            })
+            .copied();
+        let (label, rate, ms) = match s {
+            Some(s) => {
+                let l = stream_label(s);
+                let l = l.trim_end_matches(": ");
+                (
+                    if l.is_empty() {
+                        "audio".to_string()
+                    } else {
+                        l.to_string()
+                    },
+                    number(s, "rate")
+                        .filter(|r| *r > 0.0 && *r <= 10_000_000.0)
+                        .map_or(0, |r| r as u64),
+                    number(s, "seconds")
+                        .filter(|x| *x > 0.0 && *x <= 1e9)
+                        .map_or(0, |x| (x * 1000.0) as u64),
+                )
+            }
+            None => (format!("audio stream #{n}"), 0, 0),
+        };
+        out.push(filia_core::SandboxArtifact::png(
+            format!("audio-spectrogram-{n}.png"),
+            label,
+            rate,
+            ms,
+            png,
+        ));
     }
     out
 }
 
-/// A levels file as PNG (black → blue → red → yellow → white, as filia-audio draws it).
+/// A levels file as PNG (black → blue → red → yellow → white, as filia-audio draws it), at
+/// most 1600 × 1024 pixels.
 pub fn spectrogram_png(b: &[u8]) -> Option<Vec<u8>> {
     if b.len() < 12 || &b[..4] != b"FSPG" {
         return None;
@@ -1093,14 +1138,18 @@ pub fn spectrogram_png(b: &[u8]) -> Option<Vec<u8>> {
         }
         [255, 255, 255]
     };
-    let img: Vec<u8> = b[12..].iter().flat_map(|&v| colour(v)).collect();
+    // an indexed PNG: the 256 levels are the palette, one byte per pixel (the same picture as
+    // RGB, a third of the size)
+    let palette: Vec<u8> = (0..=255u8).flat_map(colour).collect();
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
-        enc.set_color(png::ColorType::Rgb);
+        enc.set_color(png::ColorType::Indexed);
         enc.set_depth(png::BitDepth::Eight);
+        enc.set_palette(palette);
+        enc.set_compression(png::Compression::High);
         let mut wr = enc.write_header().ok()?;
-        wr.write_image_data(&img).ok()?;
+        wr.write_image_data(&b[12..]).ok()?;
     }
     Some(out)
 }
@@ -1425,7 +1474,7 @@ fn env_of<'a>(s: &'a SinkSpec, k: &str) -> &'a str {
 
 /// The result of one job: its run, findings and pictures.
 enum JobResult {
-    Done(Run, Vec<Finding>, Vec<(String, Vec<u8>)>),
+    Done(Run, Vec<Finding>, Vec<filia_core::SandboxArtifact>),
     Failed(String),
 }
 
@@ -1698,7 +1747,7 @@ pub fn run_until(
         left: usize,
         started: usize,
         runs: Vec<Run>,
-        artifacts: Vec<(String, Vec<u8>)>,
+        artifacts: Vec<filia_core::SandboxArtifact>,
         findings: Vec<Finding>,
         errors: Vec<String>,
         emitted: bool,
@@ -2616,6 +2665,31 @@ mod tests {
         fs::write(t.path().join("spectrogram-2.lvl"), b"junk").unwrap();
         let pics = spectrograms(t.path());
         assert_eq!(pics.len(), 1);
-        assert_eq!(pics[0].0, "audio-spectrogram-1.png");
+        assert_eq!(pics[0].name, "audio-spectrogram-1.png");
+        assert_eq!(pics[0].size, pics[0].bytes.len() as u64);
+        // no report: labelled by its number, axes unknown
+        assert_eq!(pics[0].label, "audio stream #1");
+        assert_eq!(pics[0].rate, 0);
+        // a video's report: the stream that names the picture, its rate and length
+        fs::write(
+            t.path().join("analysis.json"),
+            r#"{"streams": [{"spectrogram": 0, "rate": 44100, "seconds": 1.0, "stream": {"index": "1", "codec": "aac"}},
+                            {"spectrogram": 1, "rate": 48000, "seconds": 2.5, "stream": {"index": "2", "codec": "opus", "language": "eng\u001b[2J"}}]}"#,
+        )
+        .unwrap();
+        let pics = spectrograms(t.path());
+        assert_eq!(pics[0].label, "audio stream 2 (opus, eng\\u{1b}[2J)");
+        assert_eq!((pics[0].rate, pics[0].ms), (48000, 2500));
+        // an audio file: its one report
+        fs::write(
+            t.path().join("analysis.json"),
+            r#"{"rate": 96000, "seconds": 0.5}"#,
+        )
+        .unwrap();
+        let pics = spectrograms(t.path());
+        assert_eq!(
+            (pics[0].label.as_str(), pics[0].rate, pics[0].ms),
+            ("audio", 96000, 500)
+        );
     }
 }
