@@ -148,7 +148,9 @@ grant_x "$W" "${UIDSLOT:-}"
 LEN=$(stat -L -c %s "$SAMPLE")
 # The sample as a read-only raw disk; QEMU wants whole sectors, so a padded
 # copy for the prototype (the Rust version streams it through a pipe/NBD).
-cp "$SAMPLE" "$W/sample.raw"; truncate -s %512 "$W/sample.raw"
+# Without the sample's mode: the copy of a read-only file (0444, evidence) would be
+# read-only too and could not be padded.
+cp --no-preserve=mode "$SAMPLE" "$W/sample.raw"; truncate -s %512 "$W/sample.raw"
 [ "$LEN" -gt 0 ] || truncate -s 512 "$W/sample.raw"
 # read-only, for the caller and (ACL) this run's VM uid only; never 0444
 chmod 0400 "$W/sample.raw"
