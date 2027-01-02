@@ -41,8 +41,10 @@ test("the sandbox panel follows the phone from pending to done without a reload"
   const s = await serve(result);
   try {
     await page.goto(s.loginUrl);
+    await page.locator("h1").first().waitFor();
+    await expect(page.getByTestId("sandbox-phase"), "the result's sandbox panel").toBeVisible({ timeout: 15_000 });
     const phase = page.getByTestId("android-phase");
-    await expect(phase).toBeVisible();
+    await expect(phase).toBeVisible({ timeout: 15_000 });
     await expect(phase).toHaveAttribute("data-status", "running");
     await expect(page.getByTestId("android-status")).toContainText("running in the background");
     await expect(page.getByTestId("android-progress")).toContainText("Android: 0 of 3 files done");

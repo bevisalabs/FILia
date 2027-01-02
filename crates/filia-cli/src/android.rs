@@ -47,6 +47,7 @@ pub fn log_file(result: &Path) -> PathBuf {
 }
 
 /// The argument that marks the worker (hidden).
+#[cfg(unix)]
 pub const WORKER_ARG: &str = "--android-worker";
 
 /// Starts the worker for `result` (after the scan wrote it and released its lock). Returns its

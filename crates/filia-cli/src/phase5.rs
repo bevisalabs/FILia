@@ -34,6 +34,7 @@ pub struct Opened {
 
 /// The phone (the Android guest of the VM sandbox) as a runner sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Android {
     /// `sandbox.guests` has no `"android"` (or the engine is not the VM sandbox).
     NotSelected,

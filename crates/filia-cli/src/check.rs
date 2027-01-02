@@ -514,6 +514,8 @@ impl Progress for LiveProgress<'_> {
 
 /// Runs the investigation tree on `job.file`. `root` is what is scanned:
 /// the folder holding only the upload, or the file itself.
+// outside Linux the sandbox runner is uninhabited: the phone's part is unreachable there
+#[cfg_attr(not(target_os = "linux"), allow(unreachable_code, unused_variables))]
 pub fn run(
     eff: &Effective,
     rules: &Ruleset,
