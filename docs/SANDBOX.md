@@ -40,7 +40,8 @@ git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FIL
 filia config init --yes        # the analysis profile; for the phone: guests = ["linux", "android"] in filia.toml
 filia bundle prepare --source . --out ~/bundles
 #   -> filia-bundle-V.tar (the Linux and Android sub-bundles and the selected models, one
-#      SHA256SUMS) and filia-bundle-V.tar.sha256
+#      SHA256SUMS) and filia-bundle-V.tar.sha256; with --kit one filia-kit-V.tar with everything,
+#      unpacked and started with ./run.sh on the analysis host
 
 # analysis host (offline): the release binary (or the offline build, ANALYSIS-HOST.md), the
 # same filia.toml, then

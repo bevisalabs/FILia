@@ -13,6 +13,7 @@ mod check;
 mod config;
 mod features;
 mod inspect;
+mod kit;
 mod models;
 mod phase5;
 mod progress;

@@ -34,6 +34,10 @@ file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_historical_
 file /data/user_de/N/com.android.settings/shared_prefs/battery_usage_shared_prefs.xml
 file /data/user_de/N/com.android.settings/shared_prefs/app_optimization_mode_shared_prefs.xml
 file /data/user_de/N/com.android.settings/cache/battery-usage-db-vN.lck
+# The same job runs at every full hour and then also saves the app's own code profile: every run
+# restored after the first full hour that follows the snapshot had it (26 of 26 benign and test
+# files, none before that hour; 2 Jan 2027).
+file /data/misc/profiles/cur/N/com.android.settings/primary.prof
 # The system's app usage statistics start a new file per day: seen when the snapshot was older
 # than a day (restored with the clock 60 days later, 2 Jan 2027: the only other difference).
 file /data/system_ce/N/usagestats/daily/N

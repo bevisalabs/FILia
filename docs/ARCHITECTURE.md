@@ -987,6 +987,9 @@ Out of scope for now: deleting, moving or linking files.
    bundles, configuration, licence) is in section 0 and section 15.
 7. **Command line (26 Dec 2026):** `index` / `scan` / `bundle`; the setup decides what a scan
    analyses; section 0.2 "Command line" and section 10.
+8. **Nothing copied by hand (2 Jan 2027):** the bundle carries the phone's sample files;
+   `bundle prepare --kit` writes one file with the bundle, `filia`, the setup and a run script.
+   Baselines are learned on each machine (they belong to its snapshot).
 
 ---
 

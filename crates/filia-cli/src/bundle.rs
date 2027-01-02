@@ -8,6 +8,8 @@
 //!   FILia's source, or taken from `--sub-bundles DIR`). One hash list (`SHA256SUMS`) covers
 //!   every part; the SHA-256 of the whole file is printed (and written next to it) to compare
 //!   on the other machine.
+//!   With `--kit` that bundle comes inside ONE file with everything else the other machine needs
+//!   (`kit.rs`).
 //! * `install` (offline): every part checked against the hash list before anything is
 //!   installed (nothing unlisted, nothing missing, plain names only); then the models (each
 //!   file again against the manifest), the Linux sub-bundle (with its own checks, read-only)
@@ -15,6 +17,7 @@
 //! * `check`: whether this machine can run what the setup selects.
 
 use crate::config::{self, ConfigArgs, Effective};
+use crate::kit;
 use crate::models::{self, Where};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -40,7 +43,7 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Online, once: build ONE installation bundle with exactly what the setup selects (the
     /// YARA rule sets and models, the watermark decoders, the sandbox sub-bundles).
-    Prepare(PrepareArgs),
+    Prepare(Box<PrepareArgs>),
     /// Offline, on the machine that scans: check every hash of a bundle, then install
     /// everything in it (read-only), learn the baselines and activate Android.
     Install(InstallArgs),
@@ -165,7 +168,15 @@ struct PrepareArgs {
     /// Trust these root certificates (PEM) instead of Mozilla's (a company proxy).
     #[arg(long, value_name = "FILE")]
     ca_cert: Option<PathBuf>,
-    /// Overwrite an existing bundle.
+    /// Write ONE file `filia-kit-V.tar` to carry to the machine that scans, instead of the bare
+    /// bundle: the bundle, this filia, the setup and a run script (`./run.sh`). Linux only.
+    #[arg(long)]
+    kit: bool,
+    /// Android: the benign files the phone's baselines are learned from on the machine that
+    /// scans; they go into the bundle (default ~/.local/share/filia/android-samples).
+    #[arg(long, value_name = "DIR")]
+    android_samples: Option<PathBuf>,
+    /// Overwrite an existing bundle (or kit).
     #[arg(long)]
     force: bool,
 }
@@ -201,7 +212,7 @@ struct InstallArgs {
 
 pub fn run(a: BundleArgs) -> Result<()> {
     match a.command {
-        BundleCommand::Prepare(p) => prepare(p),
+        BundleCommand::Prepare(p) => prepare(*p),
         BundleCommand::Install(i) => install(i),
         BundleCommand::Check(c) => check(&c.cfg),
         BundleCommand::List(l) => {
@@ -474,6 +485,9 @@ fn prepare(a: PrepareArgs) -> Result<()> {
             "the setup selects nothing to install: no YARA rule set or model ([inspect.yara], [bundle] models), and the sandbox is off ([sandbox] enabled = false); the static checks need no bundle"
         );
     }
+    if a.kit && !cfg!(target_os = "linux") {
+        bail!("--kit: the run script and the filia in it are for Linux; make the kit there");
+    }
     if a.dry_run {
         return Ok(());
     }
@@ -481,7 +495,12 @@ fn prepare(a: PrepareArgs) -> Result<()> {
     std::fs::create_dir_all(out_dir)
         .with_context(|| format!("cannot make {}", out_dir.display()))?;
     let out_dir = std::path::absolute(out_dir)?;
-    let target = out_dir.join(format!("filia-bundle-{version}.tar"));
+    let file_name = if a.kit {
+        format!("filia-kit-{version}.tar")
+    } else {
+        format!("filia-bundle-{version}.tar")
+    };
+    let target = out_dir.join(&file_name);
     crate::refuse_overwrite(&target, a.force)?;
     let work = tempfile::Builder::new()
         .prefix(".filia-bundle-")
@@ -554,6 +573,29 @@ fn prepare(a: PrepareArgs) -> Result<()> {
             parts.push((name, f));
         }
     }
+    let android = p.guests.contains(&"android");
+    if android {
+        let dir = match &a.android_samples {
+            Some(d) => d.clone(),
+            None => models::data_dir()
+                .context("no data folder (HOME is not set)")?
+                .join("android-samples"),
+        };
+        let tar = work.path().join(kit::SAMPLES_TAR);
+        match kit::pack_samples(&dir, &tar)? {
+            Some(n) => {
+                println!("Android:  {n} sample file(s) of {} go along", dir.display());
+                parts.push((kit::SAMPLES_TAR.to_string(), tar));
+            }
+            None if a.android_samples.is_some() => {
+                bail!("--android-samples: no file in {}", dir.display())
+            }
+            None => eprintln!(
+                "WARNING: no sample file in {}: the bundle has none, so the phone's baselines cannot be learned from it (--android-samples DIR: benign files of the types you scan)",
+                dir.display()
+            ),
+        }
+    }
     // the description and the hash list, then the parts
     let mut sums = String::new();
     let mut desc = format!(
@@ -593,11 +635,24 @@ fn prepare(a: PrepareArgs) -> Result<()> {
         }
         tar.into_inner()?.flush()?;
     }
-    std::fs::rename(&partial, &target)
-        .with_context(|| format!("cannot write {}", target.display()))?;
-    let h = hash_file(&target)?;
-    let sha_file = out_dir.join(format!("filia-bundle-{version}.tar.sha256"));
-    std::fs::write(&sha_file, format!("{h}  filia-bundle-{version}.tar\n"))
+    let mut h = hash_file(&partial)?;
+    if a.kit {
+        // the parts are in the bundle now: make room for the second copy
+        for (_, f) in parts.iter().filter(|(_, f)| f.starts_with(work.path())) {
+            std::fs::remove_file(f).with_context(|| format!("cannot remove {}", f.display()))?;
+        }
+        eprintln!("Writing the kit …");
+        let k = work.path().join("kit.tar.partial");
+        kit::write(c, &version, &partial, &h, android, &k)?;
+        std::fs::remove_file(&partial)?;
+        h = hash_file(&k)?;
+        std::fs::rename(&k, &target)
+    } else {
+        std::fs::rename(&partial, &target)
+    }
+    .with_context(|| format!("cannot write {}", target.display()))?;
+    let sha_file = out_dir.join(format!("{file_name}.sha256"));
+    std::fs::write(&sha_file, format!("{h}  {file_name}\n"))
         .with_context(|| format!("cannot write {}", sha_file.display()))?;
     println!();
     println!(
@@ -606,10 +661,15 @@ fn prepare(a: PrepareArgs) -> Result<()> {
         crate::human(std::fs::metadata(&target)?.len())
     );
     println!("SHA-256: {h}   (also in {})", sha_file.display());
-    println!(
-        "Move it to the machine that scans, compare the SHA-256 there, then: filia bundle install {}",
-        target.file_name().unwrap_or_default().to_string_lossy(),
-    );
+    if a.kit {
+        println!(
+            "Move this one file to the machine that scans, compare the SHA-256 there, then:\n  tar -xf {file_name} && cd filia-kit-{version} && ./run.sh\n  ./run.sh /path/to/files"
+        );
+    } else {
+        println!(
+            "Move it to the machine that scans, compare the SHA-256 there, then: filia bundle install {file_name}"
+        );
+    }
     Ok(())
 }
 
@@ -638,6 +698,7 @@ fn member_kind(name: &str) -> Option<&'static str> {
         "SHA256SUMS" => return Some("sums"),
         EXTRA => return Some("extra"),
         MODELS_TAR => return Some("models"),
+        kit::SAMPLES_TAR => return Some("samples"),
         _ => {}
     }
     for (head, kind) in [
@@ -921,6 +982,14 @@ fn install(a: InstallArgs) -> Result<()> {
             crate::sandbox::learn_baseline(&c.sandbox, a.repeat)?;
         }
     }
+    if let Some((_, f)) = parts.iter().find(|(k, _)| *k == "samples") {
+        let dir = data.join("android-samples");
+        let (added, kept) = kit::unpack_samples(f, &dir)?;
+        println!(
+            "Android samples: {added} added to {}, {kept} already there (kept as they are)",
+            dir.display()
+        );
+    }
     if let Some((_, f)) = android {
         println!("Sandbox, Android sub-bundle:");
         crate::sandbox::install_sub_bundle(&c.sandbox, f, a.no_activate, false)?;
@@ -1128,6 +1197,7 @@ licence_url = "https://example.org/LICENSE"
             Some("android")
         );
         assert_eq!(member_kind("filia-models.tar"), Some("models"));
+        assert_eq!(member_kind("android-samples.tar"), Some("samples"));
         assert_eq!(member_kind("../x.tar"), None);
         assert_eq!(member_kind("filia-sandbox-vm-../../x.tar"), None);
         assert_eq!(member_kind("filia-sandbox-vm-.tar"), None);

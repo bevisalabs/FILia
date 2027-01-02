@@ -300,10 +300,30 @@ FILia's data folder, or `--models DIR` / `$FILIA_MODELS`. Use a release build fo
 hashing crates are optimised in debug builds too, but the rest is not).
 
 The bundle is one tar, `filia-bundle-V.tar`, with one hash list (`SHA256SUMS`) over its parts
-(the models, `filia-sandbox-vm-V.tar`, `filia-sandbox-android-V.tar`); `prepare` prints the
+(the models, `filia-sandbox-vm-V.tar`, `filia-sandbox-android-V.tar`, `android-samples.tar`); `prepare` prints the
 SHA-256 of the whole file and writes it to `filia-bundle-V.tar.sha256`, `install` prints it again
 to compare. `install` checks every part before it installs anything: an unknown or unlisted
 member, a missing part or a wrong hash stops it with nothing installed.
+
+**One file to carry: `--kit`.** `filia bundle prepare --kit` (Linux) writes `filia-kit-V.tar`
+instead: the bundle, the `filia` that made it, the setup (without this machine's folders), a run
+script and a README. On the machine that scans, as the user who will scan:
+
+```sh
+sha256sum filia-kit-V.tar            # the same hash as prepare printed (.sha256 file)
+tar -xf filia-kit-V.tar && cd filia-kit-V
+./run.sh                             # checks the files and the machine; shows what it would change and
+                                     # asks before it uses sudo; installs the bundle (once)
+./run.sh /path/to/files              # scans; results in results/
+./run.sh --view                      # the newest result in the browser
+```
+
+With Android the bundle also carries the benign **sample files the phone's baselines are learned
+from** (`--android-samples DIR`, default `~/.local/share/filia/android-samples`). They are copied as
+they are: put no private files there. `install` adds the missing ones to that folder on the other
+machine and never replaces one. The baselines themselves do not travel: they belong to a snapshot
+that only restores on the QEMU and CPU that took it, so each machine learns its own once.
+An older FILia refuses a bundle with this part; the kit brings the matching one.
 
 Installed YARA rule sets (role `yara-rules`, `.yar` files or a ZIP of them) are run by the
 built-in [yara-x](https://github.com/VirusTotal/yara-x) engine on every inspected file and every
@@ -426,7 +446,8 @@ Once per analysis host (engine `"vm"`; [ANALYSIS-HOST.md](ANALYSIS-HOST.md) has 
 prerequisites and every step):
 
 ```sh
-# online machine, in a clone of FILia, with the same filia.toml (Docker or Podman there)
+# online machine, in a clone of FILia, with the same filia.toml (Docker or Podman there);
+# with --kit: one file with everything, then only ./run.sh on the analysis host (above)
 filia bundle prepare --source . --out ~/bundles       # filia-bundle-V.tar: the sub-bundles of the selection (+ models)
 # analysis host, offline
 sudo "$(filia bundle scripts)/vm/setup-analysis-host.sh" --role analysis   # dry run; then --apply
