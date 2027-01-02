@@ -58,6 +58,12 @@ $F --version
 Keep hostile samples out of the repositories, in password-protected archives
 (`/srv/filia-samples/` in the examples below), and never open them outside the sandbox.
 
+**Local CI image.** Where the host has no C toolchain, run the suite in a container of the CI
+toolchain: `docker build -t filia-ci:local packaging/ci` (Rust 1.101, rustfmt, clippy,
+util-linux, python3, ffmpeg; raise its tag with every new stable Rust, as CI takes the current
+stable and clippy adds lints), then the `docker run` line in that Dockerfile's comment. Use a
+release build for real bundles (`filia bundle prepare|install` hash several GiB).
+
 ## A. The standard suite (CI, must stay green)
 
 | # | Command | Expected |
@@ -157,6 +163,7 @@ the baseline's `samples/` or made with `ffmpeg`.
 | CV8 | A caller's shell with `LIMITS=0 NET=0 HARDEN= KEEP=1 VIEW=usr` exported, then CV3 | the runs are the same (FILia passes none of them: every run has its systemd scope, network card, hardened kernel line), no kept work folders |
 | CV9 | Android (x86-64-v3 host, Android installed; after a reboot, to see the automatic activation): `$F scan $S --set 'sandbox.guests=["linux","android"]' --set sandbox.select=all -o /tmp/cv9.filia photo.jpg truncated.mp4` | first `Android: … activating it now` (only after a reboot), then each file also runs on the phone (tool `android`); the truncated MP4 gives FM-114 (`result thumbnail empty` new, `… ok` missing); a benign one only background; one phone at a time |
 | CV10 | `max_time`: CV6 with `--set sandbox.max_time=30s` on 20 PDFs | status `partial`; no run starts after 30 s; a file with some programs run has FM-108 for the rest |
+| CV11 | Analyses: image bundled from this source with `watermark = "onnx"` (MANIFEST has `audio filia-audio-…`), watermark decoders and the M6 local entry installed (`filia bundle install`), then `$F scan $S --set 'sandbox.analyses=["auto"]' --set sandbox.select=all -o /tmp/cv11.filia DIR` on a TrustMark-marked JPEG, a clean JPEG, a conseal stego JPEG, a `filia-audio-gen` WAV with a beacon and one with a DeepSound payload, and the same two muxed with ffmpeg into an MP4 (AAC + the PCM track) and an MKV (two tracks, one with `language=deu`), plus a video without audio | `bundle check`: `Analysis: watermark|steganalysis|audio: ready`; FM-115 on the marked photo with its bits; FM-116 (info or low, never more) on every JPEG with S_spread/S_local in the detail; FM-118 on the beacon, FM-117 (medium) on the DeepSound file (in the videos: naming the stream index and codec; the DeepSound payload only on a PCM track); the video without audio: run output "no audio stream", no finding; the clean files nothing above info. Automated without KVM: `cargo test -p filia-sandbox --test vm_fake --test watermark_scripts` (with ffmpeg: `audio_one_takes_out_every_audio_stream_of_a_video` on generated MP4/MKV with 0, 1, 2 tracks), `--lib vm::tests` |
 
 ## D. Real HDD-scale scans (300,000 files, 1 TB)
 
@@ -205,7 +212,7 @@ permissively licensed YARA rule set. F8–F10 use the built-in watermark decoder
 | # | Command | Expected |
 |---|---|---|
 | F1 | Online machine: `$F bundle prepare --manifest my.toml --out /tmp/b` (the setup selecting the entries: `[inspect.yara]`, `[bundle] models`) | shows each licence and asks; downloads from the original URL; SHA-256 checked; `/tmp/b/filia-bundle-V.tar` is an uncompressed tar with `SHA256SUMS`, and its SHA-256 is printed |
-| F2 | Offline machine: `$F bundle install /tmp/b/filia-bundle-V.tar --manifest my.toml && $F bundle list` | installed, every file checked again |
+| F2 | Offline machine: `$F bundle install /tmp/b/filia-bundle-V.tar && $F bundle list` (no manifest: the entries travel in `manifest-extra.toml`; confirm their licences, or `--accept-extra`); then again with `--manifest my.toml` (strict) and with another manifest | installed, every file checked again, the origin column shows `my.toml (sha256 …)`; the strict run passes, the other manifest refuses |
 | F3 | Tamper: change one byte of an installed rule file, then `$F scan ~/testdata` | refused or reported, never used silently |
 | F4 | Use without installing (with the real built-in manifest as soon as it has an entry; a model bundle of the old `models bundle`): `$F scan ~/testdata --set inspect.models=/tmp/m.tar --set inspect.models_manifest=my.toml` | works with no network (run inside `unshare -n`); nothing is written to the models folder; the temporary folder is deleted afterwards (`ls ${TMPDIR:-/tmp}` before and after) |
 | F5 | A real public YARA rule set (bundled with `filia bundle prepare`) and a sample it matches | finding FM-080 on that file and on the same file inside a zip (with `open_archives`) |

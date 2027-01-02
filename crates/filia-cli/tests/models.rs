@@ -443,7 +443,8 @@ fn bundle_and_install_a_local_model_from_the_m6_template() {
     assert!(
         out.lines().any(|l| l.starts_with("m6-v2")
             && l.contains("steganalysis")
-            && l.ends_with("installed")),
+            && l.contains(" installed ")
+            && l.contains("manifest.toml (sha256 ")),
         "{out}"
     );
     // a different model.onnx: refused, with the hint to fill in again
@@ -543,16 +544,30 @@ fn bundle_prepare_and_install_what_the_setup_selects() {
             .output()
             .unwrap()
     };
-    // prepared with a manifest of your own: install needs the same one
+    // entries of your own travel in the bundle (manifest-extra.toml): install needs no manifest,
+    // but their licences confirmed (no terminal here: --accept-extra), with their origin shown
     let o = install(&tar, &[]);
     assert!(!o.status.success());
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("a manifest of your own"), "{err}");
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    );
+    assert!(err.contains("--accept-extra"), "{err}");
+    assert!(
+        out.contains("test-rules") && out.contains("models.toml (sha256 "),
+        "{out}"
+    );
     assert!(!offline.exists(), "nothing installed");
+    // strict on the analysis host: a manifest there that does not list the entry refuses
     let other = dir.path().join("other.toml");
     std::fs::write(&other, "# another list\n").unwrap();
     let o = install(&tar, &["--manifest", other.to_str().unwrap()]);
     assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("is not in the manifests of this machine"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 
     // a damaged bundle: nothing installed
     let mut bytes = std::fs::read(&tar).unwrap();
@@ -575,7 +590,27 @@ fn bundle_prepare_and_install_what_the_setup_selects() {
     let text = ok(&install(&tar, &["--manifest", manifest.to_str().unwrap()]));
     assert!(text.contains(&whole), "{text}");
     assert!(text.contains("installed test-rules"), "{text}");
+    assert!(
+        text.contains("match the manifests of this machine"),
+        "{text}"
+    );
     assert!(offline.join("test-rules/LICENCE.txt").is_file());
+    // the installed list keeps where the entry came from
+    let inst = std::fs::read_to_string(offline.join("installed.toml")).unwrap();
+    assert!(
+        inst.contains("origin = ") && inst.contains("models.toml (sha256 "),
+        "{inst}"
+    );
+    // without any manifest here: --accept-extra takes the bundle's own list
+    let third = dir.path().join("third-models");
+    let o = filia(&third)
+        .env("FILIA_HOME", &home)
+        .current_dir(dir.path())
+        .args(["bundle", "install", "--no-config", "--accept-extra"])
+        .arg(&tar)
+        .output()
+        .unwrap();
+    assert!(ok(&o).contains("installed test-rules"));
     // and the work folder in the data folder is gone
     let left: Vec<_> = std::fs::read_dir(&home).unwrap().flatten().collect();
     assert!(left.is_empty(), "{left:?}");
@@ -611,7 +646,7 @@ fn bundle_prepare_and_install_what_the_setup_selects() {
     let o = filia(&offline)
         .current_dir(dir.path())
         .args(["bundle", "check", "--no-config", "--set"])
-        .arg(format!("bundle.manifest={}", toml_path(&manifest)))
+        .arg(format!("bundle.manifests=[{}]", toml_path(&manifest)))
         .output()
         .unwrap();
     let text = ok(&o);

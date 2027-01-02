@@ -27,6 +27,8 @@ const ROOT: &str = "filia-bundle";
 const FORMAT: &str = "filia-bundle 1";
 /// The models part.
 const MODELS_TAR: &str = "filia-models.tar";
+/// The entries of your own the models part was checked against (with their origins).
+const EXTRA: &str = "manifest-extra.toml";
 
 #[derive(clap::Args)]
 pub struct BundleArgs {
@@ -45,8 +47,9 @@ enum BundleCommand {
     /// Whether this machine can run what the setup selects: models and rule sets, the
     /// sandbox (host, sub-bundles, baselines, Android's activation).
     Check(Cfg),
-    /// List the models and rule sets FILia can use, and which are installed.
-    List(Where),
+    /// List the models and rule sets the setup can use (the built-in list and the manifests of
+    /// the setup), which are installed, and where each comes from.
+    List(ListArgs),
     /// Fill in `sha256` and `bytes` of the local entries (`url = "file:NAME"`) of a manifest of
     /// your own from the files next to it, e.g. your own model.onnx; other lines stay.
     Fill {
@@ -56,9 +59,55 @@ enum BundleCommand {
     /// Print the folder of the sandbox scripts this binary carries (written read-only and
     /// checked on first use), e.g. for `sudo "$(filia bundle scripts)/vm/setup-analysis-host.sh"`.
     Scripts(Cfg),
+    /// Learn the baselines again: Linux (what each program always does on harmless files),
+    /// or with `--android [DIR]` the phone's, from the benign files in DIR. `bundle install`
+    /// does both by itself.
+    Baseline(BaselineArgs),
     /// Remove sandbox containers left behind by an interrupted scan; engine "vm": stop the
-    /// sink VMs.
-    Clean(Cfg),
+    /// sink VMs. With `--models [IDS]`: remove installed models and rule sets instead (all, or
+    /// those ids).
+    Clean(CleanArgs),
+}
+
+#[derive(clap::Args)]
+struct ListArgs {
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// The model folder (default: `models` in FILia's data folder, or $FILIA_MODELS).
+    #[arg(long, value_name = "DIR")]
+    models: Option<PathBuf>,
+    /// Also the entries of this manifest of your own (repeatable).
+    #[arg(long, value_name = "FILE")]
+    manifest: Vec<PathBuf>,
+    /// Without the list built into FILia.
+    #[arg(long)]
+    no_builtin: bool,
+}
+
+#[derive(clap::Args)]
+struct BaselineArgs {
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Runs per program and file (Linux) or per file (Android).
+    #[arg(long, default_value_t = 2)]
+    repeat: u32,
+    /// The phone's baselines from the benign files in DIR (default
+    /// ~/.local/share/filia/android-samples), for the activated snapshot.
+    #[arg(long, value_name = "DIR", num_args = 0..=1)]
+    android: Option<Option<PathBuf>>,
+}
+
+#[derive(clap::Args)]
+struct CleanArgs {
+    #[command(flatten)]
+    cfg: ConfigArgs,
+    /// Remove installed models and rule sets: all (`--models`), or these ids
+    /// (`--models a,b`); from the model folder and its installed list.
+    #[arg(long, value_name = "IDS", value_delimiter = ',', num_args = 0..)]
+    models: Option<Vec<String>>,
+    /// The model folder (default: `models` in FILia's data folder, or $FILIA_MODELS).
+    #[arg(long, value_name = "DIR")]
+    model_dir: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -98,9 +147,13 @@ struct PrepareArgs {
     /// Models: also every entry of these types, e.g. `steganalysis` (`filia bundle list`).
     #[arg(long, value_name = "TYPES", value_delimiter = ',')]
     types: Vec<String>,
-    /// Models: a manifest of your own instead of `[bundle] manifest` / the built-in one.
+    /// Models: also the entries of this manifest of your own (repeatable; added to the
+    /// built-in list and `[bundle] manifests`).
     #[arg(long, value_name = "FILE")]
-    manifest: Option<PathBuf>,
+    manifest: Vec<PathBuf>,
+    /// Models: without the list built into FILia (only the manifests of your own).
+    #[arg(long)]
+    no_builtin: bool,
     /// Accept the licences of these ids without asking (comma-separated, or `all`), for
     /// scripts. You still accept each licence; this only records it.
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
@@ -126,10 +179,14 @@ struct InstallArgs {
     /// The model folder (default: `models` in FILia's data folder, or $FILIA_MODELS).
     #[arg(long, value_name = "DIR")]
     models: Option<PathBuf>,
-    /// Check the models against this manifest (default: `[bundle] manifest`, else the one
-    /// built into FILia); needed if the bundle was prepared with a manifest of your own.
+    /// Strict: the bundle's entries of your own (its `manifest-extra.toml`) must be in these
+    /// manifests (repeatable; also `[bundle] manifests` of the setup here). Without any, the
+    /// entries are taken from the verified bundle and their licences confirmed.
     #[arg(long, value_name = "FILE")]
-    manifest: Option<PathBuf>,
+    manifest: Vec<PathBuf>,
+    /// Confirm the licences of the bundle's entries of your own without asking (for scripts).
+    #[arg(long)]
+    accept_extra: bool,
     /// Do not learn the Linux baseline now (later: `filia bundle install` again, or
     /// `filia sandbox baseline`).
     #[arg(long)]
@@ -147,16 +204,36 @@ pub fn run(a: BundleArgs) -> Result<()> {
         BundleCommand::Prepare(p) => prepare(p),
         BundleCommand::Install(i) => install(i),
         BundleCommand::Check(c) => check(&c.cfg),
-        BundleCommand::List(w) => models::list(&w),
+        BundleCommand::List(l) => {
+            let c = config::effective(&l.cfg, None, true)?.config;
+            let m = merged_manifest(&l.manifest, l.no_builtin, &c)?;
+            models::list_with(&m, &models::model_dir(l.models.as_deref())?)
+        }
+        BundleCommand::Baseline(b) => {
+            let s = config::effective(&b.cfg, None, false)?.config.sandbox;
+            match &b.android {
+                Some(dir) => crate::sandbox::learn_android_baseline(&s, dir.as_deref(), b.repeat),
+                None => crate::sandbox::learn_baseline(&s, b.repeat),
+            }
+        }
         BundleCommand::Fill { manifest } => models::fill(&manifest),
         BundleCommand::Scripts(c) => {
             let s = config::effective(&c.cfg, None, true)?.config.sandbox;
             println!("{}", crate::sandbox::scripts_folder(&s)?.display());
             Ok(())
         }
-        BundleCommand::Clean(c) => {
-            crate::sandbox::clean(&config::effective(&c.cfg, None, false)?.config.sandbox)
-        }
+        BundleCommand::Clean(c) => match &c.models {
+            Some(ids) => {
+                let dir = models::model_dir(c.model_dir.as_deref())?;
+                let gone = dir.remove(ids).context("cannot remove the models")?;
+                for id in &gone {
+                    println!("removed {id}");
+                }
+                println!("{} removed from {}.", gone.len(), dir.root.display());
+                Ok(())
+            }
+            None => crate::sandbox::clean(&config::effective(&c.cfg, None, false)?.config.sandbox),
+        },
     }
 }
 
@@ -167,11 +244,50 @@ fn valid_version(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// The manifest the models are checked against: given, `[bundle] manifest`, or built in.
-fn manifest_of(given: Option<&Path>, c: &filia_config::Config) -> Option<PathBuf> {
-    given
-        .map(Path::to_path_buf)
-        .or_else(|| (!c.bundle.manifest.as_os_str().is_empty()).then(|| c.bundle.manifest.clone()))
+/// The manifest files of a run: `--manifest` (in order), then `[bundle] manifests` (and the old
+/// `manifest`), each once.
+fn manifest_files(given: &[PathBuf], c: &filia_config::Config) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = Vec::new();
+    for f in given.iter().cloned().chain(c.bundle.manifest_files()) {
+        let f = std::path::absolute(&f).unwrap_or(f);
+        if !v.contains(&f) {
+            v.push(f);
+        }
+    }
+    v
+}
+
+/// The list of a run (owner decision, 1 Jan 2027): the built-in entries (unless `--no-builtin`
+/// or `[bundle] builtin = false`), then those of every manifest file, each with its origin.
+fn merged_manifest(
+    given: &[PathBuf],
+    no_builtin: bool,
+    c: &filia_config::Config,
+) -> Result<filia_models::Manifest> {
+    let files = manifest_files(given, c);
+    Ok(filia_models::Manifest::merged(
+        c.bundle.builtin && !no_builtin,
+        &files,
+    )?)
+}
+
+/// The list `bundle install` checks a bundle against: the built-in list compiled into this
+/// FILia, and the bundle's own `manifest-extra.toml` (already checked against its SHA256SUMS).
+fn install_manifest(extra: Option<&Path>) -> Result<filia_models::Manifest> {
+    let mut m = filia_models::Manifest::pinned();
+    if let Some(p) = extra {
+        let x = filia_models::Manifest::load(p)
+            .map_err(|e| anyhow::anyhow!("the bundle's manifest-extra.toml: {e}"))?;
+        if let Some(e) = x.models.iter().find(|e| e.is_builtin()) {
+            bail!(
+                "the bundle's manifest-extra.toml lists {} without the manifest it came from (origin): not a list `filia bundle prepare` wrote; nothing was installed",
+                filia_inspect::visible(&e.id)
+            );
+        }
+        m.absorb(x.models)?;
+        m.origin = "the built-in list + the bundle's manifest-extra.toml".into();
+    }
+    Ok(m)
 }
 
 /// What a bundle for the setup holds.
@@ -220,8 +336,20 @@ pub fn plan(
     }
     let vm = c.sandbox.enabled && c.sandbox.engine == "vm";
     if vm && c.sandbox.watermark != filia_config::SandboxWatermark::Off {
-        for e in m.models.iter().filter(|e| e.kind() == "watermark-decoder") {
+        // the runtime without PyTorch cannot load TorchScript weights: leave them out
+        let onnx = c.sandbox.watermark == filia_config::SandboxWatermark::Onnx;
+        for e in m
+            .models
+            .iter()
+            .filter(|e| e.kind() == "watermark-decoder" && !(onnx && torchscript(e)))
+        {
             add(&e.id, "sandbox.watermark");
+        }
+    }
+    let asks = |x: &str| c.sandbox.analyses.iter().any(|a| a == x || a == "auto");
+    if vm && asks("steganalysis") {
+        for e in m.models.iter().filter(|e| e.kind() == "steganalysis") {
+            add(&e.id, "sandbox.analyses");
         }
     }
     for id in &c.bundle.models {
@@ -245,6 +373,12 @@ pub fn plan(
         p.image = true;
     }
     Ok(p)
+}
+
+/// Weights only PyTorch loads (TorchScript): not for the `onnx` watermark runtime.
+fn torchscript(e: &filia_models::Entry) -> bool {
+    let f = e.file_name();
+    [".jit", ".pt", ".pth"].iter().any(|x| f.ends_with(x))
 }
 
 /// The sub-bundles `guests` needs (Android brings Linux, its sink).
@@ -324,12 +458,11 @@ fn prepare(a: PrepareArgs) -> Result<()> {
     if !valid_version(&version) {
         bail!("--version: letters, digits, \".\", \"_\", \"-\" only");
     }
-    let manifest_path = manifest_of(a.manifest.as_deref(), c);
+    let m = merged_manifest(&a.manifest, a.no_builtin, c)?;
     let at = Where {
         models: None,
-        manifest: manifest_path.clone(),
+        manifest: None,
     };
-    let m = at.manifest()?;
     let mut p = plan(c, &m, &a.only, &a.types)?;
     if a.skip_sandbox {
         p.guests.clear();
@@ -369,8 +502,25 @@ fn prepare(a: PrepareArgs) -> Result<()> {
             install: false,
             at: at.clone(),
             part: true,
+            merged: Some(Box::new(m.clone())),
         })?;
         parts.push((MODELS_TAR.to_string(), tar));
+        // the entries of your own: their list goes along, so install needs no manifest
+        let mine: Vec<&filia_models::Entry> = p
+            .models
+            .iter()
+            .filter_map(|(id, _)| m.get(id))
+            .filter(|e| !e.is_builtin())
+            .collect();
+        if !mine.is_empty() {
+            let f = work.path().join(EXTRA);
+            std::fs::write(
+                &f,
+                filia_models::Manifest::extra_toml(&mine, filia_core::VERSION),
+            )
+            .with_context(|| format!("cannot write {}", f.display()))?;
+            parts.push((EXTRA.to_string(), f));
+        }
     }
     if !p.guests.is_empty() || p.image {
         let subs = match &a.sub_bundles {
@@ -404,11 +554,6 @@ fn prepare(a: PrepareArgs) -> Result<()> {
             parts.push((name, f));
         }
     }
-    let custom = manifest_path
-        .as_deref()
-        .map(|f| hash_file(f).map(|h| (f.to_path_buf(), h)))
-        .transpose()?;
-
     // the description and the hash list, then the parts
     let mut sums = String::new();
     let mut desc = format!(
@@ -419,11 +564,6 @@ fn prepare(a: PrepareArgs) -> Result<()> {
         eprintln!("Hashing {name} …");
         sums.push_str(&format!("{}  {name}\n", hash_file(f)?));
         desc.push_str(&format!("part {name}\n"));
-    }
-    if let Some((f, h)) = &custom {
-        sums.push_str(&format!("{h}  manifest.toml\n"));
-        desc.push_str(&format!("manifest {h}\n"));
-        parts.push(("manifest.toml".to_string(), f.clone()));
     }
     sums.insert_str(
         0,
@@ -467,13 +607,8 @@ fn prepare(a: PrepareArgs) -> Result<()> {
     );
     println!("SHA-256: {h}   (also in {})", sha_file.display());
     println!(
-        "Move it to the machine that scans, compare the SHA-256 there, then: filia bundle install {}{}",
+        "Move it to the machine that scans, compare the SHA-256 there, then: filia bundle install {}",
         target.file_name().unwrap_or_default().to_string_lossy(),
-        if custom.is_some() {
-            " --manifest MANIFEST   (the manifest of your own it was prepared with)"
-        } else {
-            ""
-        }
     );
     Ok(())
 }
@@ -501,7 +636,7 @@ fn member_kind(name: &str) -> Option<&'static str> {
     match name {
         "BUNDLE.txt" => return Some("description"),
         "SHA256SUMS" => return Some("sums"),
-        "manifest.toml" => return Some("manifest"),
+        EXTRA => return Some("extra"),
         MODELS_TAR => return Some("models"),
         _ => {}
     }
@@ -630,29 +765,64 @@ fn install(a: InstallArgs) -> Result<()> {
     println!("Bundle SHA-256: {whole}   (compare it with the one `filia bundle prepare` printed)");
     println!("Every part matches the bundle's hash list.");
 
-    // a manifest of your own: install checks against the one given, which must be the same
-    let given = manifest_of(a.manifest.as_deref(), c);
-    if let Some((_, inside)) = parts.iter().find(|(k, _)| *k == "manifest") {
-        let want = hash_file(inside)?;
-        match &given {
-            None => bail!(
-                "the bundle was prepared with a manifest of your own (SHA-256 {want}): give it with --manifest FILE (or [bundle] manifest); the models are checked against it"
-            ),
-            Some(f) if hash_file(f)? != want => bail!(
-                "--manifest {}: not the manifest the bundle was prepared with (SHA-256 {want})",
-                f.display()
-            ),
-            Some(_) => {}
+    // the entries of your own come with the bundle (manifest-extra.toml, verified above)
+    let extra = parts
+        .iter()
+        .find(|(k, _)| *k == "extra")
+        .map(|(_, f)| f.as_path());
+    let m = install_manifest(extra)?;
+    let mine: Vec<&filia_models::Entry> = m.models.iter().filter(|e| !e.is_builtin()).collect();
+    if !mine.is_empty() {
+        println!("Entries of your own in this bundle (not in FILia's built-in list):");
+        for e in &mine {
+            println!(
+                "  {:<28} {:<18} {} ({}), listed in {}",
+                filia_inspect::visible(&e.id),
+                filia_inspect::visible(e.kind()),
+                filia_inspect::visible(&e.licence),
+                e.licence_class.as_str(),
+                filia_inspect::visible(&e.origin)
+            );
+        }
+        // on the machine that scans, manifests of the setup make it strict
+        let host = manifest_files(&a.manifest, c);
+        if !host.is_empty() {
+            let want = filia_models::Manifest::merged(false, &host)?;
+            for e in &mine {
+                match want.get(&e.id) {
+                    Some(w) if w.sha256.eq_ignore_ascii_case(&e.sha256) && w.url == e.url => {}
+                    _ => bail!(
+                        "{} is not in the manifests of this machine ({}) as the bundle lists it: nothing was installed",
+                        filia_inspect::visible(&e.id),
+                        want.origin
+                    ),
+                }
+            }
+            println!(
+                "  all of them match the manifests of this machine ({}).",
+                want.origin
+            );
+        } else if !a.accept_extra {
+            use std::io::IsTerminal;
+            if !std::io::stdin().is_terminal() {
+                bail!(
+                    "the bundle carries entries of your own (above): confirm their licences with --accept-extra, or name their manifests ([bundle] manifests, --manifest) to check them; nothing was installed"
+                );
+            }
+            print!("Install them, under the licences shown? [y/N] ");
+            std::io::Write::flush(&mut std::io::stdout())?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            if !matches!(line.trim(), "y" | "Y" | "yes" | "Yes") {
+                bail!("not confirmed: nothing was installed");
+            }
         }
     }
-    let at = Where {
-        models: a.models.clone(),
-        manifest: given,
-    };
+    let dir = models::model_dir(a.models.as_deref())?;
     for (kind, f) in &parts {
         if *kind == "models" {
             println!("Models and rule sets:");
-            models::install(f, &at)?;
+            models::install_with(f, &m, &dir)?;
         }
     }
     let linux = parts.iter().find(|(k, _)| *k == "linux");
@@ -702,12 +872,8 @@ fn check(cfg: &ConfigArgs) -> Result<()> {
         }
     );
     // the models the setup selects, against the model folder
-    let at = Where {
-        models: None,
-        manifest: manifest_of(None, c),
-    };
-    let dir = at.dir()?;
-    match at.manifest() {
+    let dir = models::model_dir(None)?;
+    match merged_manifest(&[], false, c) {
         Ok(m) => match plan(c, &m, &[], &[]) {
             Ok(p) => {
                 println!(
@@ -731,7 +897,10 @@ fn check(cfg: &ConfigArgs) -> Result<()> {
                             "not installed"
                         }
                     };
-                    println!("  {id:<30} {state} ({why})");
+                    println!(
+                        "  {id:<30} {state} ({why}; {})",
+                        m.get(id).map_or("?", |e| e.origin_or_builtin())
+                    );
                 }
             }
             Err(e) => {
@@ -844,11 +1013,18 @@ licence_url = "https://example.org/LICENSE"
         c.sandbox.enabled = true;
         c.sandbox.engine = "vm".into();
         c.sandbox.guests = vec!["android".into()];
-        c.sandbox.watermark = filia_config::SandboxWatermark::Onnx;
+        c.sandbox.watermark = filia_config::SandboxWatermark::Full;
         c.bundle.models = vec!["stego".into()];
         c.inspect.yara.rulesets = vec!["rules-a".into()];
         let p = plan(&c, &m, &[], &[]).unwrap();
         assert_eq!(ids(&p), ["rules-a", "wm-1", "stego"]);
+        // the steganalysis analysis brings the manifest's steganalysis entries by itself
+        c.bundle.models.clear();
+        c.sandbox.analyses = vec!["auto".into()];
+        let p = plan(&c, &m, &[], &[]).unwrap();
+        assert_eq!(ids(&p), ["rules-a", "wm-1", "stego"]);
+        c.sandbox.analyses.clear();
+        c.bundle.models = vec!["stego".into()];
         assert_eq!(p.guests, ["linux", "android"]);
         // a container engine: its image
         c.sandbox.engine = "auto".into();

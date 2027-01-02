@@ -128,6 +128,10 @@ pub(crate) struct BundleArgs {
     /// Made as the models part of `filia bundle prepare` (which says what comes next).
     #[arg(skip)]
     pub(crate) part: bool,
+    /// The list to bundle from, already merged (`filia bundle prepare`: the built-in list and
+    /// the manifests of the setup); `None`: `--manifest` or the built-in list.
+    #[arg(skip)]
+    pub(crate) merged: Option<Box<Manifest>>,
 }
 
 #[derive(clap::Args)]
@@ -182,8 +186,12 @@ pub(crate) fn fill(p: &Path) -> Result<()> {
 }
 
 pub(crate) fn list(w: &Where) -> Result<()> {
-    let m = w.manifest()?;
-    let dir = w.dir()?;
+    list_with(&w.manifest()?, &w.dir()?)
+}
+
+/// The entries of `m` and those installed in `dir` besides, with type, licence, size, state
+/// and origin (the built-in list or the manifest file).
+pub(crate) fn list_with(m: &Manifest, dir: &ModelDir) -> Result<()> {
     println!("Model folder: {}", dir.root.display());
     println!("Manifest: {}", m.origin);
     if m.models.is_empty() {
@@ -204,13 +212,14 @@ pub(crate) fn list(w: &Where) -> Result<()> {
             State::Changed(_) => "CHANGED, not used",
         };
         println!(
-            "{:<28} {:<18} {:<16} {:<15} {:>10}  {}",
+            "{:<28} {:<18} {:<16} {:<15} {:>10}  {:<18} {}",
             e.id,
             e.kind(),
             e.licence,
             e.licence_class.as_str(),
             human(e.bytes),
-            state
+            state,
+            e.origin_or_builtin()
         );
     }
     Ok(())
@@ -226,11 +235,14 @@ fn human(b: u64) -> String {
 }
 
 pub(crate) fn install(bundle: &Path, w: &Where) -> Result<()> {
-    let m = w.manifest()?;
-    let dir = w.dir()?;
+    install_with(bundle, &w.manifest()?, &w.dir()?)
+}
+
+/// Installs a model bundle into `dir`, every file checked against `m`.
+pub(crate) fn install_with(bundle: &Path, m: &Manifest, dir: &ModelDir) -> Result<()> {
     let mut f =
         std::fs::File::open(bundle).with_context(|| format!("cannot open {}", bundle.display()))?;
-    let r = filia_models::install(&mut f, &m, &dir).context("cannot install the bundle")?;
+    let r = filia_models::install(&mut f, m, dir).context("cannot install the bundle")?;
     for id in &r.installed {
         println!("installed {id}");
     }
@@ -257,6 +269,7 @@ pub(crate) fn install(bundle: &Path, w: &Where) -> Result<()> {
 fn accept(e: &Entry, licence_text: &str, flags: &[String]) -> Result<Option<&'static str>> {
     println!();
     println!("{}  ({}, {})", e.id, e.kind(), e.role);
+    println!("  listed in: {}", e.origin_or_builtin());
     println!("  source:  {}", e.url);
     println!(
         "  licence: {} ({})  {}",
@@ -383,8 +396,11 @@ impl Fetch {
 #[cfg(not(feature = "download"))]
 const NO_DOWNLOAD: &str = "this FILia was built without the download client (feature `download`); make the bundle with another FILia build on a machine with internet access (entries with a local file, url = \"file:NAME\", need none)";
 
-pub(crate) fn bundle(a: BundleArgs) -> Result<()> {
-    let m = a.at.manifest()?;
+pub(crate) fn bundle(mut a: BundleArgs) -> Result<()> {
+    let m = match a.merged.take() {
+        Some(m) => *m,
+        None => a.at.manifest()?,
+    };
     if m.models.is_empty() {
         bail!(
             "{} lists no models or rule sets; use your own list with --manifest FILE",
@@ -455,7 +471,7 @@ pub(crate) fn bundle(a: BundleArgs) -> Result<()> {
         let licence_text = match e.local_licence() {
             // a licence text next to the manifest (the user's own model)
             Some(rel) => {
-                let p = m.local_file(rel)?;
+                let p = m.local_file_of(e, rel)?;
                 std::fs::read_to_string(&p)
                     .with_context(|| format!("{}: cannot read {}", e.id, p.display()))?
             }
@@ -473,7 +489,7 @@ pub(crate) fn bundle(a: BundleArgs) -> Result<()> {
             Some((_, p)) => p.clone(),
             // a file next to the manifest: no download, the same hash check
             None if e.local_path().is_some() => {
-                let p = m.local_file(e.local_path().unwrap_or_default())?;
+                let p = m.local_file_of(e, e.local_path().unwrap_or_default())?;
                 println!("  local file {}", p.display());
                 p
             }

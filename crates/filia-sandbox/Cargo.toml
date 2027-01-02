@@ -10,10 +10,13 @@ repository.workspace = true
 [dependencies]
 filia-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+png = "0.18.1"
 tempfile.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+png = "0.18.1"
 tempfile.workspace = true
 
 [lints]

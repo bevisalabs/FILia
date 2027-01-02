@@ -82,3 +82,22 @@ pub fn scripts_folder(_: &filia_config::Sandbox) -> Result<std::path::PathBuf> {
 pub fn clean(_: &filia_config::Sandbox) -> Result<()> {
     bail!("{LINUX_ONLY}")
 }
+
+pub fn learn_android_baseline(
+    _: &filia_config::Sandbox,
+    _: Option<&std::path::Path>,
+    _: u32,
+) -> Result<()> {
+    bail!("{LINUX_ONLY}")
+}
+
+/// `filia dev sandbox-run` outside Linux.
+#[derive(clap::Args)]
+pub struct OpenArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    _rest: Vec<String>,
+}
+
+pub fn open(_: OpenArgs) -> Result<()> {
+    bail!("{LINUX_ONLY}")
+}

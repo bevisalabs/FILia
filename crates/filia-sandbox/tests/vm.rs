@@ -40,6 +40,8 @@ fn options(tools: &[&str], baseline: Option<&Path>) -> Option<VmOptions> {
         mem_mib: None,
         baseline: baseline.map(Path::to_path_buf),
         android_problem: None,
+        analyses: Vec::new(),
+        models: None,
     })
 }
 

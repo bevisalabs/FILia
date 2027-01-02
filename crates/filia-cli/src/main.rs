@@ -107,6 +107,9 @@ enum DevCommand {
     Bench(inspect::BenchArgs),
     /// For training FILia's models: the facts the checks find, as numbers, one JSON line per file.
     Features(features::FeaturesArgs),
+    /// Open files in the sandbox directly, with its programs or a program of your own in the
+    /// container image (`-- COMMAND`, `{in}` = the file); the old `sandbox open`.
+    SandboxRun(sandbox::OpenArgs),
 }
 
 fn severity(s: &str) -> Result<filia_core::Severity, String> {
@@ -129,6 +132,15 @@ struct ScanArgs {
     /// The summary lists the findings of at least this severity (info, low, medium, high).
     #[arg(long, value_parser = severity, value_name = "SEVERITY", default_value = "medium")]
     min_severity: filia_core::Severity,
+    /// Print one JSON line per file with findings (or checked only in part) on standard output,
+    /// as `filia inspect --json` did (path, findings with rule, severity, title, detail, offset,
+    /// coverage); no result file is written unless -o names one.
+    #[arg(long, conflicts_with = "json")]
+    json_lines: bool,
+    /// With --update RESULT (or --rescan): only list what phase 5 would open in that result,
+    /// with the sandbox settings of the setup; nothing is scanned or opened.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(clap::Args)]
@@ -258,6 +270,10 @@ fn main() -> Result<()> {
         Command::Dev(d) => match d.command {
             DevCommand::Bench(args) => inspect::bench(args),
             DevCommand::Features(args) => features::run(args),
+            DevCommand::SandboxRun(args) => {
+                sandbox::remove_containers_on_interrupt();
+                sandbox::open(args)
+            }
         },
         Command::Check(args) => {
             deprecated("check FILE", "scan FILE");
@@ -266,7 +282,11 @@ fn main() -> Result<()> {
         Command::Inspect(args) => {
             deprecated(
                 "inspect",
-                "scan (the static checks are on by default; with a setup: its [inspect] table)",
+                if args.json {
+                    "scan --json-lines (the same lines)"
+                } else {
+                    "scan (the static checks are on by default; with a setup: its [inspect] table)"
+                },
             );
             inspect::inspect(args)
         }
@@ -294,6 +314,10 @@ enum Mode {
 struct Reporting {
     fail_on: Option<filia_core::Severity>,
     min_severity: filia_core::Severity,
+    /// `--json-lines`: the per-file lines on stdout.
+    json_lines: bool,
+    /// Write the result file (not with `--json-lines` alone).
+    write: bool,
 }
 
 impl Default for Reporting {
@@ -301,6 +325,8 @@ impl Default for Reporting {
         Self {
             fail_on: None,
             min_severity: filia_core::Severity::Medium,
+            json_lines: false,
+            write: true,
         }
     }
 }
@@ -308,6 +334,19 @@ impl Default for Reporting {
 /// `filia scan`: one file gets the per-engine table, anything else the scan of the tree.
 fn scan_command(a: ScanArgs) -> Result<()> {
     let r = &a.run;
+    if a.dry_run {
+        let prev = match (&r.update, r.rescan) {
+            (Some(p), _) => p.clone(),
+            (None, true) => match &r.output {
+                Some(o) => o.clone(),
+                None => config::effective(&r.cfg, None, true)?.config.output.file,
+            },
+            (None, false) => bail!(
+                "--dry-run lists what phase 5 would open in an earlier result: give it with --update RESULT.filia (or --rescan)"
+            ),
+        };
+        return phase5_dry_run(&prev, &r.cfg);
+    }
     if let [one] = r.paths.as_slice()
         && one.is_file()
         && r.update.is_none()
@@ -330,6 +369,8 @@ fn scan_command(a: ScanArgs) -> Result<()> {
     let reporting = Reporting {
         fail_on: a.fail_on,
         min_severity: a.min_severity,
+        json_lines: a.json_lines,
+        write: !(a.json_lines && r.output.is_none() && !r.rescan),
     };
     let mut run = a.run;
     if a.json {
@@ -387,6 +428,78 @@ fn now_ns() -> Option<i64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_nanos()).ok())
+}
+
+/// The pictures phase 5 made (the audio analysis' spectrograms, drawn on the host) next to the
+/// result file: `RESULT.d/<file id>-<name>.png`, each recorded with its path in the result's
+/// sandbox record (the result itself stays one file, with no images in it). Never into a
+/// scanned tree: the folder is the result's own.
+pub(crate) fn write_artifacts(report: &mut ScanReport, output: &Path) -> Result<()> {
+    let Some(phase) = report.sandbox.as_mut() else {
+        return Ok(());
+    };
+    if phase.files.iter().all(|f| f.artifacts.is_empty()) {
+        return Ok(());
+    }
+    let name = output
+        .file_name()
+        .context("output path has no file name")?
+        .to_string_lossy()
+        .into_owned();
+    let dir = output.with_file_name(format!("{name}.d"));
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot make {}", dir.display()))?;
+    for f in &mut phase.files {
+        for a in &mut f.artifacts {
+            if a.bytes.is_empty() {
+                continue;
+            }
+            let safe: String = a
+                .name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
+                .take(64)
+                .collect();
+            let file = format!("{}-{safe}", f.file);
+            let p = dir.join(&file);
+            std::fs::write(&p, &a.bytes)
+                .with_context(|| format!("cannot write {}", p.display()))?;
+            a.path = format!("{name}.d/{file}");
+        }
+    }
+    Ok(())
+}
+
+/// `scan --update RESULT --dry-run` (the old `sandbox run --dry-run`): the files phase 5 would
+/// open in an earlier result, with the setup's `[sandbox]` (or the one stored in it).
+fn phase5_dry_run(prev: &Path, cfg: &config::ConfigArgs) -> Result<()> {
+    let report = open_store(prev)?
+        .load_report()
+        .with_context(|| format!("cannot read {}", prev.display()))?;
+    let e = config::effective(cfg, report.config.as_ref().map(|r| (prev, r)), false)?;
+    let c = &e.config;
+    let rules = filia_inspect::Ruleset::load(&c.inspect.rules)
+        .context("cannot load the inspection rules")?;
+    let ctx = phase5::Context::new(config::scope(c), Some(&rules));
+    let (_, files) = phase5::select(&report, &c.sandbox, &ctx);
+    eprintln!(
+        "Phase 5 would open {} file(s) of {} ({}){}.",
+        files.len(),
+        prev.display(),
+        c.sandbox.describe_selection(),
+        if c.sandbox.enabled {
+            ""
+        } else {
+            "; the sandbox is off in the setup, so a scan would open none"
+        }
+    );
+    for f in &files {
+        println!(
+            "{}\t{}",
+            filia_inspect::visible(&report.files[f.file].path.to_string_lossy()),
+            f.reason
+        );
+    }
+    Ok(())
 }
 
 /// The progress of a scan goes to the terminal and, with --serve, to the page.
@@ -609,7 +722,7 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
 
     let output = c.output.file.clone();
     let to_stdout = output.as_os_str() == "-";
-    if !to_stdout && !a.rescan && output.exists() && !a.force {
+    if reporting.write && !to_stdout && !a.rescan && output.exists() && !a.force {
         bail!(
             "{} is there from an earlier scan. To replace it: --force; to keep it: \
              -o OTHER.filia; to update it with what changed since: --rescan",
@@ -747,7 +860,12 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
     }
 
     let pretty = c.output.json_pretty;
-    if to_stdout {
+    if reporting.write && !to_stdout {
+        write_artifacts(&mut report, &output)?;
+    }
+    if !reporting.write {
+        // --json-lines alone: the lines are the output
+    } else if to_stdout {
         let mut out = std::io::stdout().lock();
         write_json(&mut out, &report, pretty)?;
     } else if a.rescan {
@@ -763,9 +881,12 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
     if !a.quiet {
         print_summary(
             &report,
-            (!to_stdout).then_some(&output),
+            (!to_stdout && reporting.write).then_some(&output),
             reporting.min_severity,
         );
+    }
+    if reporting.json_lines {
+        inspect::print_json_lines(&report)?;
     }
     if let Some(s) = server {
         s.live

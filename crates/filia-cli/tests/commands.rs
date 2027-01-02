@@ -477,3 +477,104 @@ fn bundle_check_reports_what_the_setup_needs() {
         "{out}"
     );
 }
+
+#[test]
+fn the_old_functions_have_new_homes() {
+    let t = tree();
+    let work = tempfile::tempdir().unwrap();
+    // inspect --json lines: scan --json-lines, the same lines, no result file by default
+    let o = filia()
+        .current_dir(work.path())
+        .args(["scan", "--no-config", "-q", "--json-lines"])
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let new: Vec<Value> = stdout(&o)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(!work.path().join("filia-report.filia").exists());
+    let o = filia()
+        .args(["inspect", "--no-config", "--json"])
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert!(
+        stderr(&o).contains("use `filia scan --json-lines"),
+        "{}",
+        stderr(&o)
+    );
+    let old: Vec<Value> = stdout(&o)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(new.len(), old.len(), "{new:?}\n{old:?}");
+    for (n, o) in new.iter().zip(&old) {
+        // (scan resolves the roots: on Windows a long path where inspect kept the short one)
+        let name = |v: &Value| {
+            v["path"]
+                .as_str()
+                .unwrap()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(name(n), name(o));
+        assert_eq!(n["findings"][0]["rule"], o["findings"][0]["rule"]);
+        assert_eq!(n["findings"][0]["title"], o["findings"][0]["title"]);
+        assert_eq!(n["coverage"], o["coverage"]);
+    }
+    // sandbox run --dry-run: scan --update RESULT --dry-run
+    let db = work.path().join("r.filia");
+    let o = filia()
+        .args(["scan", "--no-config", "-q", "-o"])
+        .arg(&db)
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = filia()
+        .args([
+            "scan",
+            "--no-config",
+            "--dry-run",
+            "--set",
+            "sandbox.select=all",
+            "--update",
+        ])
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Phase 5 would open 2 file(s)"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(stdout(&o).lines().count(), 2, "{}", stdout(&o));
+    let o = filia()
+        .args(["scan", "--no-config", "--dry-run"])
+        .arg(t.path())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    // bundle baseline, dev sandbox-run, bundle clean --models exist
+    for args in [
+        &["bundle", "baseline", "--help"][..],
+        &["dev", "sandbox-run", "--help"][..],
+        &["bundle", "clean", "--help"][..],
+    ] {
+        let o = filia().args(args).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+    }
+    let models = work.path().join("models");
+    let o = filia()
+        .args(["bundle", "clean", "--no-config", "--models", "--model-dir"])
+        .arg(&models)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("0 removed"), "{}", stdout(&o));
+}

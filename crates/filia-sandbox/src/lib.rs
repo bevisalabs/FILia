@@ -497,6 +497,10 @@ pub struct Report {
     pub image: String,
     pub runs: Vec<Run>,
     pub findings: Vec<Finding>,
+    /// Pictures made of the file, drawn on the host from the guest's raw numbers (PNG), by
+    /// name: the audio analysis' spectrograms.
+    #[serde(skip)]
+    pub artifacts: Vec<(String, Vec<u8>)>,
 }
 
 impl Report {
@@ -636,6 +640,7 @@ pub fn open(path: &Path, opts: &Options) -> io::Result<Report> {
         image: opts.image.clone(),
         runs: Vec::new(),
         findings: Vec::new(),
+        artifacts: Vec::new(),
     };
     let first = first_extractor(&tools);
     for (i, tool) in tools.iter().enumerate() {
@@ -1605,6 +1610,26 @@ pub const RULES: &[(&str, &str, &str)] = &[
         "FM-114",
         "The phone handled the file unlike harmless files of its type",
         "In the Android guest, the file was read, scanned, thumbnailed, viewed or written differently from harmless files of its type (new readers, results or files), or what opening them always does did not happen (a parser that gave up).",
+    ),
+    (
+        "FM-115",
+        "An invisible watermark was found",
+        "An installed watermark decoder (TrustMark, invisible-watermark, Video Seal, …) found its mark in the decoded pixels in the VM, its check passed; the payload bits are in the detail. Neutral information while only the presence is known; a payload can point to the creator, the generator or a recipient.",
+    ),
+    (
+        "FM-116",
+        "Statistical traces typical of steganography (experimental)",
+        "An opt-in steganalysis model (FILia's own M6 JPEG model) scored the photo in the VM. Experimental and uncalibrated: raw scores without a threshold, at most low, never proof of a hidden message; the scores, method guess and heatmap are kept for calibration.",
+    ),
+    (
+        "FM-117",
+        "Hidden data in the decoded audio",
+        "The audio analysis of the decoded samples in the VM found a DeepSound-format payload, a lowest bit plane that looks replaced (LSB embedding), or a cepstral peak as echo hiding adds. Thresholds provisional.",
+    ),
+    (
+        "FM-118",
+        "A tracking signal in the audio",
+        "Near-ultrasonic carriers or an FSK pattern (17.5–22 kHz), as cross-device tracking beacons use, or energy below 20 Hz: such signals can identify the device or the receiver of a file (privacy).",
     ),
 ];
 

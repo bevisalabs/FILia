@@ -117,6 +117,37 @@ pub fn installed(data: &Path, ram: &Path) -> Vec<Installed> {
     out
 }
 
+/// The analyses an installed Linux sub-bundle can run (vm::ANALYSES), from its MANIFEST:
+/// `watermark` with a watermark runtime, `steganalysis` with the stego-detect tool (and the
+/// runtime), `audio` with the audio analyser. Android sub-bundles: none.
+pub fn image_analyses(i: &Installed) -> Vec<&'static str> {
+    if i.guest != "linux" {
+        return Vec::new();
+    }
+    let m = manifest(&i.dir).unwrap_or_default();
+    let value = |k: &str| {
+        m.lines()
+            .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut v = Vec::new();
+    let runtime = i.watermark.unwrap_or("full") != "off";
+    if runtime {
+        v.push("watermark");
+    }
+    let stego = value("steganalysis");
+    if runtime && !stego.is_empty() && stego != "none" {
+        v.push("steganalysis");
+    }
+    let audio = value("audio");
+    if !audio.is_empty() && audio != "none" {
+        v.push("audio");
+    }
+    v
+}
+
 /// What does not fit between the selection and the installed sub-bundles (the newest of each
 /// guest is the one used): one line each, empty if everything is in place.
 pub fn problems(guests: &[String], watermark: &str, inst: &[Installed]) -> Vec<String> {
@@ -211,5 +242,27 @@ mod tests {
         let i = installed(&data, &ram);
         assert!(i[1].active);
         assert!(problems(&g(&["android"]), "full", &i).is_empty());
+    }
+
+    #[test]
+    fn the_analyses_an_image_can_run() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, ram) = (t.path().join("data"), t.path().join("ram"));
+        put(
+            &data.join("vm/a"),
+            "filia-sandbox-vm a\nwatermark none\naudio none\n",
+        );
+        assert!(image_analyses(&installed(&data, &ram)[0]).is_empty());
+        put(
+            &data.join("vm/a"),
+            "filia-sandbox-vm a\nwatermark onnx\nsteganalysis m6-1 jpeglib-1.0.2\naudio filia-audio-0.2.0\n",
+        );
+        assert_eq!(
+            image_analyses(&installed(&data, &ram)[0]),
+            ["watermark", "steganalysis", "audio"]
+        );
+        // before the selection: the whole watermark runtime, no stego tool, no audio analyser
+        put(&data.join("vm/a"), "filia-sandbox-vm a\n");
+        assert_eq!(image_analyses(&installed(&data, &ram)[0]), ["watermark"]);
     }
 }

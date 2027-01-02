@@ -50,7 +50,11 @@ the target, but the first step is to get something running with tools that alrea
 FILia's **own** JPEG steganalysis model (M6, trained in filia-detect-train) runs as the sandbox
 tool `steganalysis` (`vm/stego-detect`), owner 21 Dec 2026: *"prepare FILia to use this model in a
 bundle … so I can run a test on real data"*. It is **off by default**: it runs only when you ask
-for it with that tool or `stego-batch.sh`, never as part of a `watermark` run or a scan. It is
+for it, in a scan (`[sandbox] analyses = ["steganalysis"]`, or `["auto"]` of the `analysis`
+profile with the model installed; owner, 26 Dec 2026) or by hand with that tool or
+`stego-batch.sh`, never as part of a `watermark` run. In a scan each selected JPEG becomes finding
+FM-116 (low if S_local > 0, else info) with the raw scores, method guess and heatmap as evidence
+in the result, for later calibration. It is
 **experimental and uncalibrated**: the report shows raw scores and never a verdict; a finding made
 from it is at most `low` (ARCHITECTURE 0.2), and the wording is *statistical traces typical of
 steganography*, never "hidden message found".
@@ -62,14 +66,14 @@ have it, the model card: see the comment in the manifest), then:
 ```sh
 filia bundle fill manifest.toml                     # sha256 and bytes of model.onnx into the manifest
 filia bundle prepare --skip-sandbox --manifest manifest.toml --types steganalysis --out m6
-filia bundle install m6/filia-bundle-V.tar --manifest manifest.toml   # analysis host, offline
+filia bundle install m6/filia-bundle-V.tar          # analysis host, offline (the entry travels in the bundle)
 filia bundle list --manifest manifest.toml          # m6-v2  steganalysis … installed
 ```
 
 `url = "file:model.onnx"` is a path relative to the manifest (no `..`, no absolute path). Such an
 entry needs no network, also in a FILia built without the download client; it is checked by
 SHA-256 and size and its licence is shown and accepted exactly like a download's. A different
-`model.onnx` (a later epoch) is refused until you run `filia bundle fill` again. (`[bundle] manifest` and `[bundle] models` in
+`model.onnx` (a later epoch) is refused until you run `filia bundle fill` again. (`[bundle] manifests` and `[bundle] models` in
 the setup put it into every `filia bundle prepare` without these flags.)
 
 **2. The image.** The tool is part of the Linux sub-bundle's Python runtime (`[sandbox] watermark =
@@ -137,6 +141,26 @@ photos use their luminance channel; partial blocks at the right and bottom edge 
 * Time: about 0.85 CPU-seconds per tile on the test host (Xeon E5-2630, no AVX2): a 12-MP photo has
   about 600 tiles, so 8–9 CPU-minutes, hence `CPUS` and a time limit of 1800 s for this tool; a
   current CPU with AVX2/AVX-512 is several times faster.
+
+## In a scan: watermark, steganalysis and audio (26 Dec 2026)
+
+`[sandbox] analyses` (engine `"vm"`) runs the quick start's tools as part of `filia scan` and
+`filia scan FILE`, each in its own single-use VM on the selected files it reads: `watermark` on
+photos and videos (FM-115, info: presence is neutral information; scheme, rating and payload bits
+in the detail), `steganalysis` on JPEGs (FM-116, at most low), `audio` on audio files and on
+**every audio stream of a video** (MP4/MOV/3GP, Matroska/WebM, AVI, MPEG-TS, FLV, WMV/ASF, Ogg
+video: `vm/audio-one` lists the streams with ffprobe in the VM, takes each out with ffmpeg as WAV
+— the samples copied when they are PCM, lossless codecs decoded at 24 bit, lossy ones at 16 bit
+with the LSB statistics left out — at most 600 s each, and analyses it with its index, codec,
+language and handler; owner, 26 Dec 2026; the
+`filia-audio-analyze` binary, built into the image by the recipe's build stage: FM-117 hidden data,
+FM-118 tracking signals). Their reports pass the parser jail and are checked again in Rust;
+`"auto"` takes every analysis the installed image and models can run. A video without audio is
+said in the run ("no audio stream"), not a finding; a stream ffmpeg cannot take out is a note, and
+an ffmpeg crash the sandbox's own crash finding. The spectrogram of each file or stream leaves the VM as raw
+levels only (`--levels`: `FSPG`, width, height, one byte per pixel; run-one.sh takes nothing else
+from the results tar); the host draws the PNG and the scan keeps it next to the result
+(`RESULT.filia.d/`, its path in the file's sandbox record). Still open: calibrated thresholds.
 
 ## The target design (as decided)
 

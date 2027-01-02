@@ -30,7 +30,7 @@ pub struct InspectArgs {
     /// Print one JSON line per file with findings (or checked only in part)
     /// instead of text.
     #[arg(long)]
-    json: bool,
+    pub(crate) json: bool,
 }
 
 #[derive(clap::Args)]
@@ -472,6 +472,45 @@ pub fn rules(a: RulesArgs) -> Result<()> {
         if !r.ok() {
             std::process::exit(1);
         }
+    }
+    Ok(())
+}
+
+/// `scan --json-lines`: one JSON line per file with findings, or checked only in part, in the
+/// format of the old `filia inspect --json` (path, findings: rule, severity, title, detail,
+/// offset; coverage). Every severity; the consumer filters.
+pub fn print_json_lines(r: &ScanReport) -> Result<()> {
+    use std::io::Write;
+    let Some(i) = &r.inspection else {
+        return Ok(());
+    };
+    let title = |id: &str| -> String {
+        i.rules
+            .iter()
+            .find(|x| x.id == id)
+            .map_or_else(String::new, |x| x.title.clone())
+    };
+    let mut out = std::io::stdout().lock();
+    for c in &i.coverage {
+        let mut hits: Vec<&filia_core::Finding> =
+            i.findings.iter().filter(|f| f.file == c.file).collect();
+        let partly = c.coverage.level == CoverageLevel::Partial;
+        if hits.is_empty() && !partly {
+            continue;
+        }
+        hits.sort_by_key(|x| std::cmp::Reverse(x.severity));
+        let line = serde_json::json!({
+            "path": r.files[c.file].path.to_string_lossy(),
+            "findings": hits.iter().map(|h| serde_json::json!({
+                "rule": h.rule,
+                "severity": h.severity,
+                "title": title(&h.rule),
+                "detail": h.detail,
+                "offset": h.offset,
+            })).collect::<Vec<_>>(),
+            "coverage": c.coverage,
+        });
+        writeln!(out, "{line}")?;
     }
     Ok(())
 }

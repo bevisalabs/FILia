@@ -92,23 +92,57 @@ impl Default for Config {
 }
 
 /// `[bundle]`: the extra entries of the installation bundle (`filia bundle prepare`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bundle {
     /// Entries of the model manifest by id, in addition to the ones the setup selects by
     /// itself (the YARA rule sets of `[inspect.yara]`, the watermark decoders of
     /// `sandbox.watermark`), e.g. your own steganalysis model.
     pub models: Vec<String>,
-    /// A model manifest of your own (same format as the built-in one, e.g.
-    /// `models/m6/manifest.toml` with a local `file:` entry); `""` = the manifest built into
-    /// FILia. `filia bundle install` checks the bundle against the same manifest.
+    /// Model manifests of your own (same format as the built-in one, e.g.
+    /// `models/m6/manifest.toml` with a local `file:` entry): their entries are **added** to
+    /// the built-in list, in this order (owner decision, 1 Jan 2027). `filia bundle prepare`
+    /// puts the entries it bundles from them into the bundle (`manifest-extra.toml`), so
+    /// `filia bundle install` needs no manifest; set here on the machine that scans, the
+    /// bundle's entries must match them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub manifests: Vec<PathBuf>,
+    /// Use the list built into FILia as well (`false`: only `manifests`, the old replace).
+    #[serde(skip_serializing_if = "is_true")]
+    pub builtin: bool,
+    /// The old single manifest (before 1 Jan 2027, it *replaced* the built-in list): read as
+    /// a one-element `manifests`; `filia config check` says so.
     #[serde(skip_serializing_if = "is_no_path")]
     pub manifest: PathBuf,
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+impl Default for Bundle {
+    fn default() -> Self {
+        Self {
+            models: Vec::new(),
+            manifests: Vec::new(),
+            builtin: true,
+            manifest: PathBuf::new(),
+        }
+    }
 }
 
 impl Bundle {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// The manifest files of the setup: `manifests`, and the old `manifest` after them.
+    pub fn manifest_files(&self) -> Vec<PathBuf> {
+        let mut v = self.manifests.clone();
+        if !self.manifest.as_os_str().is_empty() && !v.contains(&self.manifest) {
+            v.push(self.manifest.clone());
+        }
+        v
     }
 }
 
@@ -320,6 +354,9 @@ impl SandboxWatermark {
     }
 }
 
+/// What `[sandbox] analyses` may name.
+pub const SANDBOX_ANALYSES: &[&str] = &["watermark", "steganalysis", "audio", "auto"];
+
 /// The guest kinds `[sandbox] guests` may name: each is one sub-bundle of the bundle step.
 pub const SANDBOX_GUESTS: &[&str] = &["linux", "android"];
 
@@ -433,6 +470,14 @@ pub struct Sandbox {
     pub guests: Vec<String>,
     /// The watermark detectors' runtime the Linux sub-bundle carries.
     pub watermark: SandboxWatermark,
+    /// `engine = "vm"`: the analyses that run in the VM besides the programs, on the files of
+    /// the selection they read: `"watermark"` (the installed watermark decoders on photos and
+    /// videos), `"steganalysis"` (an installed steganalysis model, e.g. FILia's own M6, on
+    /// JPEGs; experimental), `"audio"` (the audio analysis of the decoded samples), or
+    /// `"auto"`: each one the installed image and models can run. `[]` = none (the old
+    /// behaviour). Counts in `config.sha256`; left out of the canonical form while empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub analyses: Vec<String>,
     /// `engine = "vm"`: the installed Linux sub-bundle to use (its version); `""` = the newest
     /// installed one. Counts in `config.sha256` (another image gives other results); left out
     /// of the canonical form while empty, so older results keep their hash.
@@ -452,6 +497,38 @@ fn is_no_path(p: &Path) -> bool {
 }
 
 impl Sandbox {
+    /// `sandbox.analyses` named one by one that this setup cannot run: they need the VM sandbox,
+    /// and watermark and steganalysis the watermark runtime in the image. (`"auto"` takes only
+    /// what is installed, so it is never a problem.)
+    pub fn analysis_problems(&self) -> Vec<String> {
+        let named = |a: &str| self.analyses.iter().any(|x| x == a);
+        let mut v = Vec::new();
+        if !self.enabled {
+            return v;
+        }
+        let explicit: Vec<&str> = ["watermark", "steganalysis", "audio"]
+            .into_iter()
+            .filter(|a| named(a))
+            .collect();
+        if !explicit.is_empty() && self.engine != "vm" {
+            v.push(format!(
+                "sandbox.analyses: {} run(s) only in the VM sandbox (engine = \"vm\"), not with engine {:?}",
+                explicit.join(", "),
+                self.engine
+            ));
+        }
+        if (named("watermark") || named("steganalysis"))
+            && self.engine == "vm"
+            && self.watermark == SandboxWatermark::Off
+        {
+            v.push(
+                "sandbox.analyses: watermark and steganalysis need the watermark runtime in the image: set sandbox.watermark = \"onnx\" (or \"full\") and prepare the bundle again"
+                    .to_string(),
+            );
+        }
+        v
+    }
+
     /// `sandbox.guests`: known guest kinds, at least one, none twice.
     pub fn guest_problems(&self) -> Vec<String> {
         let g = &self.guests;
@@ -494,6 +571,7 @@ impl Default for Sandbox {
             parallel: 0,
             guests: vec!["linux".into()],
             watermark: SandboxWatermark::Off,
+            analyses: Vec::new(),
             vm_version: String::new(),
             vm_scripts: PathBuf::new(),
         }
@@ -647,6 +725,7 @@ pub const KEYS: &[&str] = &[
     "sandbox.parallel",
     "sandbox.guests",
     "sandbox.watermark",
+    "sandbox.analyses",
     "sandbox.vm_version",
     "sandbox.vm_scripts",
     "serve",
@@ -662,6 +741,8 @@ pub const KEYS: &[&str] = &[
     "performance.split_rules",
     "bundle",
     "bundle.models",
+    "bundle.manifests",
+    "bundle.builtin",
     "bundle.manifest",
 ];
 
@@ -1108,6 +1189,18 @@ impl Config {
                 sb.runtime
             ));
         }
+        for a in &sb.analyses {
+            if !SANDBOX_ANALYSES.contains(&a.as_str()) {
+                return Err(format!(
+                    "sandbox.analyses: unknown analysis {a:?} (use {})",
+                    SANDBOX_ANALYSES
+                        .iter()
+                        .map(|x| format!("\"{x}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
         for t in &sb.tools {
             if !SANDBOX_TOOLS.contains(&t.as_str()) {
                 return Err(format!(
@@ -1178,6 +1271,9 @@ impl Config {
         }
         if !self.bundle.manifest.as_os_str().is_empty() {
             self.bundle.manifest = resolve_path(&self.bundle.manifest, base);
+        }
+        for p in &mut self.bundle.manifests {
+            *p = resolve_path(p, base);
         }
     }
 
@@ -1328,6 +1424,7 @@ impl Config {
             );
         }
         v.extend(self.sandbox.guest_problems());
+        v.extend(self.sandbox.analysis_problems());
         v.extend(self.reserved());
         v
     }
@@ -1439,6 +1536,9 @@ pub struct PresetSettings {
     pub max_time: u64,
     pub engine: &'static str,
     pub runtime: &'static str,
+    /// `sandbox.analyses` (TOML), `sandbox.watermark`.
+    pub analyses: &'static str,
+    pub watermark: &'static str,
 }
 
 impl Preset {
@@ -1469,6 +1569,8 @@ impl Preset {
             max_time: 0,
             engine: "auto",
             runtime: "auto",
+            analyses: "[]",
+            watermark: "off",
         };
         match self {
             Preset::Duplicates => off,
@@ -1491,6 +1593,8 @@ impl Preset {
                 max_time: 8 * 3600,
                 engine: "vm",
                 runtime: "auto",
+                analyses: "[\"auto\"]",
+                watermark: "onnx",
             },
         }
     }
@@ -1638,6 +1742,16 @@ pub fn starter(s: &Starter) -> String {
             "0",
             "VMs at the same time; 0 = as RAM and CPUs allow",
         ));
+        t.push_str(&kv(
+            "watermark",
+            &format!("\"{}\"", p.watermark),
+            "the detectors' runtime in the image (needed by watermark and steganalysis)",
+        ));
+        t.push_str(&kv(
+            "analyses",
+            p.analyses,
+            "watermark, steganalysis, audio in the VM; \"auto\": each one installed",
+        ));
     }
     t.push_str("\n[serve]\n");
     t.push_str(&kv(
@@ -1655,6 +1769,15 @@ pub fn changed_meaning(text: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut v = Vec::new();
+    if t.get("bundle")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|b| b.contains_key("manifest"))
+    {
+        v.push(
+            "bundle.manifest is the old single manifest: it used to replace the built-in list; now it is read as bundle.manifests = [it], which adds to the built-in list (set bundle.builtin = false for the old behaviour). Rename it to bundle.manifests = [\"…\"]"
+                .to_string(),
+        );
+    }
     let inspect = t.get("inspect").and_then(toml::Value::as_table);
     if inspect.and_then(|i| i.get("enabled")).is_none() {
         v.push(
@@ -1684,6 +1807,8 @@ pub fn template(preset: Preset) -> String {
         )
         .replace("{{engine}}", &format!("{:<22}", format!("{}\"", p.engine)))
         .replace("{{runtime}}", p.runtime)
+        .replace("{{watermark}}", p.watermark)
+        .replace("{{analyses}}", p.analyses)
 }
 
 #[cfg(test)]

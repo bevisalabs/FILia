@@ -914,7 +914,10 @@ pub fn scan_file(a: FileRun) -> Result<()> {
     if sandbox && !a.json {
         crate::sandbox::remove_containers_on_interrupt();
     }
-    let report = run(&eff, &rules, &job, &file, &live)?;
+    let mut report = run(&eff, &rules, &job, &file, &live)?;
+    if let Some(o) = a.output.as_ref().filter(|o| o.as_os_str() != "-") {
+        crate::write_artifacts(&mut report, o)?;
+    }
     if let Some(o) = &a.output {
         if crate::is_json(o) {
             crate::write_atomic(o, a.force, |w| crate::write_json(w, &report, true))?;

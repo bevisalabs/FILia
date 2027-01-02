@@ -64,7 +64,19 @@ pub struct Entry {
     /// offered (owner, 18 Dec 2026) but never for a paid or hosted service.
     #[serde(default)]
     pub licence_class: LicenceClass,
+    /// Where the entry comes from: [`BUILTIN`], or a manifest file with its SHA-256
+    /// ("PATH (sha256 HEX)"); written into `installed.toml` and the bundle's
+    /// `manifest-extra.toml`, shown by `filia bundle list|check`. Empty in a manifest file (set
+    /// when it is loaded).
+    #[serde(default)]
+    pub origin: String,
+    /// The folder of the manifest file it was listed in: its `file:` paths are relative to it.
+    #[serde(skip)]
+    pub base: Option<PathBuf>,
 }
+
+/// The origin of the entries compiled into FILia.
+pub const BUILTIN: &str = "builtin";
 
 /// What an entry's licence allows, as far as FILia's use goes.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -130,6 +142,30 @@ impl Entry {
         self.licence_url.strip_prefix(LOCAL)
     }
 
+    /// The entry without where it was listed: two entries with the same id are the same entry
+    /// when this is equal.
+    fn content(&self) -> Self {
+        Self {
+            origin: String::new(),
+            base: None,
+            ..self.clone()
+        }
+    }
+
+    /// Where its origin is shown: [`BUILTIN`] or the manifest file.
+    pub fn origin_or_builtin(&self) -> &str {
+        if self.origin.is_empty() {
+            BUILTIN
+        } else {
+            &self.origin
+        }
+    }
+
+    /// Whether it comes from the manifest compiled into FILia.
+    pub fn is_builtin(&self) -> bool {
+        self.origin.is_empty() || self.origin == BUILTIN
+    }
+
     /// The type offered by `filia models bundle`: `category`, else `role`.
     pub fn kind(&self) -> &str {
         if self.category.is_empty() {
@@ -191,19 +227,113 @@ pub const PINNED: &str = include_str!("../models.toml");
 impl Manifest {
     /// The manifest compiled into this FILia.
     pub fn pinned() -> Self {
-        Self::parse(PINNED, "the manifest compiled into FILia").expect("models.toml is valid")
+        let mut m =
+            Self::parse(PINNED, "the manifest compiled into FILia").expect("models.toml is valid");
+        for e in &mut m.models {
+            e.origin = BUILTIN.into();
+        }
+        m
+    }
+
+    /// The list a setup uses (owner decision, 1 Jan 2027: manifests of your own *add* to the
+    /// built-in list): the built-in entries first (unless `builtin` is false), then those of
+    /// `files` in order, each entry with its origin (`builtin`, or the file and its SHA-256) and
+    /// its own base folder for `file:` paths. The same id twice with equal content is one entry
+    /// (the first origin stays); with different content it is an error naming both origins.
+    pub fn merged(builtin: bool, files: &[PathBuf]) -> Result<Self> {
+        let mut out = if builtin {
+            Self::pinned()
+        } else {
+            Self {
+                origin: "no built-in list".into(),
+                ..Self::default()
+            }
+        };
+        let mut names = Vec::new();
+        if builtin {
+            names.push(BUILTIN.to_string());
+        }
+        for f in files {
+            let bytes = fs::read(f).map_err(io_err(f.display()))?;
+            let (sha, _) = sha256_of(&mut bytes.as_slice()).map_err(io_err(f.display()))?;
+            let mut m = Self::load(f)?;
+            // the file it is listed in now, whatever an origin line in it says
+            let origin = format!("{} (sha256 {sha})", f.display());
+            for e in &mut m.models {
+                e.origin = origin.clone();
+            }
+            names.push(f.display().to_string());
+            out.absorb(m.models)?;
+        }
+        out.origin = names.join(" + ");
+        out.base = None;
+        Ok(out)
+    }
+
+    /// Adds `entries` after the ones already listed: an id already listed with equal content
+    /// is skipped (the first origin stays), with other content it is an error naming both
+    /// origins.
+    pub fn absorb(&mut self, entries: Vec<Entry>) -> Result<()> {
+        for e in entries {
+            match self.models.iter().find(|x| x.id == e.id) {
+                Some(x) if x.content() == e.content() => {}
+                Some(x) => {
+                    return Err(Error::Invalid {
+                        origin: e.origin_or_builtin().to_string(),
+                        message: format!(
+                            "model id {} is also listed by {} with other contents (url, sha256, licence …): rename one, or leave one manifest out",
+                            e.id,
+                            x.origin_or_builtin()
+                        ),
+                    });
+                }
+                None => self.models.push(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a local source or licence (`file:` path) of entry `e` is: next to the manifest
+    /// file that listed it.
+    pub fn local_file_of(&self, e: &Entry, rel: &str) -> Result<PathBuf> {
+        match e.base.as_ref().or(self.base.as_ref()) {
+            Some(b) => Ok(b.join(rel)),
+            None => self.local_file(rel),
+        }
+    }
+
+    /// The entries that do not come from the built-in list, as a manifest file (for the
+    /// bundle's `manifest-extra.toml`): each with its origin.
+    pub fn extra_toml(entries: &[&Entry], filia_version: &str) -> String {
+        let mut t = format!(
+            "# The entries of this bundle that are not in FILia's built-in list, with where they\n# came from. Written by FILia {filia_version} (`filia bundle prepare`); `filia bundle install`\n# checks the bundle's files against these entries (and the built-in ones against its own\n# list). Covered by the bundle's SHA256SUMS.\n"
+        );
+        for e in entries.iter().filter(|e| !e.is_builtin()) {
+            t.push_str(&entry_toml(e));
+        }
+        t
     }
 
     /// A manifest file of the user's (same format).
+    /// Each entry gets the file as its origin ("PATH (sha256 HEX)") unless it names one (the
+    /// bundle's `manifest-extra.toml` keeps the origins it records), and the file's folder as
+    /// the base of its `file:` paths.
     pub fn load(p: &Path) -> Result<Self> {
         let s = fs::read_to_string(p).map_err(io_err(p.display()))?;
         let mut m = Self::parse(&s, &p.display().to_string())?;
-        m.base = Some(
-            p.parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .unwrap_or(Path::new("."))
-                .to_path_buf(),
-        );
+        let (sha, _) = sha256_of(&mut s.as_bytes()).map_err(io_err(p.display()))?;
+        let base = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
+        for e in &mut m.models {
+            if e.origin.is_empty() {
+                e.origin = format!("{} (sha256 {sha})", p.display());
+            }
+            e.base = Some(base.clone());
+        }
+        m.base = Some(base);
         Ok(m)
     }
 
@@ -582,6 +712,39 @@ impl ModelDir {
     }
 }
 
+impl ModelDir {
+    /// Removes installed entries (`ids`; empty = all): their folders and their lines in
+    /// `installed.toml`. Returns the ids removed.
+    pub fn remove(&self, ids: &[String]) -> Result<Vec<String>> {
+        let mut have = self.installed();
+        let mut gone = Vec::new();
+        have.models.retain(|e| {
+            let drop = ids.is_empty() || ids.contains(&e.id);
+            if drop {
+                gone.push(e.id.clone());
+            }
+            !drop
+        });
+        for id in &gone {
+            let d = self.root.join(id);
+            if d.is_dir() {
+                fs::remove_dir_all(&d).map_err(io_err(d.display()))?;
+            }
+        }
+        let p = self.root.join("installed.toml");
+        if p.is_file() {
+            let mut text = String::from(
+                "# Installed with `filia bundle install`; each file was checked against this entry.\n",
+            );
+            for e in &have.models {
+                text.push_str(&entry_toml(e));
+            }
+            fs::write(&p, text).map_err(io_err(p.display()))?;
+        }
+        Ok(gone)
+    }
+}
+
 /// Paths inside a bundle.
 const ROOT: &str = "filia-models";
 
@@ -671,7 +834,11 @@ fn entry_toml(e: &Entry) -> String {
         q(&e.notes),
         q(&e.category),
         q(e.licence_class.as_str())
-    )
+    ) + &if e.origin.is_empty() {
+        String::new()
+    } else {
+        format!("origin = {}\n", q(&e.origin))
+    }
 }
 
 /// What [`install`] did.
@@ -763,7 +930,7 @@ pub fn install(bundle: &mut dyn Read, m: &Manifest, dir: &ModelDir) -> Result<In
             }
         }
         let mut text = String::from(
-            "# Installed with `filia models install`; each file was checked against this entry.\n",
+            "# Installed with `filia bundle install`; each file was checked against this entry\n# (origin: the built-in list, or the manifest file it came from). Later bundles add to it;\n# `filia bundle clean --models` removes entries.\n",
         );
         for e in &have.models {
             text.push_str(&entry_toml(e));
@@ -1064,5 +1231,106 @@ mod tests {
         assert_eq!(got.models, m.models);
         assert_eq!(got.models[0].licence_class, LicenceClass::NonCommercial);
         assert_eq!(got.models[0].kind(), "watermark-decoder");
+    }
+
+    #[test]
+    fn manifests_add_to_the_built_in_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("m6");
+        fs::create_dir(&sub).unwrap();
+        let entry = |id: &str, sha: &str| {
+            format!(
+                "[[model]]\nid = \"{id}\"\nrole = \"r\"\ncategory = \"steganalysis\"\nurl = \"file:model.onnx\"\nsha256 = \"{sha}\"\nbytes = 1\nlicence = \"own\"\nlicence_url = \"file:LICENCE.txt\"\n"
+            )
+        };
+        let a = sub.join("manifest.toml");
+        fs::write(&a, entry("m6-v2", &"a".repeat(64))).unwrap();
+        let m = Manifest::merged(true, std::slice::from_ref(&a)).unwrap();
+        let pinned = Manifest::pinned();
+        // built-in first, then the file's
+        assert_eq!(m.models.len(), pinned.models.len() + 1);
+        assert!(
+            m.models[..pinned.models.len()]
+                .iter()
+                .all(Entry::is_builtin)
+        );
+        let e = m.get("m6-v2").unwrap();
+        assert!(
+            e.origin.contains("manifest.toml (sha256 ") && !e.is_builtin(),
+            "{}",
+            e.origin
+        );
+        // file: paths are relative to their own manifest
+        assert_eq!(
+            m.local_file_of(e, "model.onnx").unwrap(),
+            sub.join("model.onnx")
+        );
+        // without the built-in list: only the file's
+        let only = Manifest::merged(false, std::slice::from_ref(&a)).unwrap();
+        assert_eq!(only.models.len(), 1);
+        // the same entry twice: one; other contents under the same id: an error naming both
+        let b = dir.path().join("again.toml");
+        fs::write(&b, entry("m6-v2", &"a".repeat(64))).unwrap();
+        // (a different folder is the same entry: base is not content)
+        assert_eq!(
+            Manifest::merged(false, &[a.clone(), b.clone()])
+                .unwrap()
+                .models
+                .len(),
+            1
+        );
+        fs::write(&b, entry("m6-v2", &"b".repeat(64))).unwrap();
+        let err = Manifest::merged(false, &[a.clone(), b.clone()])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("again.toml") && err.contains("manifest.toml"),
+            "{err}"
+        );
+        // a built-in id with other contents: an error too
+        let id = &pinned.models[0].id;
+        fs::write(&b, format!("[[model]]\nid = \"{id}\"\nrole = \"x\"\nurl = \"https://example.org/x\"\nsha256 = \"{}\"\nbytes = 1\nlicence = \"x\"\nlicence_url = \"https://example.org/l\"\n", "c".repeat(64))).unwrap();
+        let err = Manifest::merged(true, std::slice::from_ref(&b))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("builtin"), "{err}");
+        // the extra list: only the user's entries, with their origins; it reads back
+        let extra = Manifest::extra_toml(&m.models.iter().collect::<Vec<_>>(), "0.2.0");
+        let back = Manifest::parse(&extra, "extra").unwrap();
+        assert_eq!(back.models.len(), 1);
+        assert_eq!(back.models[0].origin, e.origin);
+        assert!(extra.contains("FILia 0.2.0"));
+    }
+
+    #[test]
+    fn installs_add_and_clean_removes() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = ModelDir::new(dir.path().join("models"));
+        for (id, body) in [("rules-a", "rule a"), ("rules-b", "rule b")] {
+            let src = dir.path().join(format!("{id}.yar"));
+            fs::write(&src, body).unwrap();
+            let (h, _) = sha256_file(&src).unwrap();
+            let m = Manifest::parse(
+                &format!(
+                    "[[model]]\nid = \"{id}\"\nrole = \"yara-rules\"\nurl = \"https://example.org/{id}.yar\"\nsha256 = \"{h}\"\nbytes = 6\nlicence = \"MIT\"\nlicence_url = \"https://example.org/L\"\norigin = \"x.toml (sha256 1)\"\n"
+                ),
+                "t",
+            )
+            .unwrap();
+            let mut b = Bundle::new(Vec::new());
+            b.add(&m.models[0], &src, "MIT", "prompt", "now", "0.2.0")
+                .unwrap();
+            let tar = b.finish().unwrap();
+            install(&mut tar.as_slice(), &m, &md).unwrap();
+        }
+        // the second bundle added to the first, origins kept
+        let have = md.installed();
+        assert_eq!(have.models.len(), 2);
+        assert_eq!(have.models[0].origin, "x.toml (sha256 1)");
+        assert_eq!(md.remove(&["rules-a".to_string()]).unwrap(), ["rules-a"]);
+        assert_eq!(md.installed().models.len(), 1);
+        assert!(!md.root.join("rules-a").exists());
+        assert_eq!(md.remove(&[]).unwrap(), ["rules-b"]);
+        assert!(md.installed().models.is_empty());
     }
 }
