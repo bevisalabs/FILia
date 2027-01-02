@@ -695,13 +695,14 @@ fn unpack_checked_keeping(
             }
             let to = dir.join(name);
             let kept = keep(kind) || matches!(kind, "sums" | "description");
-            let mut w: Box<dyn Write> = if kept {
-                Box::new(
+            // a part not kept is only hashed
+            let mut w = if kept {
+                Some(
                     std::fs::File::create(&to)
                         .with_context(|| format!("cannot write {}", to.display()))?,
                 )
             } else {
-                Box::new(std::io::sink())
+                None
             };
             let mut sha = Sha256::new();
             let mut buf = vec![0u8; 1 << 20];
@@ -711,12 +712,12 @@ fn unpack_checked_keeping(
                     break;
                 }
                 sha.update(&buf[..n]);
-                w.write_all(&buf[..n])?;
+                if let Some(w) = &mut w {
+                    w.write_all(&buf[..n])?;
+                }
             }
-            w.flush()?;
-            drop(w);
-            if kept {
-                std::fs::File::open(&to)?.sync_all()?;
+            if let Some(w) = w {
+                w.sync_all()?;
             }
             got.push((name.to_string(), kind, to, hex(&sha.finalize())));
         }
