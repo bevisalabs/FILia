@@ -131,6 +131,12 @@ parallel = 0
 # network run uses); "android": a prepared stock Android phone (x86-64-v3 CPU; needs the Linux
 # sub-bundle's sink, which the bundle step then builds too).
 guests = ["linux"]
+# With "android" in guests, the phone opens every file in scope of a type it opens (not only the
+# selection above), the files with findings first, one at a time. It runs after the rest of the
+# scan has written its result, in the background, and adds its findings to the result as each
+# file finishes (`filia scan --status RESULT`, `--wait RESULT`, `--stop RESULT`, `--resume
+# RESULT`). Its own time budget; files not reached stay pending for a resume or rescan.
+android_max_time = 0            # 0 = no limit
 # The watermark detectors' runtime in the Linux guest: "off" (none), "onnx" (without PyTorch,
 # ONNX detectors only) or "full" (+1.5 GiB). Their decoders go into the same bundle.
 watermark = "{{watermark}}"

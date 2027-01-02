@@ -32,10 +32,26 @@ pub struct Opened {
     pub artifacts: Vec<filia_core::SandboxArtifact>,
 }
 
+/// The phone (the Android guest of the VM sandbox) as a runner sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Android {
+    /// `sandbox.guests` has no `"android"` (or the engine is not the VM sandbox).
+    NotSelected,
+    /// Selected, but it cannot run here: why (not installed, not activated).
+    Problem(String),
+    /// Selected and activated: its runs come after the rest of the scan.
+    Ready,
+}
+
 /// Opens files in the sandbox. One call per scan, with every selected file.
 pub trait Runner {
     /// What runs the files, e.g. "docker, runtime kata" (for the message).
     fn name(&self) -> String;
+    /// The phone: whether it is selected and can run. A runner never runs it itself: the
+    /// Android phase has its own runner ([`run_android`]).
+    fn android(&self) -> Android {
+        Android::NotSelected
+    }
     /// Opens `files` (id and path), starting none after `deadline`; calls
     /// `done` for each file as it finishes. Files not started get no entry.
     fn run(
@@ -163,14 +179,7 @@ fn in_scope(path: &Path, scope: filia_inspect::Scope) -> bool {
 /// findings of an earlier run do not select a file.
 pub fn select(report: &ScanReport, s: &Sandbox, ctx: &Context) -> (u64, Vec<SandboxFile>) {
     // the first member of each group of identical files stands for the others
-    let mut copy_of: HashMap<FileId, FileId> = HashMap::new();
-    for g in report.groups_of(MatchKind::Full) {
-        if let Some((&first, rest)) = g.members.split_first() {
-            for &m in rest {
-                copy_of.insert(m, first);
-            }
-        }
-    }
+    let copy_of = copies(report);
     let static_findings = || {
         report
             .inspection
@@ -256,9 +265,537 @@ pub fn select(report: &ScanReport, s: &Sandbox, ctx: &Context) -> (u64, Vec<Sand
             outcome: String::new(),
             runs: Vec::new(),
             artifacts: Vec::new(),
+            android: String::new(),
         })
         .collect();
     (matched, files)
+}
+
+/// The first member of each group of identical files, for every other member.
+fn copies(report: &ScanReport) -> HashMap<FileId, FileId> {
+    let mut copy_of: HashMap<FileId, FileId> = HashMap::new();
+    for g in report.groups_of(MatchKind::Full) {
+        if let Some((&first, rest)) = g.members.split_first() {
+            for &m in rest {
+                copy_of.insert(m, first);
+            }
+        }
+    }
+    copy_of
+}
+
+/// Whether the phone opens a file of this name (the VM sandbox's list of types).
+#[cfg(target_os = "linux")]
+fn phone_opens(path: &Path) -> bool {
+    filia_sandbox::vm::android_opens(path)
+}
+
+/// Outside Linux there is no phone.
+#[cfg(not(target_os = "linux"))]
+fn phone_opens(_: &Path) -> bool {
+    false
+}
+
+/// A finding the phone made (its detail names the guest: `sandbox (android): …`).
+pub fn is_android_finding(rule: &str, detail: &str) -> bool {
+    is_sandbox_rule(rule) && detail.starts_with("sandbox (android)")
+}
+
+/// The files for the phone (owner, 2 Jan 2027: every file, by default): every file in scope
+/// (as `select = "in-scope"`) of a type the phone opens, whatever `select` picked for the rest;
+/// identical copies and hardlinks once.
+pub fn android_files(report: &ScanReport, ctx: &Context) -> Vec<FileId> {
+    let copy_of = copies(report);
+    let mut seen: HashSet<FileId> = HashSet::new();
+    let mut v: Vec<FileId> = report
+        .files
+        .iter()
+        .filter(|f| f.hardlink_of.is_none() && f.size > 0)
+        .filter(|f| phone_opens(&f.path) && in_scope(&f.path, ctx.scope))
+        .map(|f| f.id)
+        .collect();
+    v.sort_by(|a, b| report.files[*a].path.cmp(&report.files[*b].path));
+    v.retain(|id| seen.insert(*copy_of.get(id).unwrap_or(id)));
+    v
+}
+
+/// The order of the phone's types when nothing else tells files apart: the formats whose
+/// readers parse the most (documents and containers, then video, then the rarer image
+/// formats, then JPEG and PNG, then audio).
+fn type_rank(path: &Path) -> u8 {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "pdf" | "zip" => 0,
+        "mp4" | "m4v" | "mkv" | "webm" | "3gp" => 1,
+        "heic" | "heif" | "avif" | "webp" | "gif" => 2,
+        "png" | "jpg" | "jpeg" => 3,
+        _ => 4,
+    }
+}
+
+/// The phone's order (owner, 2 Jan 2027: the most useful partial result first): files with a
+/// finding (static or of the Linux VMs) first, the most severe first; then by type
+/// ([`type_rank`]); then by path. `files` are indices into `phase.files`.
+pub fn android_order(report: &ScanReport, phase: &SandboxPhase, files: &mut [usize]) {
+    let mut worst: HashMap<FileId, Severity> = HashMap::new();
+    for f in report.inspection.iter().flat_map(|i| &i.findings) {
+        if is_android_finding(&f.rule, &f.detail) {
+            continue;
+        }
+        let e = worst.entry(f.file).or_insert(f.severity);
+        *e = (*e).max(f.severity);
+    }
+    let key = |i: &usize| {
+        let id = phase.files[*i].file;
+        let path = &report.files[id].path;
+        (
+            std::cmp::Reverse(worst.get(&id).copied()),
+            type_rank(path),
+            path.clone(),
+        )
+    };
+    files.sort_by_cached_key(key);
+}
+
+/// Where a file of an earlier result is in this one: same path and unchanged, moved here, or
+/// the same full checksum. For taking over the phone's result of a file it already opened.
+fn earlier_of(report: &ScanReport, previous: &ScanReport) -> HashMap<FileId, FileId> {
+    let by_path: HashMap<&Path, FileId> = previous
+        .files
+        .iter()
+        .map(|f| (f.path.as_path(), f.id))
+        .collect();
+    let by_digest: HashMap<filia_core::Digest, FileId> = previous
+        .files
+        .iter()
+        .filter_map(|f| Some((f.full_digest?, f.id)))
+        .collect();
+    let moved_from: HashMap<FileId, &Path> = report
+        .changes
+        .iter()
+        .flat_map(|c| &c.moved)
+        .map(|m| (m.file, m.from.as_path()))
+        .collect();
+    let mut out = HashMap::new();
+    for f in &report.files {
+        let old = match f.change {
+            Some(filia_core::Change::Unchanged) => by_path.get(f.path.as_path()).copied(),
+            Some(filia_core::Change::Moved) => {
+                moved_from.get(&f.id).and_then(|p| by_path.get(p).copied())
+            }
+            _ => None,
+        }
+        .or_else(|| f.full_digest.and_then(|d| by_digest.get(&d).copied()))
+        .filter(|&o| previous.files[o].size == f.size);
+        if let Some(o) = old {
+            out.insert(f.id, o);
+        }
+    }
+    out
+}
+
+/// After the rest of phase 5: the files for the phone get their Android state in the record
+/// (`pending`; `done` when an earlier result has the phone's result of the same content, which
+/// is taken over; `not-run` with an FM-108 finding when Android cannot run here) and the
+/// record its [`AndroidPhase`]. Files for the phone that the rest of phase 5 did not select
+/// are added to the record. Nothing runs here: the phone's runs come after the result is
+/// written ([`run_android`]).
+pub fn mark_android(
+    report: &mut ScanReport,
+    ctx: &Context,
+    android: &Android,
+    previous: Option<&ScanReport>,
+) {
+    if *android == Android::NotSelected {
+        return;
+    }
+    let wanted = android_files(report, ctx);
+    let earlier = previous.map(|p| (p, earlier_of(report, p)));
+    let has_note: HashSet<FileId> = report
+        .inspection
+        .iter()
+        .flat_map(|i| &i.findings)
+        .filter(|f| f.rule == "FM-108" && is_android_finding(&f.rule, &f.detail))
+        .map(|f| f.file)
+        .collect();
+    let Some(phase) = report.sandbox.as_mut() else {
+        return;
+    };
+    if !phase.ran() {
+        // no sandbox at all: the phase's own status says why
+        phase.android = Some(filia_core::AndroidPhase {
+            status: "not-run".into(),
+            message: "The sandbox did not run, so the phone did not either.".into(),
+            total: 0,
+            done: 0,
+            ..Default::default()
+        });
+        return;
+    }
+    let mut row: HashMap<FileId, usize> = phase
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.file, i))
+        .collect();
+    for &id in &wanted {
+        if let std::collections::hash_map::Entry::Vacant(e) = row.entry(id) {
+            e.insert(phase.files.len());
+            phase.files.push(SandboxFile {
+                file: id,
+                reason: "for the phone: every file in scope".into(),
+                outcome: String::new(),
+                runs: Vec::new(),
+                artifacts: Vec::new(),
+                android: String::new(),
+            });
+        }
+    }
+    let mut reused = 0u64;
+    let mut taken: Vec<Finding> = Vec::new();
+    let mut problem_notes: Vec<Finding> = Vec::new();
+    for &id in &wanted {
+        let f = &mut phase.files[row[&id]];
+        match android {
+            Android::Problem(why) => {
+                f.android = filia_core::ANDROID_NOT_RUN.into();
+                if !has_note.contains(&id) {
+                    problem_notes.push(Finding {
+                        file: id,
+                        rule: "FM-108".into(),
+                        severity: Severity::Medium,
+                        detail: format!(
+                            "sandbox (android): not opened on the phone (Android is selected): {why}"
+                        ),
+                        offset: None,
+                        evidence: None,
+                    });
+                }
+            }
+            _ => {
+                f.android = filia_core::ANDROID_PENDING.into();
+                // the phone's result of the same content in the earlier result
+                if let Some((p, map)) = &earlier
+                    && let Some(&old) = map.get(&id)
+                    && let Some(of) = p.sandbox.as_ref().and_then(|s| {
+                        s.files
+                            .iter()
+                            .find(|x| x.file == old && x.android == filia_core::ANDROID_DONE)
+                    })
+                {
+                    f.android = filia_core::ANDROID_DONE.into();
+                    f.runs.retain(|r| r.tool != "android");
+                    f.runs
+                        .extend(of.runs.iter().filter(|r| r.tool == "android").cloned());
+                    if f.outcome.is_empty() {
+                        f.outcome = "opened".into();
+                    }
+                    taken.extend(
+                        p.inspection
+                            .iter()
+                            .flat_map(|i| &i.findings)
+                            .filter(|x| x.file == old && is_android_finding(&x.rule, &x.detail))
+                            .map(|x| Finding {
+                                file: id,
+                                ..x.clone()
+                            }),
+                    );
+                    reused += 1;
+                }
+            }
+        }
+    }
+    let total = wanted.len() as u64;
+    let (status, message) = match android {
+        Android::Problem(why) => (
+            "not-run",
+            format!(
+                "The phone did not run: {why}. {} for it got an FM-108 finding.",
+                plural(wanted.len(), "file", "files")
+            ),
+        ),
+        _ if total == reused => (
+            "done",
+            if total == 0 {
+                "No file for the phone.".to_string()
+            } else {
+                format!(
+                    "The phone's results of all {} were taken over from the earlier result (same content).",
+                    plural(wanted.len(), "file", "files")
+                )
+            },
+        ),
+        _ => (
+            "pending",
+            format!(
+                "The phone opens {} after the rest of the scan, in the background{}.",
+                plural((total - reused) as usize, "file", "files"),
+                if reused > 0 {
+                    format!(
+                        "; {} taken over from the earlier result (same content)",
+                        plural(reused as usize, "result is", "results are")
+                    )
+                } else {
+                    String::new()
+                }
+            ),
+        ),
+    };
+    phase.android = Some(filia_core::AndroidPhase {
+        status: status.into(),
+        message,
+        total,
+        done: reused,
+        reused,
+        updated_ns: now_ns(),
+        ..Default::default()
+    });
+    phase.recount_android();
+    let i = report.inspection.get_or_insert_with(Default::default);
+    i.findings.extend(taken);
+    i.findings.extend(problem_notes);
+    sort_and_list_rules(report);
+}
+
+fn now_ns() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+}
+
+/// What one file of the Android phase changed, for the result file.
+pub struct AndroidStep<'a> {
+    /// The phase record after it.
+    pub phase: &'a SandboxPhase,
+    /// The file (its earlier phone findings are replaced), its path and its phone findings now.
+    pub file: FileId,
+    pub path: &'a Path,
+    pub findings: &'a [Finding],
+    /// The sandbox rules of the result after it.
+    pub rules: &'a [filia_core::RuleInfo],
+}
+
+/// How the Android phase ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidEnd {
+    /// Every file is through.
+    Done,
+    /// `sandbox.android_max_time` ran out.
+    Budget,
+    /// Stopped (`filia scan --stop`, Ctrl-C, SIGTERM).
+    Stopped,
+    /// The phone cannot run.
+    NotRun,
+}
+
+/// The Android phase: the phone opens the pending files of `report`'s phase 5, the most useful
+/// first ([`android_order`]), starting none after `deadline` or once `stop` is set. After each
+/// file, its findings replace its earlier phone findings in `report` and `step` is called (to
+/// write them to the result file). A file whose run was cut by a stop stays pending.
+pub fn run_android(
+    report: &mut ScanReport,
+    runner: Result<&dyn Runner, String>,
+    deadline: Option<Instant>,
+    stop: &std::sync::atomic::AtomicBool,
+    step: &mut (dyn FnMut(&AndroidStep<'_>) + Send),
+) -> AndroidEnd {
+    use std::sync::atomic::Ordering;
+    let Some(phase) = report.sandbox.as_ref() else {
+        return AndroidEnd::Done;
+    };
+    let mut pending: Vec<usize> = phase
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.android == filia_core::ANDROID_PENDING)
+        .map(|(i, _)| i)
+        .collect();
+    android_order(report, phase, &mut pending);
+    let started = Instant::now();
+    let seconds_before = phase.android.as_ref().map_or(0, |a| a.seconds);
+    let set = |report: &mut ScanReport, status: &str, message: String| {
+        let p = report.sandbox.as_mut().expect("phase 5");
+        let a = p.android.get_or_insert_with(Default::default);
+        a.status = status.into();
+        a.message = message;
+        a.seconds = seconds_before + started.elapsed().as_secs();
+        a.updated_ns = now_ns();
+        p.recount_android();
+    };
+    let runner = match runner {
+        Ok(r) => r,
+        Err(why) => {
+            set(
+                report,
+                "paused",
+                format!(
+                    "The phone could not start: {why}. {} still pending: filia scan --resume RESULT goes on.",
+                    plural(pending.len(), "file is", "files are")
+                ),
+            );
+            return AndroidEnd::NotRun;
+        }
+    };
+    if pending.is_empty() {
+        let n = report.sandbox.as_ref().map_or(0, |p| p.android_done());
+        set(
+            report,
+            "done",
+            format!("The phone opened {}.", plural(n, "file", "files")),
+        );
+        return AndroidEnd::Done;
+    }
+    set(
+        report,
+        "running",
+        format!(
+            "The phone opens {}, one at a time, the files with findings first.",
+            plural(pending.len(), "file", "files")
+        ),
+    );
+    let send: Vec<(FileId, PathBuf)> = {
+        let p = report.sandbox.as_ref().expect("phase 5");
+        pending
+            .iter()
+            .map(|&i| {
+                let id = p.files[i].file;
+                (id, report.files[id].path.clone())
+            })
+            .collect()
+    };
+    let row: HashMap<FileId, usize> = pending
+        .iter()
+        .map(|&i| (report.sandbox.as_ref().expect("phase 5").files[i].file, i))
+        .collect();
+    // the runner calls back from its own thread; the result is updated there, one file at a
+    // time, so a reader of the result file sees each file as it finishes
+    let shared = std::sync::Mutex::new((report, step));
+    let finished = |o: &Opened| {
+        // a run cut by a stop is not a result: the file stays pending
+        if stop.load(Ordering::SeqCst) && (!o.opened || !o.errors.is_empty()) {
+            return;
+        }
+        let Some(&i) = row.get(&o.file) else { return };
+        let mut g = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let (report, step) = &mut *g;
+        let mine: Vec<Finding> = o.findings.clone();
+        {
+            let ins = report.inspection.get_or_insert_with(Default::default);
+            ins.findings
+                .retain(|f| !(f.file == o.file && is_android_finding(&f.rule, &f.detail)));
+            ins.findings.extend(mine.iter().cloned());
+        }
+        sort_and_list_rules(report);
+        {
+            let p = report.sandbox.as_mut().expect("phase 5");
+            let f = &mut p.files[i];
+            f.android = if o.opened {
+                filia_core::ANDROID_DONE
+            } else {
+                filia_core::ANDROID_ERROR
+            }
+            .into();
+            f.runs.retain(|r| r.tool != "android");
+            f.runs
+                .extend(o.runs.iter().filter(|r| r.tool == "android").cloned());
+            if f.outcome.is_empty() {
+                f.outcome = if o.opened { "opened" } else { "error" }.into();
+            }
+            let a = p.android.get_or_insert_with(Default::default);
+            a.seconds = seconds_before + started.elapsed().as_secs();
+            a.updated_ns = now_ns();
+            p.recount_android();
+        }
+        let rules: Vec<filia_core::RuleInfo> = report
+            .inspection
+            .iter()
+            .flat_map(|i| &i.rules)
+            .filter(|r| is_sandbox_rule(&r.id))
+            .cloned()
+            .collect();
+        step(&AndroidStep {
+            phase: report.sandbox.as_ref().expect("phase 5"),
+            file: o.file,
+            path: &report.files[o.file].path,
+            findings: &mine,
+            rules: &rules,
+        });
+    };
+    let _ = runner.run(&send, deadline, &finished);
+    let (report, _) = shared.into_inner().unwrap_or_else(|p| p.into_inner());
+    let p = report.sandbox.as_ref().expect("phase 5");
+    let left = p.android_pending();
+    let done = p.android_done();
+    let errors = p
+        .files
+        .iter()
+        .filter(|f| f.android == filia_core::ANDROID_ERROR)
+        .count();
+    let spent = human_secs(started.elapsed().as_secs());
+    let mut tail = String::new();
+    if errors > 0 {
+        tail = format!(
+            " {} could not be opened on the phone (FM-108).",
+            plural(errors, "file", "files")
+        );
+    }
+    if left == 0 {
+        set(
+            report,
+            "done",
+            format!(
+                "The phone opened {} ({spent} in this run).{tail}",
+                plural(done, "file", "files")
+            ),
+        );
+        AndroidEnd::Done
+    } else if stop.load(Ordering::SeqCst) {
+        set(
+            report,
+            "paused",
+            format!(
+                "Stopped after {done} of {}; {left} pending: filia scan --resume RESULT goes on.{tail}",
+                plural(done + left, "file", "files")
+            ),
+        );
+        AndroidEnd::Stopped
+    } else {
+        set(
+            report,
+            "paused",
+            format!(
+                "sandbox.android_max_time reached after {done} of {}; {left} pending: filia scan --resume RESULT (or a rescan) goes on.{tail}",
+                plural(done + left, "file", "files")
+            ),
+        );
+        AndroidEnd::Budget
+    }
+}
+
+/// Sorts the findings (most severe first) and lists the sandbox rules of the findings.
+fn sort_and_list_rules(report: &mut ScanReport) {
+    let i = report.inspection.get_or_insert_with(Default::default);
+    i.findings.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then(a.file.cmp(&b.file))
+            .then(a.rule.cmp(&b.rule))
+    });
+    let sandbox: Vec<Finding> = i
+        .findings
+        .iter()
+        .filter(|f| is_sandbox_rule(&f.rule))
+        .cloned()
+        .collect();
+    i.rules.retain(|x| !is_sandbox_rule(&x.id));
+    i.rules.extend(sandbox_rule_infos(&sandbox));
+    i.rules
+        .sort_by(|a, b| b.severity.cmp(&a.severity).then(a.id.cmp(&b.id)));
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -392,6 +929,7 @@ pub fn run(
         message,
         matched,
         files,
+        android: None,
     });
 }
 
@@ -407,25 +945,10 @@ fn merge(report: &mut ScanReport, outcomes: &[Opened], found: Vec<Finding>) {
     i.findings
         .retain(|f| !(redone.contains(&f.file) && is_sandbox_rule(&f.rule)));
     i.findings.extend(found);
-    i.findings.sort_by(|a, b| {
-        b.severity
-            .cmp(&a.severity)
-            .then(a.file.cmp(&b.file))
-            .then(a.rule.cmp(&b.rule))
-    });
-    let sandbox: Vec<Finding> = i
-        .findings
-        .iter()
-        .filter(|f| is_sandbox_rule(&f.rule))
-        .cloned()
-        .collect();
     // the sandbox rules name their ruleset (`filia-sandbox@VERSION`) in
     // `RuleInfo::ruleset`; `rulesets` stays the list the inspection compares
     // on a rescan
-    i.rules.retain(|x| !is_sandbox_rule(&x.id));
-    i.rules.extend(sandbox_rule_infos(&sandbox));
-    i.rules
-        .sort_by(|a, b| b.severity.cmp(&a.severity).then(a.id.cmp(&b.id)));
+    sort_and_list_rules(report);
 }
 
 /// The phase in the terminal summary.
@@ -442,18 +965,32 @@ pub fn print(report: &ScanReport) {
     eprintln!("  {}", p.message);
     for f in p.files.iter().take(10) {
         eprintln!(
-            "  • {}  {}{}",
+            "  • {}  {}{}{}",
             filia_inspect::visible(&report.files[f.file].path.to_string_lossy()),
             f.reason,
             if f.outcome.is_empty() || f.outcome == "opened" {
                 String::new()
             } else {
                 format!("  [{}]", f.outcome)
+            },
+            if f.android.is_empty() {
+                String::new()
+            } else {
+                format!("  [phone: {}]", f.android)
             }
         );
     }
     if n > 10 {
         eprintln!("  … {} more in the result", n - 10);
+    }
+    if let Some(a) = &p.android {
+        eprintln!(
+            "  Android: {} of {} done, {}. {}",
+            a.done,
+            plural(a.total as usize, "file", "files"),
+            a.status,
+            a.message
+        );
     }
 }
 
@@ -764,6 +1301,443 @@ mod tests {
         assert_eq!(
             outcomes,
             ["opened", "not-reached", "not-reached", "not-reached"]
+        );
+    }
+
+    /// The phone: opens `files` in the order given (recorded), each with an FM-105 finding, the
+    /// first `limit`; `stop_after`: sets `stop` after that many and cuts the next run short.
+    struct Phone<'a> {
+        limit: usize,
+        order: std::sync::Mutex<Vec<FileId>>,
+        stop_after: Option<(usize, &'a std::sync::atomic::AtomicBool)>,
+    }
+    impl Runner for Phone<'_> {
+        fn name(&self) -> String {
+            "a phone".into()
+        }
+        fn android(&self) -> Android {
+            Android::Ready
+        }
+        fn run(
+            &self,
+            files: &[(FileId, PathBuf)],
+            _: Option<Instant>,
+            done: &(dyn Fn(&Opened) + Sync),
+        ) -> Vec<Opened> {
+            let mut out = Vec::new();
+            for (i, (file, _)) in files.iter().take(self.limit).enumerate() {
+                self.order.lock().unwrap().push(*file);
+                let cut = self.stop_after.is_some_and(|(n, _)| i == n);
+                let o = Opened {
+                    file: *file,
+                    findings: if cut {
+                        Vec::new()
+                    } else {
+                        vec![Finding {
+                            detail: "sandbox (android): dns evil.example".into(),
+                            ..finding(*file, "FM-105", Severity::High)
+                        }]
+                    },
+                    errors: if cut {
+                        vec!["android: interrupted".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    opened: !cut,
+                    runs: vec![filia_core::SandboxRun {
+                        tool: "android".into(),
+                        kind: "jpg".into(),
+                        exit_code: Some(3),
+                        timed_out: false,
+                        limit: false,
+                        ms: 35_000,
+                        rules: vec!["FM-105".into()],
+                        worst: Some(Severity::High),
+                        syscalls: 0,
+                        extracted: 0,
+                    }],
+                    artifacts: Vec::new(),
+                };
+                done(&o);
+                out.push(o);
+                if let Some((n, stop)) = self.stop_after
+                    && i + 1 == n
+                {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if cut {
+                    break;
+                }
+            }
+            out
+        }
+    }
+
+    fn phone(limit: usize) -> Phone<'static> {
+        Phone {
+            limit,
+            order: Default::default(),
+            stop_after: None,
+        }
+    }
+
+    fn name_of(r: &ScanReport, id: FileId) -> String {
+        r.files[id]
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The rest of phase 5 (selection "suspicious") with the phone selected and ready.
+    fn with_phone_pending() -> (tempfile::TempDir, ScanReport) {
+        let (d, mut r) = sample();
+        let c = ctx(filia_inspect::Scope::Media);
+        run(
+            &mut r,
+            &Sandbox::default(),
+            &c,
+            Ok(&Fake { limit: usize::MAX }),
+            &|_, _| {},
+            &|_, _| {},
+        );
+        mark_android(&mut r, &c, &Android::Ready, None);
+        (d, r)
+    }
+
+    #[test]
+    fn the_phone_gets_every_file_in_scope_after_the_rest() {
+        let (_d, r) = with_phone_pending();
+        let p = r.sandbox.as_ref().unwrap();
+        let a = p.android.as_ref().unwrap();
+        assert_eq!(a.status, "pending");
+        // every photo, PDF and zip in scope, not only the four the selection picked; one of the
+        // identical zips; not the text file, not h.dat (the phone goes by the name)
+        let mut phone: Vec<String> = p
+            .files
+            .iter()
+            .filter(|f| f.android == "pending")
+            .map(|f| name_of(&r, f.file))
+            .collect();
+        phone.sort();
+        assert_eq!(phone.len(), 6, "{phone:?}");
+        for n in ["a.jpg", "b.gif", "c.png", "f.pdf", "g.jpg"] {
+            assert!(phone.contains(&n.to_string()), "{n} in {phone:?}");
+        }
+        assert_eq!(a.total, 6);
+        assert_eq!(a.done, 0);
+        // added for the phone: in the record, not opened by the rest
+        let f = p
+            .files
+            .iter()
+            .find(|f| name_of(&r, f.file) == "f.pdf")
+            .unwrap();
+        assert_eq!(f.reason, "for the phone: every file in scope");
+        assert!(f.outcome.is_empty());
+        // the rest opened its four and nothing ran on the phone yet
+        assert_eq!(p.status, "done");
+        assert!(
+            p.files
+                .iter()
+                .all(|f| f.runs.iter().all(|x| x.tool != "android"))
+        );
+    }
+
+    #[test]
+    fn the_phone_opens_the_files_with_findings_first_then_by_type() {
+        let (_d, mut r) = with_phone_pending();
+        let ph = phone(usize::MAX);
+        let steps = std::sync::Mutex::new(Vec::new());
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let end = run_android(&mut r, Ok(&ph), None, &stop, &mut |st| {
+            let a = st.phase.android.as_ref().unwrap();
+            steps
+                .lock()
+                .unwrap()
+                .push((st.file, a.done, st.findings.len(), st.rules.len()));
+        });
+        assert_eq!(end, AndroidEnd::Done);
+        let order: Vec<String> = ph
+            .order
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|&id| name_of(&r, id))
+            .collect();
+        // a.jpg (high), the zip and b.gif (medium: the container first), c.png (low),
+        // g.jpg (info), then f.pdf without a finding
+        assert_eq!(
+            order,
+            ["a.jpg", "e-copy.zip", "b.gif", "c.png", "g.jpg", "f.pdf"],
+            "{order:?}"
+        );
+        // one step per file, the count growing, each with its findings and the rules
+        let steps = steps.into_inner().unwrap();
+        assert_eq!(steps.len(), 6);
+        assert!(
+            steps
+                .iter()
+                .enumerate()
+                .all(|(i, s)| s.1 == i as u64 + 1 && s.2 == 1 && s.3 > 0)
+        );
+        let p = r.sandbox.as_ref().unwrap();
+        let a = p.android.as_ref().unwrap();
+        assert_eq!((a.status.as_str(), a.done, a.total), ("done", 6, 6));
+        assert!(
+            p.files
+                .iter()
+                .filter(|f| !f.android.is_empty())
+                .all(|f| f.android == "done"
+                    && f.runs.iter().any(|x| x.tool == "android")
+                    && f.outcome == "opened")
+        );
+        let i = r.inspection.as_ref().unwrap();
+        assert_eq!(
+            i.findings
+                .iter()
+                .filter(|f| is_android_finding(&f.rule, &f.detail))
+                .count(),
+            6
+        );
+        // the Linux VMs' finding of a.jpg stays
+        assert!(
+            i.findings
+                .iter()
+                .any(|f| f.rule == "FM-105" && !is_android_finding(&f.rule, &f.detail))
+        );
+        // a second run opens nothing and changes nothing
+        let again = phone(usize::MAX);
+        assert_eq!(
+            run_android(&mut r, Ok(&again), None, &stop, &mut |_| {}),
+            AndroidEnd::Done
+        );
+        assert!(again.order.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stop_keeps_the_cut_file_pending_and_a_budget_pauses() {
+        let (_d, mut r) = with_phone_pending();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let ph = Phone {
+            limit: usize::MAX,
+            order: Default::default(),
+            stop_after: Some((2, &stop)),
+        };
+        let mut steps = 0;
+        let end = run_android(&mut r, Ok(&ph), None, &stop, &mut |_| steps += 1);
+        assert_eq!(end, AndroidEnd::Stopped);
+        assert_eq!(steps, 2, "the cut third file is not a result");
+        let p = r.sandbox.as_ref().unwrap();
+        assert_eq!(p.android_done(), 2);
+        assert_eq!(p.android_pending(), 4);
+        let a = p.android.as_ref().unwrap();
+        assert_eq!(a.status, "paused");
+        assert!(a.message.contains("filia scan --resume"), "{}", a.message);
+        assert!(p.android_open());
+        // resumed: the four left, none of the first two again
+        let stop2 = std::sync::atomic::AtomicBool::new(false);
+        let rest = phone(1);
+        let end = run_android(&mut r, Ok(&rest), Some(Instant::now()), &stop2, &mut |_| {});
+        assert_eq!(end, AndroidEnd::Budget, "one file, then out of time");
+        let p = r.sandbox.as_ref().unwrap();
+        assert_eq!(p.android_done(), 3);
+        assert!(
+            p.android
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("android_max_time")
+        );
+        let last = phone(usize::MAX);
+        assert_eq!(
+            run_android(&mut r, Ok(&last), None, &stop2, &mut |_| {}),
+            AndroidEnd::Done
+        );
+        assert_eq!(last.order.lock().unwrap().len(), 3);
+        // the phone cannot start: paused, nothing lost
+        let (_d, mut r) = with_phone_pending();
+        let end = run_android(
+            &mut r,
+            Err("not activated".into()),
+            None,
+            &stop2,
+            &mut |_| {},
+        );
+        assert_eq!(end, AndroidEnd::NotRun);
+        let p = r.sandbox.as_ref().unwrap();
+        assert_eq!(p.android.as_ref().unwrap().status, "paused");
+        assert_eq!(p.android_pending(), 6);
+    }
+
+    /// Several phones at once (the scheduler may run N Android runs): their results arrive from
+    /// several threads at the same time; each file is recorded once, the count never skips.
+    struct Phones;
+    impl Runner for Phones {
+        fn name(&self) -> String {
+            "three phones".into()
+        }
+        fn run(
+            &self,
+            files: &[(FileId, PathBuf)],
+            _: Option<Instant>,
+            done: &(dyn Fn(&Opened) + Sync),
+        ) -> Vec<Opened> {
+            std::thread::scope(|s| {
+                for chunk in files.chunks(2) {
+                    s.spawn(move || {
+                        for (file, _) in chunk {
+                            done(&Opened {
+                                file: *file,
+                                findings: vec![Finding {
+                                    detail: "sandbox (android): dns evil.example".into(),
+                                    ..finding(*file, "FM-105", Severity::High)
+                                }],
+                                opened: true,
+                                ..Default::default()
+                            });
+                        }
+                    });
+                }
+            });
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn results_of_phones_in_parallel_are_recorded_one_at_a_time() {
+        let (_d, mut r) = with_phone_pending();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let end = run_android(&mut r, Ok(&Phones), None, &stop, &mut |st| {
+            seen.push(st.phase.android.as_ref().unwrap().done);
+        });
+        assert_eq!(end, AndroidEnd::Done);
+        assert_eq!(seen, [1, 2, 3, 4, 5, 6]);
+        let i = r.inspection.as_ref().unwrap();
+        assert_eq!(
+            i.findings
+                .iter()
+                .filter(|f| is_android_finding(&f.rule, &f.detail))
+                .count(),
+            6
+        );
+    }
+
+    #[test]
+    fn android_selected_but_not_ready_is_a_finding_per_file() {
+        let (_d, mut r) = sample();
+        let c = ctx(filia_inspect::Scope::Media);
+        run(
+            &mut r,
+            &Sandbox::default(),
+            &c,
+            Ok(&Fake { limit: usize::MAX }),
+            &|_, _| {},
+            &|_, _| {},
+        );
+        mark_android(&mut r, &c, &Android::Problem("not activated".into()), None);
+        let p = r.sandbox.as_ref().unwrap();
+        assert_eq!(p.android.as_ref().unwrap().status, "not-run");
+        assert!(!p.android_open());
+        let notes: Vec<&Finding> = r
+            .inspection
+            .iter()
+            .flat_map(|i| &i.findings)
+            .filter(|f| f.rule == "FM-108" && f.severity == Severity::Medium)
+            .collect();
+        assert_eq!(notes.len(), 6, "never silence: {notes:?}");
+        assert!(notes[0].detail.contains("not activated"));
+        // not selected: nothing changes
+        let (_d, mut r) = sample();
+        run(
+            &mut r,
+            &Sandbox::default(),
+            &c,
+            Ok(&Fake { limit: usize::MAX }),
+            &|_, _| {},
+            &|_, _| {},
+        );
+        mark_android(&mut r, &c, &Android::NotSelected, None);
+        assert!(r.sandbox.as_ref().unwrap().android.is_none());
+    }
+
+    #[test]
+    fn a_rescan_takes_over_what_the_phone_already_opened() {
+        let (_d, mut old) = with_phone_pending();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        // the phone opened two of six before it was stopped
+        run_android(
+            &mut old,
+            Ok(&phone(2)),
+            Some(Instant::now() + Duration::from_secs(3600)),
+            &stop,
+            &mut |_| {},
+        );
+        assert_eq!(old.sandbox.as_ref().unwrap().android_done(), 2);
+        // the same files, unchanged
+        let mut new = old.clone();
+        for f in &mut new.files {
+            f.change = Some(filia_core::Change::Unchanged);
+        }
+        new.sandbox = None;
+        new.inspection
+            .as_mut()
+            .unwrap()
+            .findings
+            .retain(|f| !is_sandbox_rule(&f.rule));
+        let c = ctx(filia_inspect::Scope::Media);
+        run(
+            &mut new,
+            &Sandbox::default(),
+            &c,
+            Ok(&Fake { limit: usize::MAX }),
+            &|_, _| {},
+            &|_, _| {},
+        );
+        mark_android(&mut new, &c, &Android::Ready, Some(&old));
+        let p = new.sandbox.as_ref().unwrap();
+        let a = p.android.as_ref().unwrap();
+        assert_eq!((a.reused, a.done, a.total), (2, 2, 6));
+        assert_eq!(p.android_pending(), 4);
+        assert!(a.message.contains("taken over"), "{}", a.message);
+        let taken = new
+            .inspection
+            .iter()
+            .flat_map(|i| &i.findings)
+            .filter(|f| is_android_finding(&f.rule, &f.detail))
+            .count();
+        assert_eq!(taken, 2);
+        // the rest: only the four
+        let rest = phone(usize::MAX);
+        run_android(&mut new, Ok(&rest), None, &stop, &mut |_| {});
+        assert_eq!(rest.order.lock().unwrap().len(), 4);
+        // a changed file is opened again
+        let mut changed = old.clone();
+        for f in &mut changed.files {
+            f.change = Some(filia_core::Change::Modified);
+            f.full_digest = None;
+        }
+        changed.sandbox = None;
+        run(
+            &mut changed,
+            &Sandbox::default(),
+            &c,
+            Ok(&Fake { limit: usize::MAX }),
+            &|_, _| {},
+            &|_, _| {},
+        );
+        mark_android(&mut changed, &c, &Android::Ready, Some(&old));
+        assert_eq!(
+            changed
+                .sandbox
+                .as_ref()
+                .unwrap()
+                .android
+                .as_ref()
+                .unwrap()
+                .reused,
+            0
         );
     }
 

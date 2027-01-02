@@ -442,6 +442,43 @@ PNG and the `.filia` result keeps it inside (its `artifacts` table; a JSON resul
 FM-117/FM-118: labelled with the stream, time left to right, 0 Hz up to the Nyquist frequency,
 the 17.5–22 kHz beacon band marked.
 
+**The phone, in the background** (engine `"vm"`, `guests = ["linux", "android"]`; owner, 2 Jan
+2027: "on every file, on by default, running in the background; the other results shall be
+already available"). `filia config init` selects the phone in the `analysis` profile when an
+Android sub-bundle is installed. The phone then opens **every file in scope of a type it opens**
+(photos, videos, audio, PDFs, zips; not only the files `select` picked for the rest), one at a
+time, about 35 s per file:
+
+1. `filia scan` runs the static checks, the Linux VMs and the analyses (within `max_time`),
+   **writes the result, prints the summary and ends**; its exit status (`--fail-on`) covers the
+   findings known then. The page of `filia serve RESULT` shows everything already.
+2. The phone goes on in the background (a `filia` worker in a process group of its own, holding
+   the result's lock, output in `RESULT.android.log`). It opens the files with findings first
+   (most severe first), then by type (PDFs and zips, videos, the rarer image formats, JPEG and
+   PNG, audio), and **adds each file's findings to the result** as it finishes (one SQLite
+   transaction per file). The sandbox panel of the page shows "Android: N of M files done" and
+   each file's state (pending, done) and refreshes itself.
+
+```sh
+filia scan --status r.filia    # Android: 12 of 28 files done, running; 3 findings from the phone
+filia scan --wait r.filia --fail-on high   # wait for it; then the exit status over every finding
+filia scan --stop r.filia      # stop it: the file being opened stays pending ("paused")
+filia scan --resume r.filia    # go on where it stopped (in the foreground)
+filia scan ~/Downloads --wait-android      # all in one: result first, then the phone, then the exit status
+```
+
+`[sandbox] android_max_time` is the phone's own time budget (default `0`, no limit); `max_time`
+covers only the rest. Files the phone did not reach stay **pending**: `--resume`, or the next
+`--rescan`/`--update`, goes on with them, and takes over what the phone already opened for files
+that did not change (same path and unchanged, moved, or the same checksum). `--wait` and
+`--resume` end with exit status 1 if the phase is still unfinished. A JSON result (`-o r.json`,
+`-o -`) is written once, so there the phone runs before it is written. A scan into a result whose
+phone phase still runs is refused (`--stop` or `--wait` first). The worker ends with its VM if it
+is killed (the VMs get TERM, `setpriv --pdeathsig`); if the machine or your session ends
+(`loginctl enable-linger` keeps user processes after logout), `--status` says "paused" and
+`--resume` goes on. When the phone is selected but cannot run (not installed, not activated),
+each of its files gets an FM-108 finding, as before.
+
 Once per analysis host (engine `"vm"`; [ANALYSIS-HOST.md](ANALYSIS-HOST.md) has the
 prerequisites and every step):
 

@@ -367,6 +367,7 @@ fn init(a: InitArgs) -> Result<()> {
             preset: a.preset.map(Preset::from).unwrap_or_default(),
             output: String::new(),
             serve: false,
+            android: crate::sandbox::android_installed(),
         }
     };
     let text = if a.full {

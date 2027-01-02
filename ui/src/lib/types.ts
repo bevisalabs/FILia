@@ -206,10 +206,25 @@ export interface SandboxView {
   message: string;
   matched: number;
   total: number;
-  /** outcome: "opened", "not-reached", "error", or "" when the phase did not run. */
-  files: { file_id: number; path: string; reason: string; outcome?: string }[];
+  /** outcome: "opened", "not-reached", "error", or "" when the phase did not run.
+   *  android: the phone's state of the file: "pending", "done", "error", "not-run", or absent (not for the phone). */
+  files: { file_id: number; path: string; reason: string; outcome?: string; android?: string }[];
   /** The pictures phase 5 made (audio spectrograms), per file: every file that has one. */
   pictures?: FilePictures[];
+  /** The Android phase: the phone opens every file in scope after the rest of the scan, in the background. */
+  android?: AndroidPhase;
+}
+
+/** The Android phase of phase 5 (in the background after the result is written). */
+export interface AndroidPhase {
+  /** "pending" (not started yet), "running", "paused" (stopped or out of time: resumable), "done", or "not-run". */
+  status: string;
+  message?: string;
+  total: number;
+  done: number;
+  seconds?: number;
+  reused?: number;
+  updated_ns?: number;
 }
 
 /** The pictures of one file of phase 5. */

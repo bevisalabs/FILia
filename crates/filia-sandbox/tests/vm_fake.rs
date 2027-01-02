@@ -150,6 +150,7 @@ fn linux_and_android_runs_through_the_scripts() {
         android_short_quiet: false,
         phones: 1,
         warmup: vm::Warmup::default(),
+        android_only: false,
     };
     let done = std::sync::Mutex::new(Vec::new());
     let out = vm::run_until(&[a.clone(), b.clone()], &opts, None, &|o| {
@@ -280,6 +281,7 @@ fn android_not_activated_is_a_finding_not_silence() {
         android_short_quiet: false,
         phones: 1,
         warmup: vm::Warmup::default(),
+        android_only: false,
     };
     let out = vm::run_until(std::slice::from_ref(&f), &opts, None, &|_| {});
     let rep = out[0].report.as_ref().unwrap();
@@ -336,6 +338,7 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
         android_short_quiet: false,
         phones: 1,
         warmup: vm::Warmup::default(),
+        android_only: false,
     };
     let out = vm::run_until(
         &[jpg.clone(), wav.clone(), zip.clone(), mp4.clone()],
@@ -687,6 +690,7 @@ fn warm_up_once_per_memory_size_with_enough_runs() {
             enabled: true,
             every: 4,
         },
+        android_only: false,
     };
     let out = vm::run_until(&files, &opts, None, &|_| {});
     assert_eq!(out.len(), 20);
@@ -771,6 +775,7 @@ fn no_warm_up_when_switched_off() {
             enabled: false,
             every: 0,
         },
+        android_only: false,
     };
     vm::run_until(&files, &opts, None, &|_| {});
     let calls = fs::read_to_string(&log).unwrap();

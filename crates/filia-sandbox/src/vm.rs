@@ -155,6 +155,9 @@ fn warm_up(
         )),
         Err(e) => Err(format!("cannot run warmup.sh: {e}")),
     }
+    /// Only the phone's runs (the background Android phase of a scan, after the rest has
+    /// written its result): no Linux program or analysis runs, no Linux sink is started.
+    pub android_only: bool,
 }
 
 impl VmOptions {
@@ -392,7 +395,8 @@ pub fn android_opens(path: &Path) -> bool {
         .is_some_and(|e| ANDROID_TYPES.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// The jobs for the files, in order: per file its Linux programs, then Android.
+/// The jobs for the files, in order: per file its Linux programs, then Android (only Android
+/// with [`VmOptions::android_only`]; no Android without [`VmOptions::android`]).
 pub fn plan(paths: &[PathBuf], opts: &VmOptions) -> Vec<(Vec<Job>, Kind)> {
     paths
         .iter()
@@ -400,13 +404,20 @@ pub fn plan(paths: &[PathBuf], opts: &VmOptions) -> Vec<(Vec<Job>, Kind)> {
         .map(|(i, p)| {
             let kind = tools::sniff_file(p).unwrap_or(Kind::Other);
             let typ = linux_type(p, kind);
-            let names: Vec<String> = if opts.tools.is_empty() {
+            let names: Vec<String> = if opts.android_only {
+                Vec::new()
+            } else if opts.tools.is_empty() {
                 linux_tools(&typ).iter().map(|s| s.to_string()).collect()
             } else {
                 opts.tools.clone()
             };
             let mut names = names;
-            for a in analysis_tools(&typ, &opts.analyses) {
+            let analyses: &[String] = if opts.android_only {
+                &[]
+            } else {
+                &opts.analyses
+            };
+            for a in analysis_tools(&typ, analyses) {
                 if !names.iter().any(|n| n == a) {
                     names.push(a.to_string());
                 }

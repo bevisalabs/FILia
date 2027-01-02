@@ -91,7 +91,10 @@ With `engine = "vm"`:
 * **Scheduling.** Runs start as RAM and CPUs allow: RAM = MemAvailable − 3 GiB at the start
   (minus the sinks: 0.75 GiB + 64 MiB per slot), CPUs = all but one; a Linux run counts its guest
   plus 512 MiB (1.5 GiB, 3 GiB for `open`) and one CPU, an Android run 6 GiB and 4 CPUs, and one
-  Android run at a time (one run folder and sink slot). `[sandbox] parallel` caps the number of
+  Android run at a time (one run folder and sink slot). In a scan the phone's runs are a phase of
+  their own after the rest has written its result, in the background, on every file in scope it
+  opens (owner, 2 Jan 2027; [USAGE.md](USAGE.md#sandbox-phase-5-optional-after-the-static-scan),
+  `sandbox.android_max_time`). `[sandbox] parallel` caps the number of
   runs. In queue order, the first job that fits starts (a job passed over 8 times then waits for
   room). `max_time`: no run starts after it; a file of which some programs ran gets an FM-108
   finding for the ones that did not.

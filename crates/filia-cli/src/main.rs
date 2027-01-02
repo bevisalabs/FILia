@@ -7,6 +7,7 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
+mod android;
 mod bench;
 mod bundle;
 mod check;
@@ -143,6 +144,30 @@ struct ScanArgs {
     /// with the sandbox settings of the setup; nothing is scanned or opened.
     #[arg(long)]
     dry_run: bool,
+    /// With the phone selected (sandbox.guests has "android"): stay until the phone has opened
+    /// every file, and let the exit status (--fail-on) cover its findings too. Without it the
+    /// result and summary come as soon as the rest is done, the phone goes on in the background
+    /// and adds its findings to the result file (see --status, --wait, --stop, --resume).
+    #[arg(long)]
+    wait_android: bool,
+    /// Show how far the phone's background phase of RESULT is ("Android: N of M files done,
+    /// running/paused/done").
+    #[arg(long, value_name = "RESULT", conflicts_with_all = ["wait", "stop", "resume"])]
+    status: Option<PathBuf>,
+    /// Wait until the phone's background phase of RESULT ends; then the exit status
+    /// (--fail-on) over every finding, and 1 if the phase did not finish.
+    #[arg(long, value_name = "RESULT", conflicts_with_all = ["stop", "resume"])]
+    wait: Option<PathBuf>,
+    /// Stop the phone's background phase of RESULT (the file being opened stays pending).
+    #[arg(long, value_name = "RESULT", conflicts_with = "resume")]
+    stop: Option<PathBuf>,
+    /// Continue the phone's phase of RESULT where it stopped (in the foreground): after --stop,
+    /// its time budget sandbox.android_max_time, a reboot. A rescan continues it too.
+    #[arg(long, value_name = "RESULT")]
+    resume: Option<PathBuf>,
+    /// The background worker of the phone's phase (started by `filia scan`).
+    #[arg(long = "android-worker", hide = true, requires = "resume")]
+    android_worker: bool,
 }
 
 #[derive(clap::Args)]
@@ -320,6 +345,8 @@ struct Reporting {
     json_lines: bool,
     /// Write the result file (not with `--json-lines` alone).
     write: bool,
+    /// `--wait-android`: the phone's phase in this process, the exit status over all findings.
+    wait_android: bool,
 }
 
 impl Default for Reporting {
@@ -329,6 +356,7 @@ impl Default for Reporting {
             min_severity: filia_core::Severity::Medium,
             json_lines: false,
             write: true,
+            wait_android: false,
         }
     }
 }
@@ -336,6 +364,23 @@ impl Default for Reporting {
 /// `filia scan`: one file gets the per-engine table, anything else the scan of the tree.
 fn scan_command(a: ScanArgs) -> Result<()> {
     let r = &a.run;
+    // the phone's background phase of an earlier result
+    if let Some(p) = &a.status {
+        return android::status(p);
+    }
+    if let Some(p) = &a.wait {
+        return android::wait(p, a.fail_on, r.quiet);
+    }
+    if let Some(p) = &a.stop {
+        return android::stop(p);
+    }
+    if let Some(p) = &a.resume {
+        let report = android::resume(p, a.android_worker, r.quiet && !a.android_worker)?;
+        if a.android_worker {
+            return Ok(());
+        }
+        return android::finish(p, &report, a.fail_on, r.quiet);
+    }
     if a.dry_run {
         let prev = match (&r.update, r.rescan) {
             (Some(p), _) => p.clone(),
@@ -374,6 +419,7 @@ fn scan_command(a: ScanArgs) -> Result<()> {
         min_severity: a.min_severity,
         json_lines: a.json_lines,
         write: !(a.json_lines && r.output.is_none() && !r.rescan),
+        wait_android: a.wait_android,
     };
     let mut run = a.run;
     if a.json {
@@ -729,6 +775,13 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
 
     let output = c.output.file.clone();
     let to_stdout = output.as_os_str() == "-";
+    if reporting.write && !to_stdout && !a.rescan && output.exists() && rescan::held(&output) {
+        bail!(
+            "{} is being written by the phone's phase in the background (or a rescan): `filia scan --status {}`; `--wait` or `--stop` it first",
+            output.display(),
+            output.display()
+        );
+    }
     if reporting.write && !to_stdout && !a.rescan && output.exists() && !a.force {
         bail!(
             "{} is there from an earlier scan. To replace it: --force; to keep it: \
@@ -818,7 +871,15 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
                 l.sandbox_started();
             }
             let ctx = phase5::Context::new(config::scope(c), rules.as_ref());
-            let runner = sandbox_runner
+            // the phone's runs come after the result is written (owner, 2 Jan 2027)
+            let rest = sandbox_runner
+                .as_ref()
+                .map(|r| r.without_android())
+                .map_err(Clone::clone);
+            let android = sandbox_runner
+                .as_ref()
+                .map_or(phase5::Android::NotSelected, phase5::Runner::android);
+            let runner = rest
                 .as_ref()
                 .map(|r| r as &dyn phase5::Runner)
                 .map_err(Clone::clone);
@@ -841,6 +902,30 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
                 },
             );
             sb_bar.finish();
+            phase5::mark_android(&mut report, &ctx, &android, previous.as_ref());
+            // a JSON result is written once: the phone runs before it
+            let once = to_stdout || is_json(&output) || !reporting.write;
+            if once && report.sandbox.as_ref().is_some_and(|p| p.android_open()) {
+                let phone = sandbox_runner.as_ref().ok().and_then(|r| r.android_only());
+                if let Some(phone) = phone {
+                    android::GRACEFUL.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let deadline = (c.sandbox.android_max_time > 0).then(|| {
+                        std::time::Instant::now()
+                            + std::time::Duration::from_secs(c.sandbox.android_max_time)
+                    });
+                    phase5::run_android(
+                        &mut report,
+                        Ok(&phone as &dyn phase5::Runner),
+                        deadline,
+                        &android::STOP,
+                        &mut |st| {
+                            for f in st.findings {
+                                filia_core::Progress::finding(&tee, st.path, f);
+                            }
+                        },
+                    );
+                }
+            }
             if let (Some(l), Some(p)) = (live, &report.sandbox) {
                 l.sandbox_finished(&p.status, &p.message, p.files.len() as u64);
             }
@@ -904,10 +989,47 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
             .collect();
         inspect::print_json_lines(&report, &given)?;
     }
-    if let Some(s) = server {
+    if let Some(s) = &server {
         s.live
             .finish(&output)
             .with_context(|| format!("cannot open {} for the page", output.display()))?;
+    }
+    // the phone's phase: after the result is there (owner, 2 Jan 2027)
+    let phone_left = reporting.write
+        && !to_stdout
+        && !is_json(&output)
+        && report.sandbox.as_ref().is_some_and(|p| p.android_open());
+    if phone_left && reporting.wait_android {
+        let done = android::resume(&output, false, a.quiet)?;
+        if let Some(s) = server {
+            s.serve_until_interrupted()?;
+        }
+        if let Some(p) = report.sandbox.as_ref().filter(|p| !p.ran()) {
+            bail!("the sandbox (phase 5) did not run ({})", p.status);
+        }
+        return android::finish(&output, &done, reporting.fail_on, a.quiet);
+    }
+    if phone_left {
+        let pending = report.sandbox.as_ref().map_or(0, |p| p.android_pending());
+        match android::spawn(&output) {
+            Ok(pid) => eprintln!(
+                "Android: the phone opens {} in the background (pid {pid}) and adds its findings to {} as each one finishes.\n  filia scan --status {o}   how far it is\n  filia scan --wait {o}     wait for it (the exit status then covers its findings)\n  filia scan --stop {o}     stop it (filia scan --resume {o} goes on)\n  log: {}",
+                if pending == 1 {
+                    "1 file".to_string()
+                } else {
+                    format!("{pending} files")
+                },
+                output.display(),
+                android::log_file(&output).display(),
+                o = output.display(),
+            ),
+            Err(e) => eprintln!(
+                "Warning: the phone's phase did not start in the background: {e:#}; `filia scan --resume {}` runs it",
+                output.display()
+            ),
+        }
+    }
+    if let Some(s) = server {
         s.serve_until_interrupted()?;
     }
     if let Some(p) = report.sandbox.as_ref().filter(|p| !p.ran()) {

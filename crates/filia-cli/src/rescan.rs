@@ -20,7 +20,7 @@ impl Drop for Lock {
     }
 }
 
-fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_os_string();
     s.push(suffix);
     PathBuf::from(s)
@@ -36,9 +36,10 @@ pub fn lock(output: &Path) -> Result<Lock> {
     match f.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => bail!(
-            "busy: another `filia scan --rescan` is writing {} (lock {})",
+            "busy: another `filia scan` is writing {} (lock {}): a `--rescan`, or the phone's phase in the background (`filia scan --status {}`; `--wait` or `--stop` it)",
             output.display(),
-            path.display()
+            path.display(),
+            output.display()
         ),
         Err(std::fs::TryLockError::Error(e)) => {
             return Err(e).with_context(|| format!("cannot lock {}", path.display()));
@@ -51,6 +52,27 @@ pub fn lock(output: &Path) -> Result<Lock> {
         let _ = std::fs::remove_file(leftover);
     }
     Ok(Lock(f))
+}
+
+/// Whether another process holds `<output>.lock` (a rescan, or the Android phase). The lock
+/// file is not truncated or left locked.
+pub fn held(output: &Path) -> bool {
+    let path = with_suffix(output, ".lock");
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    else {
+        return false;
+    };
+    match f.try_lock() {
+        Ok(()) => {
+            let _ = f.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
 }
 
 /// `20261216T212205Z`: sortable, valid in file names on every platform.
