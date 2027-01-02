@@ -6,7 +6,7 @@
 > 8 MiB budget or "photos and videos only", section 9 applies.
 
 Status: **implemented** on branch `anomaly-scan` as an opt-in add-on (`inspect.enabled = true`
-in the scan configuration, `filia inspect`, `filia rules`, `filia bench`, Findings page in the web UI;
+in the scan configuration (on by default since 26 Dec 2026: the `static` profile of `filia scan`), `filia rules`, `filia dev bench`, Findings page in the web UI;
 since 0.2 every setting below is a key of the `[inspect]` table, see
 [ARCHITECTURE.md §6.5](ARCHITECTURE.md#65-scan-configuration-files--02)). The rule
 rules live in the repository [FILia-detect](https://github.com/bevisalabs/FILia-detect), included as
@@ -115,14 +115,14 @@ Rust engine; rules run in its own limits (timeouts per file).
 
 | Part | State |
 |---|---|
-| Opt-in add-on | nothing runs unless `inspect.enabled = true` (scan) or `filia inspect` is used |
+| On by default (26 Dec 2026) | `filia scan` runs the static checks unless `inspect.enabled = false`; `filia index` never does (was: opt-in, `inspect.enabled = true` or `filia inspect`) |
 | Format checks | JPEG, PNG, GIF, WebP/AVI (RIFF), HEIC/AVIF/MP4/MOV/3GP/CR3 (ISO BMFF), TIFF; since 0.2 audio: WAV/RF64/AIFF, MP3/MP2, AAC, M4A, FLAC, Ogg (section 10); type detection for further formats incl. Matroska, BMP, JPEG XL |
 | Legitimate trailers | Google/Samsung motion photos, Samsung `SEFT`, zero padding |
 | Rules | own TOML format (see below), ruleset `filia-media` with 24 rules in 6 categories and 51 test cases, in the separate repository FILia-detect (submodule `detect/`, bundled at build time); `inspect.rules = ["PATH"]` loads a newer checkout or own rules |
 | Results | stored in the `.filia` file (schema 3), CLI summary, Findings page with severity, rule and text filters, "why?" explanations, rescan reuse for unchanged files, `--fail-on` for scripts |
 | Safety | no pixel decoding, no external programs, 8 MiB read budget per file, nesting and item limits, 18,000 mutated files in the tests without a panic |
 | File names (0.1.3) | the name of every file, with bash parsing and Unicode checks; ruleset `filia-names` with 61 rules in 8 categories in FILia-detect ([RULES.md](RULES.md#file-names-filia-names)) |
-| Parallel runs (0.1.4) | files on `performance.threads` workers (also in a scan), `performance.split_rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia bench` times every setting, checks they agree and recommends one |
+| Parallel runs (0.1.4) | files on `performance.threads` workers (also in a scan), `performance.split_rules` spreads the rules of one file over the threads; output in path order whatever the setting; `filia dev bench` times every setting, checks they agree and recommends one |
 | Configuration (0.2) | `[inspect]`: `enabled`, `scope` (`"media"`; `"content"`: also every file whose first bytes are a known format, whatever its extension; or `"all"`: every file by content), `rules`, `time_limit`, `open_archives`; reserved `[inspect.yara]`, `[inspect.magika]`, `[inspect.model]`; the sandbox is `[sandbox]`, phase 5 of a scan (ARCHITECTURE 6.7, SANDBOX.md); findings are reused on a rescan only with the same rulesets and settings |
 | Not done | ClamAV (declined), documents and scripts (later), fuzzing with cargo-fuzz (mutation test only) |
 
@@ -168,7 +168,7 @@ compressed data, models and the sandbox optional, fully offline). Scope: malicio
 | 1 Identify | the real type from the content, whatever the name | FILia's own signatures (≈40 types, incl. the dangerous look-alikes), [`file-format`](https://crates.io/crates/file-format) (MIT/Apache, ≈200 types) as fallback; Magika (AI) optional later | done |
 | 2 Unpack and walk (opening archives: opt-in until the sandbox) | follow the structure through the whole file; open archives, compressed streams, PDF attachments and appended data, and check each like a file on disk | `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2` (libbz2-rs), `lzma-rust2`, `ruzstd`, `lopdf`: all pure Rust | done; RAR is recognised but not opened (finding FM-066); coded data of JPEG, PNG and H.264/HEVC checked (FM-090…092) |
 | 3 Rules | signals and text become explained findings | FILia-detect TOML rules; [yara-x](https://github.com/VirusTotal/yara-x) (BSD-3) for YARA rule sets the user installs | 21 new rules: FM-060…066 archives, FM-070…079 PDF, FM-080 YARA, FM-090…092 coded data |
-| 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia features` | features done, model later |
+| 4 Tree model | flags what no rule explains | trained in FILia-detect-train on `filia dev features` | features done, model later |
 | 5 Sandbox | opens a file with the real decoders under Linux isolation | Landlock/seccomp, gVisor | later, opt-in |
 
 **No size limit.** The 8 MiB read budget is gone. Walks read headers and windows and follow
@@ -244,7 +244,7 @@ counts:
 in stage 1, `inside` how many files inside it were checked. The `.filia` file keeps the coverage
 (table `coverage`, schema 5). `filia scan --inspect` prints one line per scan, e.g. `Coverage: 2
 files fully inspected, 1 partly, 30 by name only, 0 not inspected`, and lists files that could not
-be read; `filia inspect` prints the same line and the reasons under every partly checked file, also
+be read; the deprecated `filia inspect` prints the same line and the reasons under every partly checked file, also
 when it has no finding. The Findings page shows the counts.
 
 **Archives.** Every archive or compressed file gets a finding of its own (FM-060, low), so it can
@@ -276,7 +276,7 @@ are searched whole, in overlapping parts of 1 MiB. Any JavaScript, launch, submi
 file, Flash or XFA form is reported (FM-070…074), escapes used to hide a keyword are high
 (FM-075), automatic actions and encryption are low or info.
 
-**`filia features`** (hidden command): one JSON line per file and per file inside it, with
+**`filia dev features`** (hidden command; `filia features` until 0.3.0): one JSON line per file and per file inside it, with
 the facts of stages 1–2 as numbers (name statistics, every signal as a count, sizes, metadata
 and trailing data, members and unpack ratio, an entropy profile in 64 KiB windows through the
 whole file), format markers counted in the raw bytes in the manner of pdfid (`bytes.*`: PDF
@@ -289,9 +289,9 @@ FILia-detect-train builds its training data with it, so the models see exactly w
 computes. `schema` (now 2) is raised when a feature changes meaning.
 
 **Third-party models and rule sets.** FILia bundles none (their licences stay with the user)
-and downloads nothing while it scans. `filia models bundle` runs on a machine with internet
+and downloads nothing while it scans. `filia bundle prepare` runs on a machine with internet
 access: it shows each entry's licence and records the acceptance, downloads from the original
-source only, checks the pinned SHA-256 and writes a tar. `filia models install` on the scanning
+source only, checks the pinned SHA-256 and writes a tar. `filia bundle install` on the scanning
 machine checks every file again and records what it installed (`installed.toml`); scans only use
 files that still match it. The list is `crates/filia-models/models.toml`, compiled in, and is
 maintained in FILia-detect-train, which records each entry's licence (restrictive ones are
@@ -343,7 +343,7 @@ other non-zero filler, FM-145 (low) unknown blocks, FM-146 (medium) second strea
 (medium) > 1 KiB of non-zero data between frames or pages, or any gap that starts like a file,
 FM-148 (medium) private/copyright/original bit changing more than twice, or reserved emphasis,
 FM-154 (info) chained Ogg. FM-149…152 are reserved for the next slice (MP3 ancillary data, LAME
-CRC, risky codecs, exploit configurations). `filia check` shows FM-140…143 in the *bitstream* row
+CRC, risky codecs, exploit configurations). `filia scan FILE` shows FM-140…143 in the *bitstream* row
 (with WAV/AIFF as its types), the rest in *structure*.
 
 **Calibration.** `cargo run --release -p filia-inspect --example audio-stats -- FOLDER > stats.tsv`
@@ -400,7 +400,7 @@ analyser reports those as not decodable.
 
 **Not done in this slice** (the plan's A2–A4 rest): MP3 side info, ancillary data and the
 LAME/Xing tag (FM-149, FM-150), MP3 and ADTS CRC-16, the bandwidth facts and MP3Stego features
-for `filia features`, M4A/ALAC/APAC/E-AC-3 codec configurations (FM-151, FM-152), iTunes privacy
+for `filia dev features`, M4A/ALAC/APAC/E-AC-3 codec configurations (FM-151, FM-152), iTunes privacy
 atoms (`apID`, `ownr`), `METADATA_BLOCK_PICTURE` decoded from Vorbis comments, Matroska audio
 (waits for the EBML walk), walks of AMR/CAF/APE/AU/ASF (coverage `partial` with a reason until
 then), cargo-fuzz targets (a 9,000-file mutation test covers the walks for now), the sandbox wiring of `filia-audio-analyze`.

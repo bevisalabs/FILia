@@ -21,7 +21,7 @@ built into the binary; the sandbox's findings FM-100…114 are defined in FILia'
 | **YARA** | host, static | rule sets you install yourself, run on every file and every file inside it (FM-080) |
 | **Sandbox: Linux VMs** (Linux host) | sandbox | opens archives, PDFs, photos, videos and audio with the real programs (unzip, 7-Zip, bsdtar, unrar, ffmpeg, ImageMagick, ExifTool, poppler, VLC, browsers, …) in a fresh, jailed KVM VM per program (network only into a fake sink VM) and reports what harmless files of the type never cause: files changed, programs started, network use, crashes, kernel faults (FM-100…114) |
 | **Sandbox: Android guest** (experimental) | sandbox | a stock Android phone (Cuttlefish) opens the file too and reports what deviates from its baseline (FM-114) |
-| **Watermark decoders** (optional bundle) | sandbox VM, started by hand | open decoders you bundle yourself (TrustMark, invisible-watermark, Video Seal, Stable Signature) as the `watermark` tool of the VM scripts; not yet part of a scan or `filia check` |
+| **Watermark decoders** (optional bundle) | sandbox VM, started by hand | open decoders you bundle yourself (TrustMark, invisible-watermark, Video Seal, Stable Signature) as the `watermark` tool of the VM scripts; not yet part of a scan or `filia scan FILE` |
 | **Steganalysis model M6** (opt-in, experimental) | sandbox VM, started by hand | FILia's own JPEG model as a local bundle entry, the `steganalysis` tool (one photo, or a folder with `stego-batch.sh`): raw, uncalibrated scores and a heatmap; no finding, never part of a scan |
 | **Audio sample analysis** (prototype) | separate program, started by hand | `filia-audio-analyze` (crate `filia-audio`) decodes the samples: LSB statistics, ultrasonic beacons, infrasound, echo hiding, DeepSound header and file table, spectrogram. Not linked into `filia` and **not yet in the sandbox image** |
 
@@ -30,7 +30,7 @@ Details per layer: [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md) (static 
 and [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md) (sandbox), [docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md)
 (watermarks, steganalysis, decoded pixels and samples).
 
-`filia check FILE` runs one file through every layer a scan runs (all but the three started by
+`filia scan FILE` runs one file through every layer a scan runs (all but the three started by
 hand) and shows one row per engine, comparable to an online multi-scanner but entirely on your
 machine. As a side function FILia also finds
 [duplicate files and folders](#duplicate-files-and-folders).
@@ -63,8 +63,9 @@ only: FILia changes none of your files and sends nothing anywhere.
 the newest features are on `dev` until the next release), then:
 
 ```sh
-filia check ~/Downloads/some-photo.jpg     # one file through every engine, one row each
-filia scan ~/Pictures --serve              # a folder: duplicates; the result opens in your browser
+filia scan ~/Downloads/some-photo.jpg      # one file through every engine, one row each
+filia scan ~/Pictures --serve              # a folder: every static check and the duplicates, in your browser
+filia index ~/Pictures                     # only the checksums and duplicates (fast, no analysis)
 filia config init && filia scan            # the full analysis profile (asks 4 questions)
 ```
 
@@ -76,19 +77,19 @@ the machine that builds the guest images (about 10 minutes):
 ```sh
 git clone --recurse-submodules https://github.com/bevisalabs/FILia.git && cd FILia
 cargo build --release && sudo install -m755 target/release/filia /usr/local/bin/   # Rust + gcc
-sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" --role both --user "$USER"   # dry run: read it, then add --apply; log in anew
+sudo "$(filia bundle scripts)/vm/setup-analysis-host.sh" --role both --user "$USER"   # dry run: read it, then add --apply; log in anew
 filia config init --yes                       # ./filia.toml: the analysis profile, [sandbox] engine = "vm"
-filia sandbox build --source . --out ~/bundles  # online: builds the guest images (Docker)
-filia sandbox install ~/bundles/filia-sandbox-vm-0.2.0.tar
-filia sandbox baseline                        # what harmless files look like (15–30 min)
-filia sandbox check                           # host, image, baseline: "Phase 5: ready"
-filia sandbox open some.zip photo.jpg doc.pdf
+filia bundle prepare --source . --out ~/bundles   # online: the guest images (Docker) and what else the setup selects
+filia bundle install ~/bundles/filia-bundle-0.2.0.tar   # checked, read-only; learns the baseline (15–30 min)
+filia bundle check                            # host, image, baseline: "Phase 5: ready"
+filia scan some.zip                           # one file: every engine, the VM sandbox included
+filia scan ~/Downloads                        # a folder: the static checks, then phase 5
 ```
 
 (Run the `filia` commands in the folder with that `filia.toml`, or pass `-c` to it.)
 
-The analysis host itself can stay offline: release binary or source bundle, then install,
-baseline, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
+The analysis host itself can stay offline: release binary or source bundle, then
+`filia bundle install`, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
 [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)).
 
 **3. Experimental extras: help us test them.**
@@ -97,7 +98,7 @@ baseline, scan ([docs/SANDBOX.md](docs/SANDBOX.md#the-vm-sandbox-engine-vm),
   `--set 'sandbox.guests=["linux","android"]'`; it has run end to end through `filia` on one nested test host (23 Dec 2026).
   Reports of either outcome are very welcome.
 * **Models and watermark decoders**: third-party detectors you fetch yourself with
-  `filia models bundle` and install offline
+  `filia bundle prepare` and install offline with `filia bundle install`
   ([below](#third-party-models-and-yara-rule-sets-optional),
   [watermark quick start](docs/SANDBOX.md#quick-start-watermark-detectors)); FILia's own M6 JPEG
   steganalysis model can be tried opt-in in the sandbox VM
@@ -175,7 +176,7 @@ steganography research, model plan in filia-detect-train `docs/PLAN.md` (M1–M8
 **Across everything:** a corpus of at least 100,000 clean real files per type, from sources
 outside the training data and including versions that went through the platforms (WhatsApp,
 Instagram, TikTok, Telegram, Signal), is needed before **any** model can prove its false-alarm
-rate; `filia features` (exporting FILia's signals for training) is needed before M3, M7 and M8;
+rate; `filia dev features` (exporting FILia's signals for training) is needed before M3, M7 and M8;
 M6 starts from ImageNet-pretrained weights, which is listed as an open point for a hosted service
 in [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md).
 
@@ -217,13 +218,28 @@ checksums) and `SRCINFO`, ready for the AUR as `filia-bin`
 
 ## Usage
 
+**Three jobs, three commands** (owner decision, 26 Dec 2026): checksums → `filia index`;
+analysis → `filia scan`; preparing and installing a machine → `filia bundle`. **What a scan
+analyses is defined by the setup** (the profile in `filia.toml`: `[inspect]`, `[sandbox]`,
+`[bundle]`), not by the command: the same `filia scan` checks one file or a whole tree.
+
+| Command | What it does |
+|---|---|
+| `filia index PATH…` | checksums: every file's path, size, time and hashes, and the duplicates, into a result file; no content analysis (fast) |
+| `filia scan PATH…` | everything the setup selects (without a setup: every static check, no sandbox), plus the index, in one result file; one file: a table with one row per engine |
+| `filia bundle prepare` | online: one installation bundle with exactly what the setup selects (sandbox sub-bundles, watermark runtime, models, YARA rule sets) |
+| `filia bundle install BUNDLE` | offline: checks every hash, installs everything read-only, learns the baselines, activates Android |
+| `filia bundle check` | whether this machine can run what the setup selects |
+| `filia config init\|show\|check`, `filia serve`, `filia export`, `filia rules` | the setup, the result in the browser, exports, the rules |
+
 **Quick start**
 
 ```sh
 filia                            # how to start
-filia check suspicious.jpg       # one file through every engine: names, structure, YARA, sandbox
-filia inspect ~/Downloads        # the checks on a folder, findings printed to the terminal
-filia config init                # set up a scan once: 4 questions, Enter takes the suggestions
+filia scan suspicious.jpg        # one file through every engine: names, structure, YARA, sandbox (if set up)
+filia scan ~/Downloads           # a folder: every static check, the findings and duplicates in one result
+filia index ~/Pictures           # only checksums and duplicates
+filia config init                # the setup, once: 4 questions, Enter takes the suggestions
 filia scan                       # then: runs ./filia.toml (the suggestion: everything, with the sandbox)
 filia scan ~/Downloads --serve   # follow a scan live in the browser
 ```
@@ -236,10 +252,10 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
 1. Which folders should FILia scan? Duplicates are found across all of them.
    One folder per line; an empty line when done.
    Folder [~/Pictures, ~/Videos]:
-2. What should FILia look for?
-   1  duplicates only (fastest; the desktop duplicate finder)
-   2  duplicates, and hidden content in photos, videos, PDFs and archives (archives not unpacked)
-   3  duplicates, and hidden content in every file, archives unpacked
+2. What should `filia scan` look for? (the profile; `filia index` always writes only the checksums)
+   1  duplicates only: checksums, no content analysis (fastest; the desktop duplicate finder)
+   2  static: duplicates, and hidden content in photos, videos, audio, PDFs and archives (archives not unpacked; what `filia scan` does without a setup)
+   3  thorough: duplicates, and hidden content in every file, archives unpacked
    4  analysis machine: every file identified by content, archives unpacked, then archives, PDFs and media opened in single-use KVM VMs (the VM sandbox) (recommended)
    Choice [4]:
 3. Where should the result go? A name alone puts it next to the configuration file.
@@ -249,7 +265,7 @@ Setting up a FILia scan: 4 questions. Enter takes the suggestion in [brackets].
    Live page [y/N]
 
 Wrote filia.toml.
-The sandbox (phase 5) is on, engine "vm": once on this machine install the VM sub-bundles (`filia sandbox install`, bundled online with `filia sandbox build`) and run `filia sandbox baseline`; `filia sandbox check` shows whether it can run. …
+The sandbox (phase 5) is on, engine "vm": prepare the installation bundle once on an online machine (`filia bundle prepare`) and install it here (`filia bundle install BUNDLE`: checked, read-only, baselines learned); `filia bundle check` shows whether everything can run. …
 Next: filia scan   (or filia scan --serve to follow it in the browser)
 ```
 
@@ -271,17 +287,17 @@ enabled = true
 select = "in-scope"        # every archive, PDF and media file in scope; incomplete checks first
 max_time = "8h"            # what was not reached is listed in the result
 engine = "vm"              # FILia's own KVM VMs (no Docker); or "docker"/"podman"
-guests = ["linux"]         # + "android" (x86-64-v3 CPU); install: filia sandbox install
+guests = ["linux"]         # + "android" (x86-64-v3 CPU); install: filia bundle install
 parallel = 0               # VMs at the same time; 0 = as RAM and CPUs allow
 [serve]
 enabled = false
 ```
 
-On a desktop, choose `1` (`--preset duplicates`: the duplicate finder, as without a file), `2`
-or `3`. Without a configuration file `filia scan` keeps the conservative built-in defaults
-(duplicates only). Preparing an analysis machine: `setup-analysis-host.sh` (packages, user,
-KVM, hardening; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)), then `filia sandbox install`,
-`filia sandbox baseline` and `filia sandbox check` (see the sandbox section below).
+On a desktop, choose `1` (`--preset duplicates`: the duplicate finder), `2` (`--preset static`,
+the built-in profile: what `filia scan` does without a file) or `3`. Preparing an analysis
+machine: `setup-analysis-host.sh` (packages, user, KVM, hardening;
+[docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md)), then `filia bundle install` and `filia bundle
+check` (see the sandbox section below).
 
 The suggested folders are the current folder, or, when it is the home folder, the picture and
 video folders there. It writes a short `filia.toml` with these answers; every other setting keeps
@@ -296,6 +312,7 @@ git submodule update --init      # the detection rules (submodule detect/), need
 cargo build --release            # one binary, the web UI is built in; no Node needed
 filia scan ~/Pictures /mnt/backup -o photos.filia
 filia scan ~/Pictures /mnt/backup -o photos.filia --serve   # the same, and live in the browser
+filia index ~/Pictures /mnt/backup -o photos.filia          # checksums and duplicates only
 filia serve photos.filia         # opens the result in your browser (local only)
 filia export photos.filia --html photos.html   # one offline page, opens without a server
 filia export photos.filia --json photos.json --pretty
@@ -307,27 +324,47 @@ or pack the source with every crate on an online machine (`packaging/source-bund
 it there with `cargo build --release --offline --locked`:
 [docs/ANALYSIS-HOST.md section 5.1](docs/ANALYSIS-HOST.md#51-filia-itself-on-the-analysis-host).
 
-The command line takes only what changes from one run to the next: the folders (`PATHS`),
-`-o FILE` (`x.json` or `-` writes JSON instead of a `.filia` file), `--update`/`--rescan`,
-`--rehash`, `--serve`, `--force` and `-q`. Every other setting is a key of the configuration file;
-`--set KEY=VALUE` changes one for a single run:
+The command line takes only what changes from one run to the next and how the result is
+shown: the folders (`PATHS`), `-o FILE` (`x.json` or `-` writes JSON instead of a `.filia`
+file), `--update`/`--rescan`, `--rehash`, `--serve`, `--force`, `-q`, and for `scan` `--json`,
+`--fail-on SEVERITY` and `--min-severity SEVERITY`. What is analysed is a key of the
+configuration file; `--set KEY=VALUE` changes one for a single run:
 
 ```sh
 filia scan ~/Pictures --set scan.min_size=1KiB --set scan.follow_symlinks=true
-filia scan ~/Pictures --set inspect.enabled=true -o photos.filia   # with the anomaly add-on
+filia scan ~/Pictures --set inspect.open_archives=true -o photos.filia   # archives unpacked too
+filia scan ~/Downloads --fail-on high -q        # exit status 1 if a high finding exists
+filia scan ~/Downloads --json > result.json     # the whole result as JSON
 ```
+
+**Old command names** (deprecated 26 Dec 2026, removed in FILia 0.3.0): they still work, are
+hidden from the help, print which new command to use, and then do what they did.
+
+| Old | New |
+|---|---|
+| `filia inspect PATH…` | `filia scan PATH…` (static checks on by default; with a setup: its `[inspect]`) |
+| `filia check FILE [--no-sandbox]` | `filia scan FILE` (the sandbox as the setup says) |
+| `filia scan` with a duplicates-only setup or `--set inspect.enabled=false` | unchanged; or `filia index` |
+| `filia sandbox build` | `filia bundle prepare` |
+| `filia sandbox install`, `activate`, `baseline` | `filia bundle install` (installs, learns the baselines, activates Android; after a reboot the first scan that needs Android activates it) |
+| `filia sandbox check` | `filia bundle check` |
+| `filia sandbox open FILE…`, `filia sandbox run RESULT` | `filia scan FILE` / `filia scan --update RESULT` with `[sandbox] enabled = true` |
+| `filia sandbox scripts`, `clean` | `filia bundle scripts`, `filia bundle clean` |
+| `filia models list`, `bundle`, `install` | `filia bundle list`, `filia bundle prepare`, `filia bundle install` |
+| `filia bench`, `filia features` | `filia dev bench`, `filia dev features` (developer tools, hidden) |
 
 ### Checking one file with every engine
 
 ```sh
-filia check suspicious.jpg                  # one row per engine, the findings, the verdict
-filia check suspicious.jpg --json -o r.filia  # the whole result as JSON; keep it as a .filia
-filia check suspicious.jpg --serve          # the same in the browser, live; more files can be checked there
+filia scan suspicious.jpg                   # one row per engine, the findings, the verdict
+filia scan suspicious.jpg --json -o r.filia # the whole result as JSON; keep it as a .filia
+filia scan suspicious.jpg --serve           # the same in the browser, live; more files can be checked there
 ```
 
 One file goes through the whole investigation tree: name checks, content type and structure,
-bitstream checks, YARA (if you installed rule sets), and the sandbox with every program for its
-type (if it can run here; `--no-sandbox` leaves it out). The result has one row per engine, and an
+bitstream checks, YARA (if you installed rule sets), and, if the setup has `[sandbox] enabled =
+true`, the sandbox with every program for its type (a sandbox the setup asks for that cannot run
+here is shown as such and makes the exit status 1, as in a scan of a folder). The result has one row per engine, and an
 engine that did not run says why (*not installed*, *not available*, *off*, *not for this type*,
 *planned*): only an engine that ran and found nothing counts as clean, and a quiet sandbox never
 lowers a static finding. The result is a normal `.filia` file with one file.
@@ -369,21 +406,19 @@ level (fully, partly with the reasons, by name only, not readable), in the JSON 
 [docs/ANOMALY-SCANNING.md](docs/ANOMALY-SCANNING.md), rule format: [docs/RULES.md](docs/RULES.md).
 
 ```sh
-filia scan ~/Pictures --set inspect.enabled=true -o photos.filia   # duplicates + anomalies;
+filia scan ~/Pictures -o photos.filia             # duplicates + anomalies;
                                   # Findings page in serve ("show bytes": the matched script, its hex)
-filia inspect ~/Pictures                          # anomalies only, printed to the terminal
-filia inspect ~/Pictures --min medium --fail-on high   # exit code 1 if a high finding exists
-filia inspect ~/Pictures --json                   # one JSON line per file with findings
-filia inspect ~/Downloads --set inspect.open_archives=true --set inspect.time_limit=15m
-filia bench ~/Pictures                            # the fastest thread settings for this machine
+filia scan ~/Pictures --min-severity low --fail-on high   # list down to low; exit code 1 if a high finding exists
+filia scan ~/Downloads --set inspect.open_archives=true --set inspect.time_limit=15m
+filia dev bench ~/Pictures                        # the fastest thread settings for this machine
 filia rules list                                  # list the bundled rules
 filia rules test detect/                          # run the FILia-detect test cases
 ```
 
-`inspect`, `bench`, `rules` and the scan read the same `[inspect]` and `[performance]` tables
-(from `-c`, `./filia.toml` or `--set`), so `filia inspect` and a scan with
-`inspect.enabled = true` check the same way. `inspect.scope = "all"` checks every file by
-content, not only photos, videos, PDFs and archives.
+`scan`, `rules` and `dev bench` read the same `[inspect]` and `[performance]` tables (from `-c`,
+`./filia.toml` or `--set`). `inspect.enabled = false` turns the static checks off (what `filia
+index` always does); `inspect.scope = "all"` checks every file by content, not only photos,
+videos, PDFs and archives.
 
 The rules come from the separate repository
 [FILia-detect](https://github.com/bevisalabs/FILia-detect) (submodule `detect/`) and are built into
@@ -394,39 +429,47 @@ a checkout replaces the bundled ruleset of the same name. Details: [docs/RULES.m
 
 FILia ships no third-party models or rule sets, so their licences stay between you and their
 authors, and it never downloads anything while it scans. You fetch them yourself, once, on a
-machine with internet access, and copy the bundle to the scanning machine:
+machine with internet access, as part of the installation bundle, and copy it to the scanning
+machine:
 
 ```sh
-filia models list                                  # what FILia can use, and what is installed
-filia models bundle --out filia-models.tar         # online: shows each licence, asks to accept
-                                                   # it, downloads from the original source and
-                                                   # checks the SHA-256
-filia models install filia-models.tar              # offline: checks every file again, installs
+filia bundle list                                  # what FILia can use, and what is installed
+filia bundle prepare --out DIR                     # online: what the setup selects (below); shows
+                                                   # each licence, asks to accept it, downloads from
+                                                   # the original source and checks the SHA-256
+filia bundle install DIR/filia-bundle-V.tar        # offline: checks every file again, installs
 ```
 
-Or skip the install: `inspect.models = "filia-models.tar"` in the configuration (or
-`--set inspect.models=filia-models.tar` on `scan`, `inspect` and `features`) checks the bundle
-against the manifest and uses it for that run only, from a temporary folder; nothing is
-installed. A folder there is used as another model folder; `inspect.models_manifest` checks a
+Which entries go in comes from the setup: the YARA rule sets of `[inspect.yara]` (the named
+`rulesets`, or every `yara-rules` entry of the manifest), the watermark decoders when the VM
+sandbox has a `watermark` runtime, and `[bundle] models = ["ID", …]`; `--only IDS` and `--types
+TYPES` add more for one run. A model bundle of the old `filia models bundle` can also be used
+without installing: `inspect.models = "filia-models.tar"` in the configuration (or
+`--set inspect.models=filia-models.tar` on `scan` and `dev features`) checks it against the
+manifest and uses it for that run only, from a temporary folder; nothing is installed. A folder there is used as another model folder; `inspect.models_manifest` checks a
 bundle against your own manifest. Both are part of the stored configuration of a result.
 
-`bundle` asks in a terminal which **types** to include (e.g. `watermark-decoder`,
-`steganalysis`, `yara-rules`; each with its number of entries, size and licence classes), then
-asks for each licence; `--types watermark-decoder,steganalysis` chooses without asking. Every
-entry has a licence class: `permissive`, `non-commercial` or `unlicensed`. The last two are
-offered for your own investigation (owner decision, 18 Dec 2026), shown with a warning, and
-must never be used in a paid or hosted service (they are listed in
-[docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md)). `filia models list` shows
-type and class.
-`bundle` takes `--only ID` (repeatable), `--accept-licences IDS|all` for scripts, `--install` to install on the same machine, `--ca-cert FILE` for a
+`bundle prepare` asks for each licence. Every entry has a licence class: `permissive`,
+`non-commercial` or `unlicensed`. The last two are offered for your own investigation (owner
+decision, 18 Dec 2026), shown with a warning, and must never be used in a paid or hosted service
+(they are listed in [docs/HOSTED-SERVICE-LICENCES.md](docs/HOSTED-SERVICE-LICENCES.md)).
+`filia bundle list` shows type (e.g. `watermark-decoder`, `steganalysis`, `yara-rules`) and
+class. `bundle prepare` takes `--accept-licences IDS|all` for scripts, `--ca-cert FILE` for a
 company proxy, and `--from-file ID=PATH` for a file you downloaded yourself (gated sources).
 An entry of your own manifest may name a file next to the manifest instead of a URL
-(`url = "file:model.onnx"`; `filia models fill MANIFEST` writes its `sha256` and `bytes`): it is
+(`url = "file:model.onnx"`; `filia bundle fill MANIFEST` writes its `sha256` and `bytes`): it is
 bundled without network, checked the same way.
-`--manifest FILE` uses your own list instead of the one built into FILia (same format as
-[crates/filia-models/models.toml](crates/filia-models/models.toml)); `install` records it, so
-scans trust only what was checked at install time. Models live in `models` in FILia's data
-folder, or `--models DIR` / `$FILIA_MODELS`.
+`[bundle] manifest = "FILE"` (or `--manifest FILE`) uses your own list instead of the one built
+into FILia (same format as [crates/filia-models/models.toml](crates/filia-models/models.toml));
+`bundle install` needs the same manifest and refuses another, so scans trust only what was
+checked at install time. Models live in `models` in FILia's data folder, or `--models DIR` /
+`$FILIA_MODELS`.
+
+The bundle is one tar, `filia-bundle-V.tar`, with one hash list (`SHA256SUMS`) over its parts
+(the models, `filia-sandbox-vm-V.tar`, `filia-sandbox-android-V.tar`); `prepare` prints the
+SHA-256 of the whole file and writes it to `filia-bundle-V.tar.sha256`, `install` prints it again
+to compare. `install` checks every part before it installs anything: an unknown or unlisted
+member, a missing part or a wrong hash stops it with nothing installed.
 
 Installed YARA rule sets (role `yara-rules`, `.yar` files or a ZIP of them) are run by the
 built-in [yara-x](https://github.com/VirusTotal/yara-x) engine on every inspected file and every
@@ -434,7 +477,7 @@ file inside it; a match is finding FM-080. Without installed rule sets nothing c
 setting is `[inspect.yara]`: `enabled` (default `true`) and `rulesets` (installed ids to use;
 `[]` = every installed one; a named set that is missing or changed stops the scan before it
 starts). The engine is the cargo feature `yara` (on by default). The built-in manifest lists no
-YARA rule set yet; use your own manifest (`--manifest FILE`).
+YARA rule set yet; use your own manifest (`[bundle] manifest`).
 
 #### Quick start: watermark detectors
 
@@ -445,10 +488,13 @@ Diffusion 1.x, 2.x and SDXL, MIT), Meta Video Seal 1.0 (MIT) and the Stable Sign
 Linux analysis host), never on the host:
 
 ```sh
-filia models bundle --types watermark-decoder --out wm.tar   # online; asks for each licence
-filia models install wm.tar                                    # on the analysis host, offline
+filia bundle prepare --skip-sandbox --types watermark-decoder --out DIR   # online; asks for each licence
+filia bundle install DIR/filia-bundle-V.tar                    # on the analysis host, offline
 crates/filia-sandbox/vm/run-one.sh photo.jpg watermark jpg     # one JSON line per detector
 ```
+
+(With `[sandbox] watermark = "onnx"` or `"full"` and the VM sandbox on, `bundle prepare` adds the
+decoders by itself, together with the Linux sub-bundle that carries the runtime.)
 
 A detected watermark is neutral information while only its presence is known; a decoded payload
 is shown with its bits and rated by what it reveals. Details, the image build and the results on
@@ -463,10 +509,10 @@ the template in [models/m6/](models/m6/), and run it in the sandbox VM only when
 
 ```sh
 cp -r models/m6 ~/m6 && cp /path/to/model.onnx ~/m6/        # the template and your model
-filia models fill ~/m6/manifest.toml                         # fills in sha256 and bytes
-filia models bundle --manifest ~/m6/manifest.toml --types steganalysis --out m6.tar
-filia models install m6.tar --manifest ~/m6/manifest.toml    # analysis host, offline
-VERSION=<v> CPUS=2 UIDSLOT=2000 "$(filia sandbox scripts)/vm/stego-batch.sh" ~/Pictures/test /tmp/m6-out
+filia bundle fill ~/m6/manifest.toml                         # fills in sha256 and bytes
+filia bundle prepare --skip-sandbox --manifest ~/m6/manifest.toml --types steganalysis --out m6
+filia bundle install m6/filia-bundle-V.tar --manifest ~/m6/manifest.toml   # analysis host, offline
+VERSION=<v> CPUS=2 UIDSLOT=2000 "$(filia bundle scripts)/vm/stego-batch.sh" ~/Pictures/test /tmp/m6-out
 sort -t, -k12 -g -r /tmp/m6-out/summary.csv | head            # already sorted: highest S_local first
 ```
 
@@ -479,7 +525,7 @@ image build and caveats: [docs/PIXEL-STAGE.md](docs/PIXEL-STAGE.md#test-the-m6-m
 Files are inspected in parallel: `performance.threads` (default: number of CPUs), and
 `performance.split_rules = true` also spreads the rules of one file over the threads, for
 folders where a few large files take most of the time. Every setting finds the same, in the
-same order. `filia bench PATHS [--rounds 3]` times each setting on your files, checks that all
+same order. `filia dev bench PATHS [--rounds 3]` times each setting on your files, checks that all
 agree, and prints the recommended `[performance]` keys.
 
 ### Sandbox (phase 5, optional, after the static scan)
@@ -525,26 +571,30 @@ Once per analysis host (engine `"vm"`; [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOS
 prerequisites and every step):
 
 ```sh
-# online machine, in a clone of FILia: the sub-bundles of the selection (Docker or Podman there)
-filia sandbox build --source . --out ~/bundles        # filia-sandbox-vm-V.tar (+ android)
+# online machine, in a clone of FILia, with the same filia.toml (Docker or Podman there)
+filia bundle prepare --source . --out ~/bundles       # filia-bundle-V.tar: the sub-bundles of the selection (+ models)
 # analysis host, offline
-sudo "$(filia sandbox scripts)/vm/setup-analysis-host.sh" --role analysis   # dry run; then --apply
-filia sandbox install filia-sandbox-vm-V.tar          # checked, read-only
-filia sandbox baseline                                # what each program always does on harmless files
-filia sandbox check                                   # host, bundles, baselines, sink: phase 5 ready?
-filia sandbox activate                                # Android only, after every reboot
+sudo "$(filia bundle scripts)/vm/setup-analysis-host.sh" --role analysis   # dry run; then --apply
+filia bundle install filia-bundle-V.tar               # checked, read-only; Linux baseline learned,
+                                                      # Android activated and its baselines learned
+filia bundle check                                    # host, bundles, baselines, sink: phase 5 ready?
 ```
 
-With containers: `filia sandbox check` (engine, runtimes, image) and `filia sandbox build` (the
-image; the only step that needs the network). If the sandbox cannot run during a scan (no
+Sub-bundles built before go in with `bundle prepare --sub-bundles DIR` (no rebuild), and
+`--skip-sandbox` leaves them out (e.g. a bundle with new models only);
+`bundle install --no-baseline` leaves the baseline for later. Android's templates and snapshot
+live in a RAM folder that is gone after a reboot: the first scan that needs the phone activates
+it again by itself (the same script and checks as `install-android.sh --activate`, said on
+stderr), and `filia bundle check` shows the state. With containers: `filia bundle check`
+(engine, runtimes, image) and `filia bundle prepare` (builds the image on this machine; the only
+step that needs the network). If the sandbox cannot run during a scan (no
 sub-bundle, no engine, no image, no VM runtime), the static result is still written, it says that
 the dynamic check did not run and why (the **Sandbox (phase 5)** card, `sandbox` in the JSON
 report), and the exit status is 1.
 
 ```sh
-filia sandbox open suspicious.zip invoice.rar --fail-on high   # one-off, same [sandbox] settings
-filia sandbox run scan.filia --dry-run      # phase 5 on an earlier result: what it would open
-filia sandbox run scan.filia                # ... and run it, adding the findings to the result
+filia scan suspicious.zip --fail-on high    # one file with the setup's [sandbox] (enabled = true)
+filia scan --update scan.filia -o new.filia # an earlier result again, now with the sandbox of the setup
 ```
 
 ### Watching a scan in the browser: `scan --serve`
@@ -574,7 +624,7 @@ running until it is stopped: use `--serve` on the command line for runs you watc
 
 ```sh
 filia config init                       # asks 4 questions, writes a short ./filia.toml
-filia config init ~/Pictures -o photos.toml          # no questions; --preset analysis|duplicates|inspect|thorough
+filia config init ~/Pictures -o photos.toml          # no questions; --preset analysis|duplicates|static|thorough
 filia config init --full -o all.toml    # every key, commented, with its default
 filia config check photos.toml          # every check that is possible without scanning
 filia config show photos.toml           # the effective configuration, and where it comes from
@@ -583,21 +633,26 @@ filia scan                              # uses ./filia.toml when there is one
 ```
 
 The file is TOML ([docs/filia.example.toml](docs/filia.example.toml) is what `filia config
-init --full` writes). It starts with `version = 1`; every other key is optional. The presets
-change `[inspect]` and `[sandbox]`: `analysis` (the suggestion, see above) reads every file
-identified by content, unpacks archives and runs the sandbox on what is in scope; `duplicates`
-is FILia without a file; `inspect` adds the checks of photos, videos, PDFs and archives without
-unpacking archives; `thorough` checks every file and unpacks archives.
+init --full` writes). It starts with `version = 1`; every other key is optional. The profiles
+(`--preset`) define the layers `filia scan` runs, through `[inspect]` and `[sandbox]`:
+`analysis` (the suggestion, see above) reads every file identified by content, unpacks archives
+and runs the sandbox on what is in scope; `static` is FILia without a file: the checks of photos,
+videos, audio, PDFs and archives without unpacking archives (called `inspect` before 26 Dec
+2026; the old name still works); `thorough` checks every file and unpacks archives;
+`duplicates` writes only checksums and duplicates. `filia config check` warns about a file
+without `inspect.enabled`: before 26 Dec 2026 that meant duplicates only, now it means the static
+checks.
 
 | Table | Keys (default) |
 |---|---|
 | `[scan]` | `paths` (`[]`), `exclude` (`[]`), `exclude_from` (`[]`), `ignore_files` (`true`), `follow_symlinks` (`false`), `min_size` (`0`), `prefix_size` (`"50KiB"`) |
 | `[output]` | `file` (`"filia-report.filia"`), `keep` (`1`, for `--rescan`), `json_pretty` (`false`) |
-| `[inspect]` | `enabled` (`false`), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
-| `[inspect.yara]` | YARA rule sets installed with [`filia models`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
+| `[inspect]` | `enabled` (`true`; `false`: checksums and duplicates only), `scope` (`"media"`, `"content"` or `"all"`), `rules` (`[]`), `models` / `models_manifest` (unset: the installed models), `time_limit` (`"5m"`; `0` = none), `open_archives` (`false`), `temp_limit` (`"64GiB"`: temporary disk space per file while unpacking; `0` = none) |
+| `[inspect.yara]` | YARA rule sets installed with [`filia bundle install`](#third-party-models-and-yara-rule-sets-optional): `enabled` (`true`), `rulesets` (`[]` = every installed one) |
 | `[sandbox]` | phase 5, see [below](#sandbox-phase-5-optional-after-the-static-scan): `enabled` (`false`), `select` (`"suspicious"`, `"containers"`, `"in-scope"` or `"all"`), `min_severity` (`"medium"`), `also_rules` (`[]`), `also_signals` (archives and incomplete checks), `max_time` (`0` = no limit), `engine` (`"auto"`; `"vm"` for the VM sandbox), `runtime` (`"auto"`), `allow_shared_kernel` (`false`), `memory` (`"2g"`), `disk` (`"20GiB"`), `tools` (`[]`), `timeout` (`"5m"`), `parallel` (`0`), `guests` (`["linux"]`), `watermark` (`"off"`), `vm_version` (`""`: the newest installed), `vm_scripts` (`""`: built in) |
 | `[serve]` | the live page of `scan --serve`: `enabled` (`false`), `bind` (`"127.0.0.1"`, loopback only), `port` (`0` = any free port), `open` (`true`: open the browser); the single-file check: `check_dir` (`""` = `filia-check` in the system's temporary folder), `check_keep` (`false`), `check_reserve` (`"1GiB"`) |
 | `[performance]` | `threads` (`0` = number of CPUs), `split_rules` (`false`) |
+| `[bundle]` | what `filia bundle prepare` adds besides what `[inspect]` and `[sandbox]` select: `models` (`[]`, manifest ids), `manifest` (`""`: the one built into FILia); not part of the result hash |
 
 Sizes are bytes or `"4KiB"`, `"1M"` (binary units); durations are seconds or `"90s"`, `"5m"`,
 `"1h"`. Relative paths are resolved against the file's folder, and `~/` is expanded. The tables

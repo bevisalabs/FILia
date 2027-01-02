@@ -142,11 +142,11 @@ pub fn yara_problems(c: &filia_config::Config) -> Vec<String> {
                 format!("inspect.yara.rulesets: {id} is not a YARA rule set (role {})", e.role)
             }
             Some(_) => format!(
-                "inspect.yara.rulesets: {id} changed since it was installed in {} (install it again with `filia models install`)",
+                "inspect.yara.rulesets: {id} changed since it was installed in {} (install it again with `filia bundle install`)",
                 dir.root.display()
             ),
             None => format!(
-                "inspect.yara.rulesets: {id} is not installed in {} (see `filia models list`)",
+                "inspect.yara.rulesets: {id} is not installed in {} (see `filia bundle list`)",
                 dir.root.display()
             ),
         })
@@ -167,7 +167,7 @@ fn attach_given(
         let dir = filia_models::ModelDir::new(p);
         if dir.installed().models.is_empty() {
             bail!(
-                "inspect.models: {} holds no installed models (install a bundle there with `filia models install --models {}`)",
+                "inspect.models: {} holds no installed models (install a bundle there with `filia bundle install --models {}`)",
                 p.display(),
                 p.display()
             );
@@ -477,7 +477,7 @@ pub fn rules(a: RulesArgs) -> Result<()> {
 }
 
 /// The findings of a scan with `inspect.enabled`, before the read issues.
-pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
+pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>, min: Severity) {
     let Some(i) = &r.inspection else { return };
     let count = |s: Severity| i.findings.iter().filter(|f| f.severity == s).count();
     eprintln!();
@@ -516,11 +516,7 @@ pub fn print_findings(r: &ScanReport, out: Option<&PathBuf>) {
             .find(|x| x.id == id)
             .map_or_else(|| id.to_string(), |x| x.title.clone())
     };
-    let serious: Vec<_> = i
-        .findings
-        .iter()
-        .filter(|f| f.severity >= Severity::Medium)
-        .collect();
+    let serious: Vec<_> = i.findings.iter().filter(|f| f.severity >= min).collect();
     for f in serious.iter().take(8) {
         eprintln!(
             "  {} {}: {}",

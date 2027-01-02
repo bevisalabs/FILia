@@ -383,7 +383,7 @@ fn bundle_and_install_a_local_model_from_the_m6_template() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("model.onnx"));
     std::fs::write(m6.join("model.onnx"), b"not really an onnx file").unwrap();
     let out = ok(&filia(&models)
-        .args(["models", "fill"])
+        .args(["bundle", "fill"])
         .arg(&manifest)
         .output()
         .unwrap());
@@ -457,5 +457,167 @@ fn bundle_and_install_a_local_model_from_the_m6_template() {
         .output()
         .unwrap();
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("filia models fill"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("filia bundle fill"));
+}
+
+/// `filia bundle prepare` (online) and `filia bundle install` (offline) for the setup: the
+/// static profile selects every YARA rule set of the manifest; one bundle, one hash list.
+#[test]
+fn bundle_prepare_and_install_what_the_setup_selects() {
+    let dir = tempfile::tempdir().unwrap();
+    let rule = RULE.as_bytes().to_vec();
+    let (sha, n) = filia_models::sha256_of(&mut rule.as_slice()).unwrap();
+    let base = serve(vec![
+        ("/sets/test.yar", rule),
+        ("/LICENSE", b"MIT licence text".to_vec()),
+    ]);
+    let manifest = dir.path().join("models.toml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "[[model]]\nid = \"test-rules\"\nrole = \"yara-rules\"\nurl = \"{base}/sets/test.yar\"\nsha256 = \"{sha}\"\nbytes = {n}\nlicence = \"MIT\"\nlicence_url = \"{base}/LICENSE\"\n\n[[model]]\nid = \"other\"\nrole = \"trustmark\"\ncategory = \"watermark-decoder\"\nurl = \"{base}/nothing.onnx\"\nsha256 = \"{sha}\"\nbytes = {n}\nlicence = \"MIT\"\nlicence_url = \"{base}/LICENSE\"\n"
+        ),
+    )
+    .unwrap();
+    let online = dir.path().join("online-models");
+    let out = dir.path().join("out");
+    let prepare = |extra: &[&str]| {
+        filia(&online)
+            .current_dir(dir.path())
+            .args([
+                "bundle",
+                "prepare",
+                "--no-config",
+                "--version",
+                "t1",
+                "--manifest",
+            ])
+            .arg(&manifest)
+            .arg("--out")
+            .arg(&out)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    if !cfg!(feature = "download") {
+        // the offline build has no network client: prepare says so
+        let o = prepare(&["--accept-licences", "all"]);
+        assert!(!o.status.success());
+        return;
+    }
+    let out_text = ok(&prepare(&["--accept-licences", "all"]));
+    // the setup selects the YARA rule set, not the watermark decoder (sandbox off)
+    assert!(
+        out_text.contains("test-rules") && out_text.contains("inspect.yara"),
+        "{out_text}"
+    );
+    assert!(!out_text.contains("\nother "), "{out_text}");
+    let tar = out.join("filia-bundle-t1.tar");
+    assert!(tar.is_file(), "{out_text}");
+    let sha_line = std::fs::read_to_string(out.join("filia-bundle-t1.tar.sha256")).unwrap();
+    let (whole, _) = filia_models::sha256_file(&tar).unwrap();
+    assert!(sha_line.starts_with(&whole), "{sha_line}");
+    assert!(out_text.contains(&whole), "{out_text}");
+    // no work folder left behind
+    let left: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    // never replaced silently
+    let o = prepare(&["--accept-licences", "all"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
+
+    // the offline machine (its own data folder and model folder)
+    let home = dir.path().join("home");
+    let offline = dir.path().join("offline-models");
+    let install = |t: &Path, extra: &[&str]| {
+        filia(&offline)
+            .env("FILIA_HOME", &home)
+            .current_dir(dir.path())
+            .args(["bundle", "install", "--no-config"])
+            .arg(t)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    // prepared with a manifest of your own: install needs the same one
+    let o = install(&tar, &[]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("a manifest of your own"), "{err}");
+    assert!(!offline.exists(), "nothing installed");
+    let other = dir.path().join("other.toml");
+    std::fs::write(&other, "# another list\n").unwrap();
+    let o = install(&tar, &["--manifest", other.to_str().unwrap()]);
+    assert!(!o.status.success());
+
+    // a damaged bundle: nothing installed
+    let mut bytes = std::fs::read(&tar).unwrap();
+    let at = bytes
+        .windows(22)
+        .position(|w| w == b"FILIA-YARA-TEST-MARKER")
+        .unwrap();
+    bytes[at] = b'X';
+    let bad = dir.path().join("bad.tar");
+    std::fs::write(&bad, &bytes).unwrap();
+    let o = install(&bad, &["--manifest", manifest.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("differs from") && err.contains("nothing was installed"),
+        "{err}"
+    );
+    assert!(!offline.join("test-rules").exists());
+
+    let text = ok(&install(&tar, &["--manifest", manifest.to_str().unwrap()]));
+    assert!(text.contains(&whole), "{text}");
+    assert!(text.contains("installed test-rules"), "{text}");
+    assert!(offline.join("test-rules/LICENCE.txt").is_file());
+    // and the work folder in the data folder is gone
+    let left: Vec<_> = std::fs::read_dir(&home).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // `filia scan` (no setup: the static profile) uses the installed rule set
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let mut jpg = b"\xFF\xD8\xFF\xFE\x00\x20FILIA-YARA-TEST-MARKER in a comment".to_vec();
+    jpg.extend_from_slice(b"\xFF\xD9");
+    std::fs::write(photos.join("a.jpg"), &jpg).unwrap();
+    let report = dir.path().join("r.json");
+    let o = filia(&offline)
+        .current_dir(dir.path())
+        .args(["scan", "--no-config", "-q", "-o"])
+        .arg(&report)
+        .arg(&photos)
+        .output()
+        .unwrap();
+    ok(&o);
+    if cfg!(feature = "yara") {
+        let r: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert!(
+            r["inspection"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule"] == "FM-080"),
+            "{r}"
+        );
+    }
+    // bundle check: the rule set is installed
+    let o = filia(&offline)
+        .current_dir(dir.path())
+        .args(["bundle", "check", "--no-config", "--set"])
+        .arg(format!("bundle.manifest={}", toml_path(&manifest)))
+        .output()
+        .unwrap();
+    let text = ok(&o);
+    assert!(
+        text.lines()
+            .any(|l| l.contains("test-rules") && l.contains("installed")),
+        "{text}"
+    );
 }

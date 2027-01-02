@@ -41,3 +41,44 @@ pub fn runner(_: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
 
 /// Nothing to clean up: no sandbox containers outside Linux.
 pub fn remove_containers_on_interrupt() {}
+
+/// `filia bundle` outside Linux: the sandbox parts need Linux.
+pub fn prepare_sub_bundles(
+    _: &filia_config::Sandbox,
+    _: Option<&std::path::Path>,
+    _: &std::path::Path,
+    _: &str,
+) -> Result<Vec<std::path::PathBuf>> {
+    bail!("{LINUX_ONLY}")
+}
+
+pub fn sub_bundle_name(guest: &str, version: &str) -> String {
+    let head = if guest == "android" { "android" } else { "vm" };
+    format!("filia-sandbox-{head}-{version}.tar")
+}
+
+pub fn install_sub_bundle(
+    _: &filia_config::Sandbox,
+    _: &std::path::Path,
+    _: bool,
+    _: bool,
+) -> Result<()> {
+    bail!("{LINUX_ONLY}")
+}
+
+pub fn learn_baseline(_: &filia_config::Sandbox, _: u32) -> Result<()> {
+    bail!("{LINUX_ONLY}")
+}
+
+pub fn check_ready(_: &filia_config::Sandbox) -> Result<bool> {
+    println!("Sandbox:  {LINUX_ONLY}");
+    Ok(false)
+}
+
+pub fn scripts_folder(_: &filia_config::Sandbox) -> Result<std::path::PathBuf> {
+    bail!("{LINUX_ONLY}")
+}
+
+pub fn clean(_: &filia_config::Sandbox) -> Result<()> {
+    bail!("{LINUX_ONLY}")
+}
