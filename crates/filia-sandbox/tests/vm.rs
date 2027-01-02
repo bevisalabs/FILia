@@ -97,13 +97,8 @@ fn netprobe_uses_the_network() {
     );
 }
 
-#[test]
-fn a_hostile_name_reaches_no_shell() {
-    let Some(o) = options(&["bsdtar"], None) else {
-        return;
-    };
-    let t = tempfile::tempdir().unwrap();
-    // a tar with one harmless member; the name would run commands in any shell that saw it
+/// A tar with one harmless member.
+fn small_tar() -> Vec<u8> {
     let mut tar = Vec::new();
     let mut h = [0u8; 512];
     h[..5].copy_from_slice(b"a.txt");
@@ -123,6 +118,34 @@ fn a_hostile_name_reaches_no_shell() {
     data[..4].copy_from_slice(b"hi!\n");
     tar.extend_from_slice(&data);
     tar.extend_from_slice(&[0u8; 1024]);
+    tar
+}
+
+#[test]
+fn a_read_only_sample_is_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(o) = options(&["bsdtar"], None) else {
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    // evidence is often 0444; the padded copy must be writable for the run's own script
+    let f = sample(t.path(), "evidence.tar", &small_tar());
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let r = vm::open(&f, &o).unwrap();
+    assert_eq!(r.runs.len(), 1, "{r:#?}");
+    assert!(!rules(&r).contains(&"FM-108"), "{:#?}", r.findings);
+    let mode = std::fs::metadata(&f).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o444, "the sample itself is unchanged");
+}
+
+#[test]
+fn a_hostile_name_reaches_no_shell() {
+    let Some(o) = options(&["bsdtar"], None) else {
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    // the name would run commands in any shell that saw it
+    let tar = small_tar();
     let name = "x; touch PWNED $(touch PWNED2) `touch PWNED3`.tar";
     let f = sample(t.path(), name, &tar);
     let r = vm::open(&f, &o).unwrap();
