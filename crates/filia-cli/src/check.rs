@@ -934,7 +934,15 @@ pub fn scan_file(a: FileRun) -> Result<()> {
         crate::write_json(&mut out, &report, true)?;
     } else if a.json_lines {
         // the path as given, as `inspect --json` printed it
-        crate::inspect::print_json_lines(&report, &[(file.clone(), a.file.clone())])?;
+        // (the report holds the file as the scan resolved it, e.g. a long path where the
+        // argument was a short one on Windows: the checked file is the one of that name)
+        let given: Vec<(PathBuf, PathBuf)> = report
+            .files
+            .iter()
+            .filter(|f| f.path.file_name() == file.file_name())
+            .map(|f| (f.path.clone(), a.file.clone()))
+            .collect();
+        crate::inspect::print_json_lines(&report, &given)?;
     } else {
         print(&report);
         if let Some(o) = &a.output {
