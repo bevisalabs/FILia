@@ -56,8 +56,15 @@ echo "$(wc -l <"$jobs") runs, $PARALLEL at a time ..."
 xargs -P "$PARALLEL" -L 1 sh -c '
   # uid slots 100..999 (vmlib.sh): 100 + 2n, wrapping; PARALLEL runs never meet in one
   slot=$((100 + 2 * ($0 % 450)))
-  UIDSLOT=$slot ITEMS_TO="'"$BL"'/runs/$1-$2-$0.items" "'"$HERE"'/run-one.sh" "$3" "$1" "$2" \
-    >"'"$BL"'/runs/$1-$2-$0.log" 2>&1 || echo "run $0 ($1 on $2) failed" >&2
+  out="'"$BL"'/runs/$1-$2-$0"
+  # a run that did not finish (a VM that hung at boot, a full host) saw only part of what the
+  # program does: once more, or its type is left with half a baseline
+  for try in 1 2; do
+    rm -f "$out.items"
+    UIDSLOT=$slot ITEMS_TO="$out.items" "'"$HERE"'/run-one.sh" "$3" "$1" "$2" >"$out.log" 2>&1 || { [ $try = 1 ] || echo "run $0 ($1 on $2) failed" >&2; continue; }
+    grep -q "^run-incomplete" "$out.items" || break
+    [ $try = 1 ] && echo "run $0 ($1 on $2) incomplete: once more" >&2 || echo "run $0 ($1 on $2) incomplete twice: see $out.log" >&2
+  done
 ' <"$jobs"
 
 for f in "$BL"/runs/*.items; do

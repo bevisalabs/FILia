@@ -67,16 +67,35 @@ timeout -s KILL 120 /bin/sh "$T/walk.sh" >"$T/raw" 2>/dev/null || RC=$?
 # classify (paths relative to /, without the /upper prefix)
 : >"$OUT"
 awk -F'\t' -v type="$TYPE" '
+  # Names that programs of the image make up at random, each by its own fixed pattern and only in
+  # the folder where that program puts it (the same function in trace-report.sh and
+  # scratch-report.sh; a test compares them). First, before the rules for numbers and hex cut a
+  # random name into pieces. What stays visible: the folder, the fixed part and the extension.
+  function made_up(p) {
+    # mktemp in open-one: the link the viewers get; Chromium: "download" of what it cannot show
+    gsub(/filia-open\.[A-Za-z0-9]{6}/, "filia-open.X", p)
+    gsub(/org\.chromium\.Chromium\.[A-Za-z0-9]{6}/, "org.chromium.Chromium.X", p)
+    # Firefox: eight characters of base64url, the extension of the file, ".part" while it loads
+    if (p ~ /^\/?home\/sandbox\/Downloads\/[A-Za-z0-9_-]{8}\.[a-z0-9]+(\.part)?$/)
+      sub(/\/[A-Za-z0-9_-]{8}\./, "/X.", p)
+    # KDE: the local socket of a program for its helper processes
+    gsub(/\/xdg-run\/gwenview[A-Za-z]{5,6}/, "/xdg-run/gwenviewX", p)
+    # the number of an open file (GLib and KDE save through /proc/self/fd/N); 0 to 2 are fixed
+    gsub(/\/proc\/self\/fd\/([3-9]|[0-9][0-9]+)/, "/proc/self/fd/#", p)
+    return p
+  }
   function rel(p) {          # relative to /, known variable parts normalised (as trace-report.sh)
     sub(/^\/upper\/?/, "", p)
     if (p ~ /^home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p   # never in canaries
+    p = made_up(p)
     gsub(/\/proc\/[0-9]+\//, "/proc/#/", p)
     gsub(/\.[A-Za-z0-9]{6}(\.|\/|$)/, ".XXXXXX&", p); gsub(/\.XXXXXX\.[A-Za-z0-9]{6}/, ".XXXXXX", p)
     gsub(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, "#uuid", p)
+    own = (p ~ /^tmp\// || p ~ /^home\/sandbox\/\.(cache|local\/share)\//)      # random names
+    if (own) gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
     gsub(/[0-9a-f]{8,}/, "#hex", p)
     gsub(/(^|[^0-9])[0-9]{4,}/, "&#", p); gsub(/[0-9]{4,}#/, "#", p)
-    if (p ~ /^tmp\// || p ~ /^home\/sandbox\/\.(cache|local\/share)\//) {      # random names
-      gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
+    if (own) {
       gsub(/[a-z]+[A-Z][A-Za-z]*[a-z][A-Za-z]*/, "X", p)
     }
     return p
@@ -98,10 +117,13 @@ awk -F'\t' -v type="$TYPE" '
     if (raw ~ /^tmp\//) { print "fs-tmp " p; next }
     print "fs-write " p
   }
-  $1 == "L" { p = rel($2); t = $3; gsub(/[0-9]{4,}/, "#", t); gsub(/\+[0-9]+/, "+#", t); if ($2 !~ /^\/upper\/sandbox\/out\//) print "fs-link " p " -> " t }
+  $1 == "L" { p = rel($2); t = made_up($3); if ($2 ~ /\/SingletonLock$/) sub(/-[0-9]+$/, "-#", t); gsub(/[0-9]{4,}/, "#", t); gsub(/\+[0-9]+/, "+#", t); if ($2 !~ /^\/upper\/sandbox\/out\//) print "fs-link " p " -> " t }
   $1 == "O" { p = rel($2); if (p != "" && p !~ /^sandbox\/out/) print "fs-opaque " p }
   END { if (type != "" && !seen) print "scratch-unreadable no-control-file" }
-' "$T/raw" | sort -u >"$OUT"
+' "$T/raw" >"$T/items"
+# (not piped into sort: a failing awk, e.g. none in the jail where it is a link through /etc, must
+# end this report as unreadable, never as "nothing written")
+sort -u "$T/items" >"$OUT"
 [ "$RC" = 0 ] || echo "scratch-unreadable walk-rc-$RC" >>"$OUT"
 n_out=$(awk -F'\t' '$1 == "E" && $5 ~ /^\/upper\/sandbox\/out\// && $2 !~ /^4[0-7][0-7][0-7][0-7]$/' "$T/raw" | wc -l)
 echo "extraction folder: $n_out entries"

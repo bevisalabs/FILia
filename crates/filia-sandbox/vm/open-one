@@ -43,7 +43,11 @@ thumbnailers() { # every installed thumbnailer for this type, as file managers r
   done
 }
 chromium() { # the page or file as Chromium renders it (Blink, Skia, PDFium, its own decoders)
+  # MediaRouter off: about 5 s after its start Chromium looks for TV sets and speakers to cast to
+  # (SSDP to 239.255.255.250:1900), whatever file it shows. Every file it took longer for (longer
+  # videos, large pictures on a slow host) got a false HIGH from that (2 Jan 2027).
   v chromium 25 /usr/bin/chromium --headless=new --disable-gpu --no-first-run --no-default-browser-check \
+    --disable-features=MediaRouter \
     --user-data-dir=/tmp/chromium-profile --window-size=800,600 --virtual-time-budget=5000 \
     --screenshot="$out/.chromium.png" "$url"
 }

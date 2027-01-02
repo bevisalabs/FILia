@@ -331,6 +331,9 @@ learned from benign files; each run of a new file is compared with it:
 - **new**: items benign files of the type never produced (a request, a process, a crash, a reader).
 - **missing**: what opening benign files of the type always does on the file's own path (readers,
   phase outcomes, its thumbnail) and this file did not: a parser that bailed out.
+- A reader is a process that read or mapped the sample **by name**. Until 2 Jan 2027 memory mapped
+  without a file counted too, for whatever process got some during a phase (`servicemanager`,
+  `netd`, the script's own `wc`): most LOW findings on benign files came from that.
 - **background**: the phone's own connectivity check (`tools/android-background.txt`, exact items
   with their origin), shown but no deviation. Connections carry the server name they asked for
   (TLS SNI, HTTP Host), so the same port to any other server stays new.
