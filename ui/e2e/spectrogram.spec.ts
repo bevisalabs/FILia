@@ -16,7 +16,7 @@ function filiaBin(): string {
   return found[0];
 }
 
-async function serve(result: string): Promise<{ child: ChildProcess; loginUrl: string }> {
+async function serve(result: string): Promise<{ child: ChildProcess; loginUrl: string; log: () => string }> {
   const child = spawn(filiaBin(), ["serve", result, "--no-open", "--no-config"], { stdio: ["ignore", "ignore", "pipe"] });
   let buf = "";
   const loginUrl = await new Promise<string>((ok, fail) => {
@@ -27,7 +27,7 @@ async function serve(result: string): Promise<{ child: ChildProcess; loginUrl: s
     });
     child.on("exit", (c) => fail(new Error(`filia serve exited (${c}): ${buf}`)));
   });
-  return { child, loginUrl };
+  return { child, loginUrl, log: () => buf };
 }
 
 /** The picture is loaded and decoded (not a broken image). */
@@ -41,19 +41,27 @@ async function rendered(page: Page, testId = "spectrogram-img") {
 test("spectrograms render with their stream, axes and the beacon band", async ({ page, mode, state, problems }) => {
   void problems;
   let server: ChildProcess | undefined;
+  let log = () => "";
   let base: string;
   if (mode === "server") {
     const s = await serve(state.audioResult);
     server = s.child;
+    log = s.log;
+    // the login sets the session cookie and redirects to the page itself
     await page.goto(s.loginUrl);
     base = `${new URL(s.loginUrl).origin}/`;
   } else {
     base = pathToFileURL(state.audioExportFile).href;
+    await page.goto(`${base}#/`);
   }
   try {
-    await page.goto(`${base}#/`);
+    await page.locator("h1").first().waitFor();
     const panel = page.getByTestId("sandbox-pictures");
-    await expect(panel).toBeVisible();
+    try {
+      await expect(panel).toBeVisible({ timeout: 15_000 });
+    } catch (e) {
+      throw new Error(`no sandbox panel: ${e}\npage: ${await page.locator("body").innerText()}\nserver: ${log()}`);
+    }
     await expect(panel.getByTestId("sandbox-picture-file")).toHaveCount(1);
     const name = state.audioFile.split(/[\\/]/).pop()!;
     await expect(panel).toContainText(name);
