@@ -116,7 +116,7 @@ That needs Linux with KVM: a spare machine, or a VM with nested KVM for harmless
 **Real malware only on a dedicated bare-metal host.** Plan for about 30 GB of disk and 8 GB of
 RAM. An online machine with Docker builds an installation bundle (`filia bundle prepare`); the
 analysis machine installs it and can stay offline (`filia bundle install`, then `filia bundle
-check`).
+check`). With `--kit` that is one file to carry, with a run script in it: unpack, `./run.sh`.
 
 Step by step: [docs/ANALYSIS-HOST.md](docs/ANALYSIS-HOST.md); the sandbox itself:
 [docs/SANDBOX.md](docs/SANDBOX.md); trying it all on one machine:

@@ -164,7 +164,8 @@ checks that every kept module still resolves. The bundle host needs Docker Hub
 (`filia bundle prepare --source . --out DIR` in a clone runs `bundle.sh` for the selection of
 `[sandbox] guests` and `watermark`, which calls this recipe, and puts the sub-bundles, with the
 models the setup selects, into one `filia-bundle-V.tar` with one hash list; `--sub-bundles DIR`
-takes sub-bundles built before.) Move the file to the analysis host (removable media or a
+takes sub-bundles built before; `--kit` puts the bundle, `filia`, the setup and a run script that
+does sections 3 and 5 into one `filia-kit-V.tar`, see [USAGE.md](USAGE.md).) Move the file to the analysis host (removable media or a
 one-way transfer) and:
 
 ```sh
