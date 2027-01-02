@@ -23,19 +23,32 @@ if ! in_jail; then
   exit 0
 fi
 tr -d '\r' <"$TR" | awk -v out="$OUT" '
+  # The patterns below as strings, without intervals ("{6}", "{8,}"): POSIX awk before 2024
+  # need not know them, and mawk (the default awk of Debian) gets them wrong: "[0-9a-f]{8,}" in
+  # gsub hid single letters ("Downloads" came out as "Downloa#hexs"). rep(s, n): s n times.
+  function rep(s, n,   r) { r = ""; while (n-- > 0) r = r s; return r }
+  function patterns() {
+    R_AN6 = rep("[A-Za-z0-9]", 6); R_AN6P = R_AN6 "[A-Za-z0-9]*"
+    R_B64U8 = rep("[A-Za-z0-9_-]", 8)
+    R_GWEN = "/xdg-run/gwenview" rep("[A-Za-z]", 5) "[A-Za-z]?"
+    R_HEX8P = rep("[0-9a-f]", 8) "[0-9a-f]*"
+    R_UUID = rep("[0-9a-fA-F]", 8) "-" rep("[0-9a-fA-F]", 4) "-" rep("[0-9a-fA-F]", 4) "-" rep("[0-9a-fA-F]", 4) "-" rep("[0-9a-fA-F]", 12)
+    R_DIG4P = rep("[0-9]", 4) "[0-9]*"
+  }
+  BEGIN { patterns() }
   # Names that programs of the image make up at random, each by its own fixed pattern and only in
   # the folder where that program puts it (the same function in trace-report.sh and
   # scratch-report.sh; a test compares them). First, before the rules for numbers and hex cut a
   # random name into pieces. What stays visible: the folder, the fixed part and the extension.
   function made_up(p) {
     # mktemp in open-one: the link the viewers get; Chromium: "download" of what it cannot show
-    gsub(/filia-open\.[A-Za-z0-9]{6}/, "filia-open.X", p)
-    gsub(/org\.chromium\.Chromium\.[A-Za-z0-9]{6}/, "org.chromium.Chromium.X", p)
+    gsub("filia-open\\." R_AN6, "filia-open.X", p)
+    gsub("org\\.chromium\\.Chromium\\." R_AN6, "org.chromium.Chromium.X", p)
     # Firefox: eight characters of base64url, the extension of the file, ".part" while it loads
-    if (p ~ /^\/?home\/sandbox\/Downloads\/[A-Za-z0-9_-]{8}\.[a-z0-9]+(\.part)?$/)
-      sub(/\/[A-Za-z0-9_-]{8}\./, "/X.", p)
+    if (p ~ "^/?home/sandbox/Downloads/" R_B64U8 "\\.[a-z0-9]+(\\.part)?$")
+      sub("/" R_B64U8 "\\.", "/X.", p)
     # KDE: the local socket of a program for its helper processes
-    gsub(/\/xdg-run\/gwenview[A-Za-z]{5,6}/, "/xdg-run/gwenviewX", p)
+    gsub(R_GWEN, "/xdg-run/gwenviewX", p)
     # the number of an open file (GLib and KDE save through /proc/self/fd/N); 0 to 2 are fixed
     gsub(/\/proc\/self\/fd\/([3-9]|[0-9][0-9]+)/, "/proc/self/fd/#", p)
     return p
@@ -44,13 +57,13 @@ tr -d '\r' <"$TR" | awk -v out="$OUT" '
     if (p ~ /^\/home\/sandbox\/(\.bashrc|\.profile|\.ssh|\.config\/autostart)/) return p
     p = made_up(p)
     gsub(/\/proc\/[0-9]+\//, "/proc/#/", p)
-    gsub(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, "#uuid", p)
+    gsub(R_UUID, "#uuid", p)
     # random names, only where programs make them (temp, cache, state folders); the separated
     # ones before the numbers ("-X" for ".ab1234", not ".ab#")
     own = (p ~ /^\/tmp\// || p ~ /^\/home\/sandbox\/\.(cache|local\/share)\//)
-    if (own) gsub(/[-._][A-Za-z0-9]{6,}/, "-X", p)
-    gsub(/[0-9a-f]{8,}/, "#hex", p)
-    gsub(/(^|[^0-9])[0-9]{4,}/, "&#", p); gsub(/[0-9]{4,}#/, "#", p)
+    if (own) gsub("[-._]" R_AN6P, "-X", p)
+    gsub(R_HEX8P, "#hex", p)
+    gsub("(^|[^0-9])" R_DIG4P, "&#", p); gsub(R_DIG4P "#", "#", p)
     if (own) {
       gsub(/[a-z]+[A-Z][A-Za-z]*[a-z][A-Za-z]*/, "X", p)
     }
