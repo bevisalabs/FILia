@@ -67,12 +67,19 @@
 #   FILIA_IMG_CHECKED=1  image hashes already checked by the batch
 #   DEBUG=1            kernel log also on a serial port (debug.log)
 #   KEEP=1             keep the work folder
+#   FILIA_PAR_REPORTS=0  the host reports one after another (default: at the same time)
+#   FILIA_PHASES=FILE  append "phase epoch-seconds" lines, the guest's uptime stamps and the
+#                      FILIA-TOOL lines (timing; vm/timing/bench.sh, phases.py)
+#   FILIA_TRACE_COPY=FILE  also keep the sensor trace there (per-viewer times; harmless files)
 #
 # The jail is vmlib.sh (layers 1-5); inside, the program runs as an
 # unprivileged user under strace. The host never mounts a disk the guest
 # wrote: the results disk is read as a tar stream, the scratch disk is kept
 # for a user-space reader (later).
 set -eu
+# FILIA_PHASES=FILE: append "name epoch-seconds" per phase (timing study, 2 Jan 2027)
+ph() { [ -z "${FILIA_PHASES:-}" ] || echo "$1 $(date +%s.%N)" >>"$FILIA_PHASES"; }
+ph start
 HERE=$(cd "$(dirname "$0")" && pwd)
 SAMPLE=$1; TOOL=$2; TYPE=${3:-bin}
 # TOOL and TYPE go onto the guest's kernel command line: plain names only
@@ -97,6 +104,7 @@ case $WMTYPES in *[!a-z0-9,-]*) echo "WMTYPES: [a-z0-9,-] only" >&2; exit 2 ;; e
 MEM=${MEM:-1024}; TIMEOUT=${TIMEOUT:-300}
 case $MEM$TIMEOUT in *[!0-9]*) echo "MEM, TIMEOUT: numbers" >&2; exit 2 ;; esac
 . "$HERE/vmlib.sh"
+ph vmlib
 # the sample's name may be chosen by an attacker (rule 10): escaped
 [ -f "$SAMPLE" ] || { printf 'not a regular file: %s\n' "$SAMPLE" | cat -v >&2; exit 2; }
 # every file this script makes is the caller's alone unless granted below
@@ -104,6 +112,7 @@ case $MEM$TIMEOUT in *[!0-9]*) echo "MEM, TIMEOUT: numbers" >&2; exit 2 ;; esac
 # launcher's run folder)
 umask 077
 check_image; check_limits
+ph checks
 if [ -z "${UIDSLOT:-}" ] && ! [ -r /dev/kvm -a -w /dev/kvm ]; then
   # /dev/kvm only for the group kvm (0660), the caller not in it: only a VM uid can start a VM
   echo "the caller cannot open /dev/kvm (mode $(stat -c %a /dev/kvm 2>/dev/null)): set UIDSLOT (a VM uid with the group kvm)" >&2; exit 2
@@ -160,6 +169,7 @@ truncate -s 20G "$W/results.raw"
 for f in control trace output debug; do : >"$W/$f.log"; done
 prepare_dir "$W"
 export FILIA_DENY_BPF="$W/deny.bpf"     # the run's parser jails reuse it (jail.sh)
+ph disks
 VMFILES="$W/scratch.ext4 $W/results.raw $W/control.log $W/trace.log $W/output.log $W/debug.log"
 # The models disk (TOOL=watermark or steganalysis): the installed models
 # folder as a read-only ext4 image, made here from the host's folder (the
@@ -235,6 +245,7 @@ if [ "$NET" = 1 ]; then
       WIRE=$POOL/sock/slot$SS.sock
       # this run's VM uid may connect to the slot's socket (taken off at the end)
       if [ -n "${UIDSLOT:-}" ]; then sock_acl "u:$UIDSLOT:rw" "$WIRE"; ACL_SOCK=$WIRE; fi
+      ph sink_ready
       echo "== network: shared sink, slot $SS, run $RUN" ;;
     own)
       SS=0; RUN=boot
@@ -274,6 +285,7 @@ if [ "$NET" = 1 ]; then
       done
       WIRE=$W/sock/slot0.sock
       [ -n "${UIDSLOT:-}" ] && sock_acl "u:$UIDSLOT:rw" "$WIRE"
+      ph sink_ready
       echo "== network: own sink VM" ;;
     *) echo "SINK: shared or own" >&2; exit 2 ;;
   esac
@@ -314,6 +326,7 @@ if [ "$NET" = 1 ]; then
 -object filter-dump,id=d0,netdev=n0,file=/vm/sample.pcap \
 -device $NETDEV,netdev=n0,mac=52:54:00:12:34:56"
 fi
+ph vm_start
 T0=$(date +%s.%N)
 : >"$W/items.slice"
 set +e
@@ -327,6 +340,7 @@ RC=$?
 VM_PID=""
 set -e
 T1=$(date +%s.%N)
+ph vm_end
 # the VM is gone: its files are the caller's again
 # shellcheck disable=SC2086
 [ -n "${UIDSLOT:-}" ] && give_back $VMFILES
@@ -360,6 +374,7 @@ if [ "$NET" = 1 ]; then
   cp "$W/sample.pcap" "$W/net/sample.pcap"
 fi
 
+ph sink_side
 # --- was the run complete? (review A20: an incomplete run is never clean) -----
 : >"$W/items.run"
 ctl=$(tr -d '\r' <"$W/control.log" | grep -a '^FILIA:' | sed 's/^FILIA:\([a-z]*\).*/\1/' | tr '\n' ' ')
@@ -414,6 +429,7 @@ if [ "$TOOL" = audio ]; then
     /usr/bin/python3 -I /audio-report.py /o.log /items /analysis.json
   cat "$W/items.audio" >>"$W/items.run"
 fi
+ph analysis_reports
 echo "== results (tar listing, read in the parser jail)"
 parse_jail --ro-bind "$W/results.raw" /r.tar -- /usr/bin/tar -tvf /r.tar 2>&1 | head -20 | cat -v
 # the audio analysis' spectrograms: raw levels (FSPG, width, height, bytes), never an image;
@@ -441,22 +457,48 @@ fi
 
 # --- what the run did: sensor, scratch disk, network; then the baseline ---------
 : >"$W/items.trace"; : >"$W/items.net"
-if [ "${TRACE:-}" = strace ]; then
-  echo "== trace: strace, $(wc -l <"$W/trace.log") lines (not summarised)"
-else
-  echo "== sensor (trace-report.sh)"
-  "$HERE/trace-report.sh" "$W/trace.log" "$W/items.trace"
-fi
-echo "== written in the VM outside the extraction folder (scratch-report.sh)"
-"$HERE/scratch-report.sh" "$W/scratch.ext4" "$W/items.fs" "$TYPE"
-if [ "$NET" = 1 ]; then
+ph results_listing
+rep_trace() {
+  if [ "${TRACE:-}" = strace ]; then
+    echo "== trace: strace, $(wc -l <"$W/trace.log") lines (not summarised)"
+  else
+    echo "== sensor (trace-report.sh)"
+    "$HERE/trace-report.sh" "$W/trace.log" "$W/items.trace"
+  fi
+}
+rep_fs() {
+  echo "== written in the VM outside the extraction folder (scratch-report.sh)"
+  "$HERE/scratch-report.sh" "$W/scratch.ext4" "$W/items.fs" "$TYPE"
+}
+rep_net() {
+  [ "$NET" = 1 ] || return 0
   echo "== network (net-report.sh: both ends of the wire and the sink's logs)"
   "$HERE/net-report.sh" "$W/net" "$W/items.net" | tee "$W/net/report.txt"
   # an anomaly retires the shared sink (sink-pool.sh maintain recycles it)
   if [ "$SINK" = shared ] && grep -q '^  WIRE:' "$W/net/report.txt"; then
     echo "run $RUN: the two captures differ" >"$POOL/recycle"
   fi
+}
+# The three reports at the same time (each reads only its own input and writes only its own
+# items file, each in its own parser jail; output shown in the usual order): 10.3 s one after
+# another, 5.2 s together on an open run of a JPEG, identical items (report "Scan acceleration",
+# 2 Jan 2027). FILIA_PAR_REPORTS=0: one after another, as before.
+if [ "${FILIA_PAR_REPORTS:-1}" = 1 ]; then
+  rep_trace >"$W/rep.trace" 2>&1 & rp1=$!
+  rep_fs >"$W/rep.fs" 2>&1 & rp2=$!
+  rep_net >"$W/rep.net" 2>&1 & rp3=$!
+  rrc=0; wait $rp1 || rrc=1; wait $rp2 || rrc=1; wait $rp3 || rrc=1
+  cat "$W/rep.trace" "$W/rep.fs" "$W/rep.net"
+  [ "$rrc" = 0 ] || { echo "a report failed" >&2; exit 1; }
+  ph trace_report; ph scratch_report
+else
+  rep_trace
+  ph trace_report
+  rep_fs
+  ph scratch_report
+  rep_net
 fi
+ph net_report
 cat "$W/items.run" "$W/items.trace" "$W/items.fs" "$W/items.net" "$W/items.slice" | sort -u >"$W/items"
 [ -n "${ITEMS_TO:-}" ] && cp "$W/items" "$ITEMS_TO"
 # Never subtracted by a baseline (review A22): what no viewer may do on any
@@ -483,5 +525,13 @@ if [ -n "${RESULT_DIR:-}" ]; then
   mv "$RESULT_DIR/status.part" "$RESULT_DIR/status"
 fi
 [ -n "${DEBUG:-}" ] && { echo "== debug (serial, last 15 lines)"; tail -15 "$W/debug.log" | cat -v; }
+if [ -n "${FILIA_PHASES:-}" ]; then
+  ph end
+  # the guest's own uptime stamps (init: boot, ready, sensor, done) and the viewers' times
+  tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:\(boot\|ready\|sensor\|done\) \([0-9.]*\).*/guest_\1 \2/p' >>"$FILIA_PHASES"
+  # (written in the guest: escaped, cut)
+  grep -a '^FILIA-TOOL ' "$W/output.log" | cut -c1-120 | cat -v | sed 's/^/tool /' >>"$FILIA_PHASES" || true
+  [ -z "${FILIA_TRACE_COPY:-}" ] || cp "$W/trace.log" "$FILIA_TRACE_COPY"
+fi
 [ "${KEEP:-0}" = 1 ] && echo "kept: $W"
 exit 0

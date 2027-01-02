@@ -147,6 +147,9 @@ analyses = {{analyses}}
 # ~/.local/share/filia/scripts/; a FILia source tree's crates/filia-sandbox for development).
 vm_version = ""
 vm_scripts = ""
+# engine "vm", Android: how long each phase of the phone's analysis must be quiet: "standard"
+# (2 checks 1 s apart) or "short" (3 checks 0.25 s apart, about 5 s less per phone run)
+android_quiet = "standard"
 
 [serve]                         # the live page of `filia scan --serve`
 enabled = false                 # true: every scan serves it, as --serve does

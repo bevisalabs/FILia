@@ -65,6 +65,9 @@ pub struct VmOptions {
     pub analyses: Vec<String>,
     /// The installed models folder, for `watermark` and `steganalysis` (run-one.sh `MODELS`).
     pub models: Option<PathBuf>,
+    /// `[sandbox] android_quiet = "short"`: each phase of the phone's analysis ends after 0.75 s
+    /// without reads of the file instead of 2 s (android-analyze.sh SETTLE_STEP, SETTLE_SAME).
+    pub android_short_quiet: bool,
 }
 
 impl VmOptions {
@@ -1540,6 +1543,12 @@ fn run_android(path: &Path, dir: &Path, opts: &VmOptions, sink: &SinkSpec) -> Jo
         .env("FILIA_SINK_DIR", pool)
         .env("SINK_SOCK", Path::new(pool).join("sock/slot0.sock"))
         .env("SLOT", ANDROID_SLOT.to_string())
+        .envs(
+            opts.android_short_quiet
+                .then_some([("SETTLE_STEP", "0.25"), ("SETTLE_SAME", "3")])
+                .into_iter()
+                .flatten(),
+        )
         .env("RUN_LIMIT", (opts.timeout.as_secs() + 600).to_string());
     let log = dir.join("log");
     let t = Instant::now();

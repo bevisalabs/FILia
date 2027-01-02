@@ -42,6 +42,7 @@ fn options(tools: &[&str], baseline: Option<&Path>) -> Option<VmOptions> {
         android_problem: None,
         analyses: Vec::new(),
         models: None,
+        android_short_quiet: false,
     })
 }
 

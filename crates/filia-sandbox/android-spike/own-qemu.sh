@@ -512,8 +512,12 @@ deliver() {
 # thumbnail, VIEW, helper; readers per phase), one console call per file
 analyze() {
   # what "deliver" printed came from the guest: only a plain path goes back into its root shell
+  # SETTLE_STEP / SETTLE_SAME: how long a phase must be quiet (android-analyze.sh; numbers only)
+  local st=""
+  [[ ${SETTLE_STEP:-} =~ ^[0-9]+(\.[0-9]+)?$ ]] && st="SETTLE_STEP=$SETTLE_STEP"
+  [[ ${SETTLE_SAME:-} =~ ^[0-9]+$ ]] && st="$st SETTLE_SAME=$SETTLE_SAME"
   local p; set -f; for p in $(deliver); do
-    if [[ $p =~ ^/storage/emulated/0/Download/[A-Za-z0-9._-]+$ ]]; then sh_ "sh /data/local/tmp/filia-analyze.sh '$p'"
+    if [[ $p =~ ^/storage/emulated/0/Download/[A-Za-z0-9._-]+$ ]]; then sh_ "$st sh /data/local/tmp/filia-analyze.sh '$p'"
     elif [ "$p" != tools ]; then echo "$p"; fi
   done; set +f
 }

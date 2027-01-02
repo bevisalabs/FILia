@@ -483,6 +483,7 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
         android_problem,
         analyses: resolved,
         models: models_root,
+        android_short_quiet: s.android_quiet == "short",
     })
 }
 
