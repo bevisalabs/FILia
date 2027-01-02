@@ -16,6 +16,9 @@ http GET connectivitycheck.gstatic.com /generate_N
 http GET www.google.com /generate_N
 http GET www.google.com /gen_N
 http GET play.googleapis.com /generate_N
+# AOSP's network time client with its default server (config_ntpServers), when the clock is due:
+# in a longer run of a benign file (2 Jan 2027).
+dns time.android.com
 # The Thread network stack (radio protocol of smart-home devices; AOSP's ot-daemon and its
 # HAL android.hardware.threadnetwork-service): started by the system on its own, at random
 # times, whatever file is opened (seen in benign runs of several types, 19 and 21 Dec 2026).
