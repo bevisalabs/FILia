@@ -71,6 +71,10 @@
 #   FILIA_PHASES=FILE  append "phase epoch-seconds" lines, the guest's uptime stamps and the
 #                      FILIA-TOOL lines (timing; vm/timing/bench.sh, phases.py)
 #   FILIA_TRACE_COPY=FILE  also keep the sensor trace there (per-viewer times; harmless files)
+#   FILIA_WARM_DIR=DIR the warm-up snapshots of this analyser start (vm/warmup.sh: DIR/mMEM-cCPUS):
+#                      the run is restored from the one of its MEM and CPUS instead of booted
+#                      (not: watermark/steganalysis, q35, NET=0, DEBUG, TRACE, DBG_INIT, HARDEN,
+#                      samples over 64 GiB; a failed restore boots). "start warm|cold" in status.
 #
 # The jail is vmlib.sh (layers 1-5); inside, the program runs as an
 # unprivileged user under strace. The host never mounts a disk the guest
@@ -159,8 +163,40 @@ LEN=$(stat -L -c %s "$SAMPLE")
 # copy for the prototype (the Rust version streams it through a pipe/NBD).
 # Without the sample's mode: the copy of a read-only file (0444, evidence) would be
 # read-only too and could not be padded.
-cp --no-preserve=mode "$SAMPLE" "$W/sample.raw"; truncate -s %512 "$W/sample.raw"
-[ "$LEN" -gt 0 ] || truncate -s 512 "$W/sample.raw"
+# --- a warm-up snapshot (FILIA_WARM_DIR, vm/warmup.sh): restore instead of boot when one fits -
+WARMC=""; START=cold
+if [ -n "${FILIA_WARM_DIR:-}" ]; then
+  wc=$FILIA_WARM_DIR/m$MEM-c$CPUS; why=""
+  case $TOOL in watermark|steganalysis) why="models disk" ;; esac
+  [ "$MACHINE" = microvm ] || why="machine $MACHINE"
+  [ "${NET:-1}" = 1 ] || why="no network"
+  [ -z "${DEBUG:-}${TRACE:-}${DBG_INIT:-}" ] || why="diagnostics"
+  [ "${HARDEN-$HARDEN_DEFAULT}" = "$HARDEN_DEFAULT" ] || why="HARDEN set"
+  [ "$LEN" -le "$WARM_SAMPLE_MAX" ] || why="sample larger than the warm sample disk"
+  if [ -z "$why" ]; then
+    { [ -f "$wc/READY" ] && [ -f "$wc/snap.mig" ] && [ ! -L "$wc/snap.mig" ]; } || why="no warm-up for $MEM MiB, $CPUS vCPU"
+  fi
+  if [ -z "$why" ]; then
+    HARDEN=$HARDEN_DEFAULT
+    [ "$(warm_meta "$MEM" "$CPUS")" = "$(cat "$wc/META" 2>/dev/null)" ] || why="warm-up of another image, QEMU or machine"
+  fi
+  if [ -z "$why" ]; then WARMC=$wc; START=warm; else echo "== cold boot: $why"; fi
+fi
+cp --no-preserve=mode "$SAMPLE" "$W/sample.raw"
+if [ -n "$WARMC" ]; then
+  # the warm-up's sample disk has a fixed size; the guest reads LEN bytes of it
+  truncate -s "$WARM_SAMPLE_MAX" "$W/sample.raw"
+  # the run's settings, the clock and 32 bytes of fresh entropy for the restored guest (init)
+  printf 'FILIA-GO %s %s filia.len=%s filia.type=%s filia.tool=%s filia.timeout=%s filia.net=1\n' \
+    "$(date +%s)" "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$LEN" "$TYPE" "$TOOL" "$TIMEOUT" >"$W/params.raw"
+  truncate -s 4096 "$W/params.raw"; chmod 0400 "$W/params.raw"
+  [ -z "${UIDSLOT:-}" ] || setfacl -m "u:$(host_uid "$UIDSLOT"):r" "$W/params.raw"
+  mkdir -m 0700 "$W/q"
+  [ -z "${UIDSLOT:-}" ] || mapped setfacl -m "u:$UIDSLOT:rwx" "$W/q"
+else
+  truncate -s %512 "$W/sample.raw"
+  [ "$LEN" -gt 0 ] || truncate -s 512 "$W/sample.raw"
+fi
 # read-only, for the caller and (ACL) this run's VM uid only; never 0444
 chmod 0400 "$W/sample.raw"
 [ -z "${UIDSLOT:-}" ] || setfacl -m "u:$(host_uid "$UIDSLOT"):r" "$W/sample.raw"
@@ -306,7 +342,7 @@ BINDS="--ro-bind $W/sample.raw /vm/sample.raw --bind $W/scratch.ext4 /vm/scratch
 # kernel stack offsets, an oops or warning is a panic (failed
 # kernel exploits oops: the run ends incomplete with a guest-kernel-fault
 # item), lockdown, only signed modules.
-HARDEN=${HARDEN-"ia32_emulation=0 vsyscall=none slab_nomerge init_on_alloc=1 randomize_kstack_offset=on oops=panic panic_on_warn=1 lockdown=integrity module.sig_enforce=1"}
+HARDEN=${HARDEN-$HARDEN_DEFAULT}
 APPEND="console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 $HARDEN \
 filia.len=$LEN filia.type=$TYPE filia.tool=$TOOL filia.timeout=$TIMEOUT"
 [ -n "${DEBUG:-}" ] && APPEND="$APPEND console=ttyS0"
@@ -326,6 +362,13 @@ if [ "$NET" = 1 ]; then
 -object filter-dump,id=d0,netdev=n0,file=/vm/sample.pcap \
 -device $NETDEV,netdev=n0,mac=52:54:00:12:34:56"
 fi
+COLD_BINDS=$BINDS; COLD_APPEND=$APPEND; COLD_DEVS=$DEVS
+if [ -n "$WARMC" ]; then
+  # the warm-up's machine (vmlib.sh warm_*), this run's files, and the snapshot (read-only)
+  BINDS="$BINDS --ro-bind $W/params.raw /vm/params.raw --bind $W/q /vm/q"
+  APPEND=$(warm_append)
+  DEVS=$(warm_devs "stream,id=n0,server=off,addr.type=unix,addr.path=/vm/wire.sock")
+fi
 ph vm_start
 T0=$(date +%s.%N)
 : >"$W/items.slice"
@@ -333,8 +376,35 @@ set +e
 # in the background and waited for, so that a signal to this script (Ctrl-C)
 # reaches its trap at once and the trap can stop the VM (a foreground VM
 # would keep the script waiting until its time limit)
-(EXEC=exec launch "$W" "${UIDSLOT:-}" "$IMG/rootfs.ext4" "$IMG/vmlinuz" "$IMG/initrd" "$MEM" $((TIMEOUT + 60))) 2>"$W/qemu.err" &
-VM_PID=$!
+if [ -n "$WARMC" ]; then
+  (WARM_SNAP=$WARMC/snap.mig QEXTRA="$WARM_QEXTRA -incoming defer" EXEC=exec \
+    launch "$W" "${UIDSLOT:-}" "$IMG/rootfs.ext4" "$IMG/vmlinuz" "$IMG/initrd" "$MEM" $((TIMEOUT + 60))) 2>"$W/qemu.err" &
+  VM_PID=$!
+  # restore: the RAM from the snapshot (mapped-ram), then run; the guest's init finds this run's
+  # (self-announcement after the "migration": one round at once, while the guest's card is still
+  # down, so it sends nothing. With QEMU's default rounds the guest sent a gratuitous ARP after
+  # init had set its address: a net-arp item no booted VM shows. announce-rounds 0 made QEMU 11.2
+  # crash at the guest's power-off, exit 139.)
+  # params disk, sets the clock, reseeds its random generator and goes on.
+  i=0; until [ -S "$W/q/qmp.sock" ] || [ $i -ge 1000 ] || ! kill -0 "$VM_PID" 2>/dev/null; do i=$((i + 1)); sleep 0.01; done
+  if [ -S "$W/q/qmp.sock" ] && { [ -z "${UIDSLOT:-}" ] || sock_acl "u:0:rw" "$W/q/qmp.sock"; } \
+     && python3 -I "$HERE/../android-spike/tools/qmp.py" "$W/q/qmp.sock" \
+       '{"execute":"migrate-set-capabilities","arguments":{"capabilities":[{"capability":"mapped-ram","state":true}]}}' \
+       '{"execute":"migrate-set-parameters","arguments":{"announce-rounds":1,"announce-initial":1,"announce-max":1,"announce-step":1}}' \
+       '{"execute":"migrate-incoming","arguments":{"uri":"file:/vm/snap.mig"}}' wait-migration '{"execute":"cont"}' \
+       >/dev/null 2>>"$W/qemu.err"; then
+    :
+  else
+    # the guest never ran: nothing of this run is touched; boot it the usual way instead
+    echo "== warm restore failed: cold boot (escaped)"; tail -3 "$W/qemu.err" | cut -c1-200 | cat -v
+    kill "$VM_PID" 2>/dev/null; wait "$VM_PID" 2>/dev/null; VM_PID=""
+    START=cold-after-failed-restore; BINDS=$COLD_BINDS; APPEND=$COLD_APPEND; DEVS=$COLD_DEVS
+  fi
+fi
+if [ -z "$VM_PID" ]; then
+  (EXEC=exec launch "$W" "${UIDSLOT:-}" "$IMG/rootfs.ext4" "$IMG/vmlinuz" "$IMG/initrd" "$MEM" $((TIMEOUT + 60))) 2>>"$W/qemu.err" &
+  VM_PID=$!
+fi
 wait "$VM_PID"
 RC=$?
 VM_PID=""
@@ -393,7 +463,7 @@ grep -aqE 'Kernel panic|Oops|BUG:|general protection fault|WARNING: CPU' "$W/con
 sv=$(tr -d '\r' <"$W/control.log" | sed -n 's/^FILIA:survivors \([0-9]*\).*/\1/p' | head -1)
 [ "${sv:-0}" -gt 0 ] && echo "survivors" >>"$W/items.run"
 
-echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB, $CPUS vCPU)$( [ "$complete" = 1 ] || echo ', RUN INCOMPLETE')"
+echo "== qemu exit $RC, wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}") s ($MACHINE, ${MEM} MiB, $CPUS vCPU, $START)$( [ "$complete" = 1 ] || echo ', RUN INCOMPLETE')"
 [ -s "$W/qemu.err" ] && { echo "== qemu messages (escaped)"; head -5 "$W/qemu.err" | cut -c1-200 | cat -v; }
 echo "== control (kernel messages and FILIA: lines from init)"
 tr -d '\r' <"$W/control.log" | head -20 | cat -v
@@ -521,7 +591,7 @@ if [ -n "${RESULT_DIR:-}" ]; then
   { echo "complete $complete"; echo "qemu_rc $RC"; echo "program_exit ${pe:--}"
     echo "wall $(awk "BEGIN{printf \"%.2f\", $T1 - $T0}")"; echo "baseline $bl"; echo "known $known"
     echo "sink $( [ "$NET" = 1 ] && echo "$SINK" || echo none)"; echo "tool $TOOL"; echo "type $TYPE"
-    echo "mem $MEM"; echo "timeout $TIMEOUT"; } >"$RESULT_DIR/status.part"
+    echo "mem $MEM"; echo "timeout $TIMEOUT"; echo "start $START"; } >"$RESULT_DIR/status.part"
   mv "$RESULT_DIR/status.part" "$RESULT_DIR/status"
 fi
 [ -n "${DEBUG:-}" ] && { echo "== debug (serial, last 15 lines)"; tail -15 "$W/debug.log" | cat -v; }

@@ -36,7 +36,7 @@ fn fake_scripts(root: &Path, log: &Path) {
     let rec = format!(
         r#"{{ printf 'CALL %s' "$(basename "$0")"; for a in "$@"; do printf ' [%s]' "$a"; done; echo
   env | cut -d= -f1 | sort | tr '\n' ' ' | sed 's/^/NAMES /'; echo
-  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|MODELS|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
+  env | grep -E '^(IMG|VERSION|UIDSLOT|TIMEOUT|MODELS|RESULT_DIR|BASELINE|FILIA_ANDROID|FILIA_ANDROID_VB|ANDROID_BASELINE|NET|MOBILE|FILIA_SINK_DIR|SINK_SOCK|SLOT|SINK_UIDSLOT|SINK_SAMPLE_IPS|LIMITS|HARDEN|KEEP|PATH|FILIA_WARM_DIR)=' | sort | sed 's/^/ENV /'; }} >"{log}.$$"
 flock "{log}.lock" sh -c 'cat "$1" >>"$2"' rec "{log}.$$" "{log}"; rm -f "{log}.$$"
 "#,
         log = log.display()
@@ -74,6 +74,15 @@ esac
 cp "$RESULT_DIR/new" "$RESULT_DIR/items"
 printf 'complete 1\nqemu_rc 0\nprogram_exit 0\nwall 1.50\nbaseline yes\nknown 3\nsink shared\ntool %s\ntype %s\n' "$2" "$3" >"$RESULT_DIR/status"
 exit 0
+"#
+        ),
+    );
+    // the warm-up: records, and leaves a ready class folder as warmup.sh does
+    script(
+        &root.join("vm/warmup.sh"),
+        &format!(
+            r#"{rec}
+mkdir -m 0700 "$1" && : >"$1/READY"
 "#
         ),
     );
@@ -139,6 +148,7 @@ fn linux_and_android_runs_through_the_scripts() {
         analyses: Vec::new(),
         models: None,
         android_short_quiet: false,
+        warmup: vm::Warmup::default(),
     };
     let done = std::sync::Mutex::new(Vec::new());
     let out = vm::run_until(&[a.clone(), b.clone()], &opts, None, &|o| {
@@ -231,6 +241,8 @@ fn linux_and_android_runs_through_the_scripts() {
         "{calls}"
     );
     assert!(calls.contains("CALL sink-pool.sh [start] [1]"));
+    // two files: too few runs per memory size for a warm-up (vm::WARM_MIN_RUNS)
+    assert!(!calls.contains("CALL warmup.sh"), "{calls}");
 }
 
 #[test]
@@ -265,6 +277,7 @@ fn android_not_activated_is_a_finding_not_silence() {
         analyses: Vec::new(),
         models: None,
         android_short_quiet: false,
+        warmup: vm::Warmup::default(),
     };
     let out = vm::run_until(std::slice::from_ref(&f), &opts, None, &|_| {});
     let rep = out[0].report.as_ref().unwrap();
@@ -319,6 +332,7 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
         analyses: vec!["watermark".into(), "steganalysis".into(), "audio".into()],
         models: Some(models.clone()),
         android_short_quiet: false,
+        warmup: vm::Warmup::default(),
     };
     let out = vm::run_until(
         &[jpg.clone(), wav.clone(), zip.clone(), mp4.clone()],
@@ -450,7 +464,7 @@ esac
         &spike.join("android-relearn.sh"),
         r#"[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"   # it sources a bash file (sh may be dash)
 HERE=$(cd "$(dirname "$0")" && pwd); echo learn >>"$HERE/../../log"
-. "$HERE/tools/android-snapshot.sh"; d=$ANDROID_BASELINE/$(snap_id "$VB/snap")
+. "$HERE/tools/android-snapshot.sh"; d=$ANDROID_BASELINE/$(baseline_id "$VB")
 mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d/INFO"
 "#,
     );
@@ -469,6 +483,7 @@ mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d
     let ram = t.join("ram");
     fs::create_dir_all(&ram).unwrap();
 
+    let snap_mode = std::cell::Cell::new("kept");
     let call = |mode: &str| {
         let path = format!(
             "{}:{}",
@@ -483,6 +498,7 @@ mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d
             .env("FILIA_ANDROID_VB", &ram)
             .env("ANDROID_BASELINE", data.join("android-baseline"))
             .env("TMPDIR", t)
+            .env("ANDROID_SNAPSHOT", snap_mode.get())
             .env_remove("RENEW")
             .env_remove("RELEARN")
             .output()
@@ -534,8 +550,12 @@ mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d
     assert!(!taken && !learned && t.join("was").exists(), "{out}");
     assert_eq!(id, first);
 
-    // the learning was interrupted: only that again
-    fs::remove_file(data.join("android-baseline").join(&first).join("INFO")).unwrap();
+    // the learning was interrupted: only that again (the baselines' id is the image's and the
+    // machine's, VB/BASEID, not the snapshot's)
+    let bid = fs::read_to_string(ram.join("android-1/BASEID")).unwrap();
+    assert_eq!(bid.trim().len(), 16);
+    assert_ne!(bid.trim(), first);
+    fs::remove_file(data.join("android-baseline").join(bid.trim()).join("INFO")).unwrap();
     assert!(call("--status").contains("baselines not-current the learning did not finish"));
     let (taken, learned, id, out) = reboot();
     assert!(!taken && learned, "{out}");
@@ -549,34 +569,35 @@ mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d
         fs::write(&p, change(fs::read_to_string(&p).unwrap())).unwrap();
         mode(&p, 0o444);
     };
-    let changes: [(&str, &dyn Fn()); 7] = [
-        ("hashes do not match", &|| {
+    // (true: the baselines are learned again too: another image, machine, QEMU or CPU)
+    let changes: [(&str, bool, &dyn Fn()); 7] = [
+        ("hashes do not match", false, &|| {
             edit("snap/vm.mig", &|s| s + "changed")
         }),
-        ("alone (os.qcow2)", &|| {
+        ("alone (os.qcow2)", false, &|| {
             mode(&kept.join("snap/os.qcow2"), 0o666)
         }),
-        ("another QEMU (was q 11.2.0, now q 11.3.0)", &|| {
+        ("another QEMU (was q 11.2.0, now q 11.3.0)", true, &|| {
             machine("machine devset=2\nqemu q 11.3.0\n")
         }),
-        ("another virtual machine", &|| {
+        ("another virtual machine", true, &|| {
             machine("machine devset=3\nqemu q 11.3.0\n")
         }),
-        ("other CPU flags: -fantasy", &|| {
+        ("other CPU flags: -fantasy", false, &|| {
             edit("KEY", &|s| s.replace("cpuflags ", "cpuflags fantasy "))
         }),
-        ("another Android image", &|| {
+        ("another Android image", true, &|| {
             fs::write(image.join("SHA256SUMS"), "second image\n").unwrap()
         }),
-        ("the restore test failed: restore failed", &|| {
+        ("the restore test failed: restore failed", false, &|| {
             fs::write(t.join("no-restore"), "").unwrap()
         }),
     ];
     let mut before = first;
-    for (why, change) in changes {
+    for (why, learn, change) in changes {
         change();
         let (taken, learned, id, out) = reboot();
-        assert!(taken && learned, "{why}: {out}");
+        assert!(taken && learned == learn, "{why}: {out}");
         assert!(out.contains(why), "{why}: {out}");
         assert_ne!(id, before, "{why}");
         fs::remove_file(t.join("no-restore")).ok();
@@ -586,9 +607,23 @@ mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d
         assert_eq!(again, id);
         before = id;
     }
-    // (the temporary folder is removed by this process: its folders must be writable)
-    mode(&kept, 0o755);
-    mode(&kept.join("snap"), 0o755);
+    // the default since 2 Jan 2027 (the warm-up rule): a new snapshot at every activation,
+    // none kept on disk, the baselines stay (the same image, machine, QEMU and CPU)
+    snap_mode.set("new");
+    let (taken, _, a, out) = reboot();
+    assert!(
+        taken && out.contains("one at every analyser start"),
+        "{out}"
+    );
+    assert!(!kept.exists(), "{out}");
+    let (taken, learned, b, out) = reboot();
+    assert!(taken && !learned, "{out}");
+    assert_ne!(a, b);
+    let status = call("--status");
+    assert!(
+        status.contains(&format!("snapshot current {b}")) && status.contains("baselines current"),
+        "{status}"
+    );
 }
 
 /// The snapshot id of a SHA256SUMS file (android-run.sh: the first 16 characters of its hash).
@@ -598,4 +633,144 @@ fn sha(p: &Path) -> String {
         .output()
         .unwrap();
     String::from_utf8_lossy(&o.stdout[..16]).into_owned()
+}
+
+#[test]
+fn warm_up_once_per_memory_size_with_enough_runs() {
+    if !have("setpriv") {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("scripts");
+    let log = t.path().join("calls.log");
+    fake_scripts(&root, &log);
+    // 10 tars (bsdtar and 7z: 20 runs of 1024 MiB), 10 JPEGs (open: 10 runs of 2560 MiB), one
+    // PDF (1 run of 2560: counted with the JPEGs)
+    let mut files = Vec::new();
+    let mut tar = vec![0u8; 1024];
+    tar[257..262].copy_from_slice(b"ustar");
+    for i in 0..10 {
+        let a = t.path().join(format!("a{i}.tar"));
+        fs::write(&a, &tar).unwrap();
+        let b = t.path().join(format!("b{i}.jpg"));
+        fs::write(&b, b"\xff\xd8\xff\xe0 not really").unwrap();
+        files.push(a);
+        files.push(b);
+    }
+    let data = t.path().join("data");
+    let opts = VmOptions {
+        scripts: root.clone(),
+        data: data.clone(),
+        linux: Installed {
+            guest: "linux",
+            version: "t1".into(),
+            dir: data.join("vm/t1"),
+            watermark: Some("off"),
+            active: true,
+        },
+        android: None,
+        ram: t.path().join("ram"),
+        timeout: Duration::from_secs(30),
+        tools: Vec::new(),
+        parallel: 0,
+        mem_mib: Some(64 << 10),
+        baseline: None,
+        android_problem: None,
+        analyses: Vec::new(),
+        models: None,
+        android_short_quiet: false,
+        warmup: vm::Warmup {
+            enabled: true,
+            every: 4,
+        },
+    };
+    let out = vm::run_until(&files, &opts, None, &|_| {});
+    assert_eq!(out.len(), 20);
+    let calls = fs::read_to_string(&log).unwrap();
+    let warm: Vec<&str> = calls
+        .lines()
+        .filter(|l| l.starts_with("CALL warmup.sh"))
+        .collect();
+    // the first warm-up of each size in the warm-up slots, then new ones every 4 runs
+    assert!(
+        warm.iter().any(|l| l.ends_with("/g0/m1024-c1] [1024] [1]")),
+        "{warm:?}"
+    );
+    assert!(
+        warm.iter().any(|l| l.ends_with("/g0/m2560-c1] [2560] [1]")),
+        "{warm:?}"
+    );
+    assert!(warm.len() > 2, "{warm:?}");
+    assert!(calls.contains("ENV UIDSLOT=31990") && calls.contains("ENV UIDSLOT=31991"));
+    // every Linux run is pointed at a generation folder of the batch's work folder
+    let runs: Vec<&str> = calls
+        .split("CALL ")
+        .filter(|r| r.starts_with("run-one.sh"))
+        .collect();
+    assert_eq!(runs.len(), 30);
+    for r in runs {
+        assert!(
+            r.lines()
+                .any(|l| l.starts_with("ENV FILIA_WARM_DIR=") && l.contains("/warm/g")),
+            "{r}"
+        );
+    }
+    // warm-ups never run as a Linux run's slot
+    for l in calls.lines().filter(|l| l.starts_with("ENV UIDSLOT=")) {
+        let n: u32 = l["ENV UIDSLOT=".len()..].parse().unwrap();
+        assert!((3000..=31999).contains(&n), "{l}");
+    }
+}
+
+#[test]
+fn no_warm_up_when_switched_off() {
+    if !have("setpriv") {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("scripts");
+    let log = t.path().join("calls.log");
+    fake_scripts(&root, &log);
+    let mut tar = vec![0u8; 1024];
+    tar[257..262].copy_from_slice(b"ustar");
+    let files: Vec<PathBuf> = (0..12)
+        .map(|i| {
+            let a = t.path().join(format!("a{i}.tar"));
+            fs::write(&a, &tar).unwrap();
+            a
+        })
+        .collect();
+    let data = t.path().join("data");
+    let opts = VmOptions {
+        scripts: root.clone(),
+        data: data.clone(),
+        linux: Installed {
+            guest: "linux",
+            version: "t1".into(),
+            dir: data.join("vm/t1"),
+            watermark: Some("off"),
+            active: true,
+        },
+        android: None,
+        ram: t.path().join("ram"),
+        timeout: Duration::from_secs(30),
+        tools: Vec::new(),
+        parallel: 0,
+        mem_mib: Some(64 << 10),
+        baseline: None,
+        android_problem: None,
+        analyses: Vec::new(),
+        models: None,
+        android_short_quiet: false,
+        warmup: vm::Warmup {
+            enabled: false,
+            every: 0,
+        },
+    };
+    vm::run_until(&files, &opts, None, &|_| {});
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        !calls.contains("CALL warmup.sh") && !calls.contains("FILIA_WARM_DIR"),
+        "{calls}"
+    );
 }

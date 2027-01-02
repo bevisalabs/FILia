@@ -166,6 +166,9 @@ check_reserve = "1GiB"          # free space an upload must leave; a stopped upl
 [performance]                   # does not change results; not part of the result hash
 threads = 0                     # 0 = number of CPUs
 split_rules = false             # also spread the rules of one file over the threads (see `filia dev bench`)
+sandbox_warmup = true           # VM sandbox: restore each Linux run from a snapshot taken at the batch's start
+sandbox_warmup_every = 0        # ... and take a new one after this many runs per memory size (0 = once per batch)
+sandbox_phone_snapshot = "new"  # Android: a new phone snapshot at every activation ("kept": reuse the one kept on disk)
 
 [bundle]                        # what `filia bundle prepare` adds to the installation bundle
 # Besides what the setup selects by itself (the YARA rule sets of [inspect.yara], the watermark

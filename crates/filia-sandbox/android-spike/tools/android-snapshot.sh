@@ -13,6 +13,14 @@ SNAP_FILES="SNAP.txt vm.mig os.qcow2 persistent.qcow2 sdcard.qcow2 pflash.img ps
 
 snap_id() { [ ! -f "$1/SHA256SUMS" ] || sha256sum "$1/SHA256SUMS" | cut -c1-16; }   # nothing without one
 
+# The baselines' id (warm-up, 2 Jan 2027): a new snapshot is taken at every analyser start (each
+# activation; ANDROID_SNAPSHOT=new), so the baselines belong to what makes the phone behave as it
+# does, not to one snapshot: the image, the RAM folder, the machine, QEMU, the CPU and its flags
+# (snap_key). It is written to VB/BASEID when the phone is activated; runs and learning read it
+# from there (without it: the snapshot's id, as before).
+base_id() { snap_key "$1" "$2" | sha256sum | cut -c1-16; }
+baseline_id() { if [ -f "$1/BASEID" ]; then tr -cd '0-9a-f' <"$1/BASEID" | cut -c1-16; else snap_id "$1/snap"; fi; }
+
 # snap_key BUNDLE VB: what a snapshot of this bundle, taken here and now, belongs to
 snap_key() {
   echo "format 1"

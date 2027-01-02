@@ -19,11 +19,40 @@ mountpoint -q /dev || mount -t devtmpfs dev /dev
 # what udev/systemd would create: programs expect /dev/stdin, /dev/fd ...
 ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin
 ln -sf /proc/self/fd/1 /dev/stdout; ln -sf /proc/self/fd/2 /dev/stderr
+# The run's settings: the kernel command line (trusted: the host builds it). A warm-up VM
+# (filia.warm=1, vm/warmup.sh) stops here: it says "warm", and the host takes a snapshot of it
+# while it waits. Every run restored from that snapshot gets its settings from the params disk
+# instead (vde, read-only, written by the host before the restore, 4096 bytes):
+#   FILIA-GO EPOCH ENTROPY-HEX filia.len=... filia.type=... (the run's filia.* settings)
+# The guest never read vdb..vde before the snapshot except for the kernel's partition scan of
+# the empty warm-up disks; those cached blocks are dropped below before any disk is used.
+CMDLINE=$(cat /proc/cmdline)
+if printf '%s\n' "$CMDLINE" | tr ' ' '\n' | grep -qx 'filia.warm=1'; then
+  echo "FILIA:warm $(cut -d' ' -f1 /proc/uptime)" >/dev/hvc0
+  while :; do
+    go=$(dd if=/dev/vde bs=4096 count=1 iflag=direct 2>/dev/null | tr -d '\000' | head -n 1)
+    case $go in "FILIA-GO "*) break ;; esac
+    sleep 0.01
+  done
+  # restored: this run's settings first (arg takes the first match), the clock, fresh entropy
+  set -- $go
+  case $2 in ''|*[!0-9]*) ;; *) date -s "@$2" >/dev/null 2>&1 ;; esac
+  case $3 in *[!0-9a-f]*|'') ;; *) printf '%b' "$(printf '%s' "$3" | sed 's/../\\x&/g')" >/dev/urandom ;; esac
+  # Every run of one warm-up starts with the same random generator state: reseed it now from the
+  # input pool (the bytes above, the CPU's RDRAND/RDSEED; RNDRESEEDCRNG). microvm has no VM
+  # generation id device that would make the kernel do this by itself.
+  perl -e 'open(my $f, ">", "/dev/urandom") or exit 1; ioctl($f, 0x5207, 0) or exit 2' \
+    || echo "FILIA:error reseed $?" >/dev/hvc0
+  shift 3
+  CMDLINE="$* $CMDLINE"
+  blockdev --flushbufs /dev/vdb /dev/vdc /dev/vdd /dev/vde 2>/dev/null
+  echo 3 >/proc/sys/vm/drop_caches
+fi
 # Three channels to the host, so the program can never write control lines
 # or trace lines: hvc0 control and hvc1 the trace are root's (strace runs as
 # the program's user, so with filia.trace=strace hvc1 is the program's
 # user's), hvc2 is the program's own output.
-TRACE=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^filia\.trace=//p' | head -1)
+TRACE=$(printf '%s\n' "$CMDLINE" | tr ' ' '\n' | sed -n 's/^filia\.trace=//p' | head -1)
 chmod 0600 /dev/hvc0 /dev/hvc1; chown 1000:1000 /dev/hvc2; chmod 0600 /dev/hvc2
 [ "$TRACE" = strace ] && chown 1000:1000 /dev/hvc1
 say() { echo "FILIA:$*" >/dev/hvc0; }
@@ -43,7 +72,7 @@ into_root() {
 say "boot $(cut -d' ' -f1 /proc/uptime)"
 die() { say "error $*"; echo o >/proc/sysrq-trigger; sleep 5; poweroff -f; }
 
-arg() { tr ' ' '\n' </proc/cmdline | sed -n "s/^filia\.$1=//p" | head -1; }
+arg() { printf '%s\n' "$CMDLINE" | tr ' ' '\n' | sed -n "s/^filia\.$1=//p" | head -1; }
 
 # The sink VM (network runs): its own script, root, until the host stops it.
 if [ "$(arg role)" = sink ]; then

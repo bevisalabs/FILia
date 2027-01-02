@@ -39,6 +39,14 @@ pub fn runner(_: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
     Err(LINUX_ONLY.to_string())
 }
 
+/// [`runner`] with the setup's `[performance]`: the sandbox needs Linux.
+pub fn runner_with(
+    s: &filia_config::Sandbox,
+    _: &filia_config::Performance,
+) -> Result<SandboxRunner, String> {
+    runner(s)
+}
+
 /// Nothing to clean up: no sandbox containers outside Linux.
 pub fn remove_containers_on_interrupt() {}
 
