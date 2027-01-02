@@ -4,14 +4,24 @@
 //! raw levels as the VM hands them back), and an FM-118 finding, and writes it to OUT.
 //!   cargo run -p filia-sandbox --example spectrogram_fixture -- IN.filia OUT.filia
 //! Prints the path of the file that got the pictures.
+//!
+//! With `FILE_NAME DIR` (the README screenshots, scripts/screenshots.sh), the pictures and
+//! findings are real instead: DIR holds `analysis.json` and `spectrogram-0.lvl` as
+//! `filia-audio-analyze FILE --compact --levels DIR/spectrogram-0.lvl` writes them for the
+//! file named FILE_NAME, read by the same code as a VM result (`vm::spectrograms`,
+//! `vm::analysis_findings`).
 
 #[cfg(target_os = "linux")]
 fn main() {
-    use filia_core::{Finding, RuleInfo, SandboxArtifact, SandboxFile, SandboxPhase, Severity};
+    use filia_core::{Finding, RuleInfo, SandboxFile, SandboxPhase, Severity};
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [input, output] = args.as_slice() else {
-        eprintln!("usage: spectrogram_fixture IN.filia OUT.filia");
-        std::process::exit(2);
+    let (input, output, real) = match args.as_slice() {
+        [i, o] => (i, o, None),
+        [i, o, name, dir] => (i, o, Some((name.as_str(), std::path::Path::new(dir)))),
+        _ => {
+            eprintln!("usage: spectrogram_fixture IN.filia OUT.filia [FILE_NAME ANALYSIS_DIR]");
+            std::process::exit(2);
+        }
     };
     let store = filia_store::Store::open(std::path::Path::new(input)).expect("open the result");
     let mut r = store.load_report().expect("load the result");
@@ -19,10 +29,12 @@ fn main() {
     let file = r
         .files
         .iter()
-        .find(|f| {
-            f.path
+        .find(|f| match real {
+            Some((name, _)) => f.path.file_name().is_some_and(|n| n == name),
+            None => f
+                .path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp3")),
         })
         .unwrap_or(&r.files[0])
         .id;
@@ -46,22 +58,23 @@ fn main() {
         }
         filia_sandbox::vm::spectrogram_png(&b).expect("levels draw")
     };
-    let pics = vec![
-        SandboxArtifact::png(
-            "audio-spectrogram-0.png".into(),
-            "audio".into(),
-            44100,
-            12_000,
-            levels(44100.0, 19_500.0),
-        ),
-        SandboxArtifact::png(
-            "audio-spectrogram-1.png".into(),
-            "audio stream 2 (aac, eng, 12.0 s)".into(),
-            48000,
-            12_000,
-            levels(48000.0, 18_000.0),
-        ),
-    ];
+    let (pics, found) = match real {
+        Some((_, dir)) => {
+            let found: Vec<Finding> = filia_sandbox::vm::analysis_findings(dir, "audio", &[])
+                .into_iter()
+                .map(|f| Finding {
+                    file,
+                    rule: f.rule,
+                    severity: f.severity,
+                    detail: f.detail,
+                    offset: None,
+                    evidence: None,
+                })
+                .collect();
+            (filia_sandbox::vm::spectrograms(dir), found)
+        }
+        None => (fixture_pictures(&levels), vec![fixture_finding(file)]),
+    };
     r.sandbox = Some(SandboxPhase {
         select: "in-scope".into(),
         selection: "photos, videos and audio".into(),
@@ -77,15 +90,12 @@ fn main() {
         }],
     });
     let ins = r.inspection.get_or_insert_with(Default::default);
-    ins.findings.push(Finding {
-        file,
-        rule: "FM-118".into(),
-        severity: Severity::Low,
-        detail: "audio: near-ultrasonic carrier at 19500 Hz (possible tracking beacon)".into(),
-        offset: None,
-        evidence: None,
-    });
-    if !ins.rules.iter().any(|x| x.id == "FM-118") {
+    ins.findings.extend(found);
+    if real.is_some() {
+        let infos = filia_sandbox::rule_infos(&ins.findings);
+        ins.rules.retain(|x| !infos.iter().any(|i| i.id == x.id));
+        ins.rules.extend(infos);
+    } else if !ins.rules.iter().any(|x| x.id == "FM-118") {
         ins.rules.push(RuleInfo {
             id: "FM-118".into(),
             severity: Severity::Low,
@@ -97,6 +107,39 @@ fn main() {
     }
     filia_store::write_report(&r, std::path::Path::new(output)).expect("write the result");
     println!("{}", r.files[file].path.display());
+}
+
+#[cfg(target_os = "linux")]
+fn fixture_pictures(levels: &dyn Fn(f64, f64) -> Vec<u8>) -> Vec<filia_core::SandboxArtifact> {
+    use filia_core::SandboxArtifact;
+    vec![
+        SandboxArtifact::png(
+            "audio-spectrogram-0.png".into(),
+            "audio".into(),
+            44100,
+            12_000,
+            levels(44100.0, 19_500.0),
+        ),
+        SandboxArtifact::png(
+            "audio-spectrogram-1.png".into(),
+            "audio stream 2 (aac, eng, 12.0 s)".into(),
+            48000,
+            12_000,
+            levels(48000.0, 18_000.0),
+        ),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn fixture_finding(file: filia_core::FileId) -> filia_core::Finding {
+    filia_core::Finding {
+        file,
+        rule: "FM-118".into(),
+        severity: filia_core::Severity::Low,
+        detail: "audio: near-ultrasonic carrier at 19500 Hz (possible tracking beacon)".into(),
+        offset: None,
+        evidence: None,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
