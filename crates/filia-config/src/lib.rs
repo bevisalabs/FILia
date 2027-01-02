@@ -680,13 +680,36 @@ impl Default for Serve {
 }
 
 /// `[performance]`: speed only, never results.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Performance {
     /// Worker threads; 0 = number of CPUs.
     pub threads: usize,
     /// Also spread the rules of one file over the threads.
     pub split_rules: bool,
+    /// VM sandbox: the warm-up of the Linux sample VMs. At the start of every sandbox batch one
+    /// VM per memory size is booted and snapshotted (in the batch's work folder, never kept
+    /// past it); each run is restored from it instead of booted. `false`: every run boots.
+    pub sandbox_warmup: bool,
+    /// VM sandbox: a new warm-up after this many runs of one memory size (0 = once per batch).
+    pub sandbox_warmup_every: u64,
+    /// VM sandbox, Android: `"new"`: a new phone snapshot at every activation (every analyser
+    /// start: after a reboot, `filia bundle activate`), never reused across them; `"kept"`: the
+    /// snapshot kept on disk is restored after a reboot when it still fits. The baselines stay
+    /// either way (they belong to the image and the machine, not to a snapshot).
+    pub sandbox_phone_snapshot: String,
+}
+
+impl Default for Performance {
+    fn default() -> Self {
+        Performance {
+            threads: 0,
+            split_rules: false,
+            sandbox_warmup: true,
+            sandbox_warmup_every: 0,
+            sandbox_phone_snapshot: "new".into(),
+        }
+    }
 }
 
 /// Every key, as `table.key`. Tables are listed too (`inspect.yara`).
@@ -752,6 +775,9 @@ pub const KEYS: &[&str] = &[
     "performance",
     "performance.threads",
     "performance.split_rules",
+    "performance.sandbox_warmup",
+    "performance.sandbox_warmup_every",
+    "performance.sandbox_phone_snapshot",
     "bundle",
     "bundle.models",
     "bundle.manifests",
@@ -1172,6 +1198,15 @@ impl Config {
                     "inspect.yara.rulesets: {id:?} is not a rule set id (see `filia bundle list`)"
                 ));
             }
+        }
+        if !matches!(
+            self.performance.sandbox_phone_snapshot.as_str(),
+            "new" | "kept"
+        ) {
+            return Err(format!(
+                "performance.sandbox_phone_snapshot: {:?} (use \"new\" or \"kept\")",
+                self.performance.sandbox_phone_snapshot
+            ));
         }
         let sb = &self.sandbox;
         if !matches!(sb.android_quiet.as_str(), "standard" | "short") {

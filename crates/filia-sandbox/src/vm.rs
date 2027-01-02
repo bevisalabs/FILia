@@ -27,6 +27,7 @@ use filia_core::Severity;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
@@ -68,6 +69,89 @@ pub struct VmOptions {
     /// `[sandbox] android_quiet = "short"`: each phase of the phone's analysis ends after 0.75 s
     /// without reads of the file instead of 2 s (android-analyze.sh SETTLE_STEP, SETTLE_SAME).
     pub android_short_quiet: bool,
+    /// The warm-up of the Linux sample VMs (`[performance] sandbox_warmup`, `_every`).
+    pub warmup: Warmup,
+}
+
+/// The warm-up (vm/warmup.sh): at the start of every batch ("analyser start": each call of
+/// [`run_until`], i.e. each phase 5 of a scan, each scan of `filia scan --serve`, each
+/// `filia sandbox`), one Linux sample VM per guest memory size is booted and snapshotted in the
+/// batch's own work folder; each run is then restored from it instead of booted. The snapshots
+/// are never kept past the batch, shipped, or shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Warmup {
+    pub enabled: bool,
+    /// A new warm-up after this many runs of one memory size (0: once per batch).
+    pub every: u64,
+}
+
+impl Default for Warmup {
+    fn default() -> Self {
+        Warmup {
+            enabled: true,
+            every: 0,
+        }
+    }
+}
+
+/// Runs of one guest memory size a batch needs before it warms up for them: a warm-up delays the
+/// batch by ~5 s and saves ~0.6 s per run (nested test host, 2 Jan 2027).
+pub const WARM_MIN_RUNS: usize = 10;
+
+/// The guest RAM run-one.sh gives a Linux run of `tool` (its MEM defaults).
+pub fn guest_mem_mib(tool: &str) -> u64 {
+    match tool {
+        "open" | "watermark" | "steganalysis" => 2560,
+        "audio" => 2048,
+        _ => 1024,
+    }
+}
+
+/// Whether run-one.sh can restore a run of `tool` from a warm-up (not with the models disk).
+pub fn warm_capable(tool: &str) -> bool {
+    !matches!(tool, "watermark" | "steganalysis")
+}
+
+/// The warm-ups of one batch: per guest memory size the folder whose `m<MEM>-c1` run-one.sh
+/// restores from (`FILIA_WARM_DIR`), and how many runs used it.
+#[derive(Debug, Default)]
+struct WarmState {
+    current: std::collections::HashMap<u64, PathBuf>,
+    runs: std::collections::HashMap<u64, u64>,
+    warming: std::collections::HashSet<u64>,
+    generation: u64,
+}
+
+/// One warm-up of `mem` MiB into `root/g<generation>/m<mem>-c1` (vm/warmup.sh). Returns the
+/// generation folder for `FILIA_WARM_DIR`.
+fn warm_up(
+    opts: &VmOptions,
+    root: &Path,
+    generation: u64,
+    mem: u64,
+    slot: u32,
+) -> Result<PathBuf, String> {
+    let g = root.join(format!("g{generation}"));
+    fs::create_dir_all(&g).map_err(|e| format!("cannot make {}: {e}", g.display()))?;
+    fs::set_permissions(&g, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let mut c = script_cmd(&opts.script("vm/warmup.sh"));
+    c.arg(g.join(format!("m{mem}-c1")))
+        .arg(mem.to_string())
+        .arg("1");
+    c.env("IMG", &opts.linux.dir)
+        .env("VERSION", &opts.linux.version)
+        .env("UIDSLOT", slot.to_string());
+    let log = root.join(format!("g{generation}-m{mem}.log"));
+    match run_logged(c, &log, Duration::from_secs(400)) {
+        Ok(s) if s.success() => Ok(g),
+        Ok(s) => Err(format!(
+            "warmup.sh ({mem} MiB) ended with {}: {}",
+            s.code()
+                .map_or("a signal".to_string(), |c| format!("exit {c}")),
+            tail(&log)
+        )),
+        Err(e) => Err(format!("cannot run warmup.sh: {e}")),
+    }
 }
 
 impl VmOptions {
@@ -137,6 +221,8 @@ pub fn sink_mem_mib(slots: u64) -> u64 {
 }
 /// The first uid slot of Linux sample VMs (vmlib.sh: 3000–31999).
 pub const LINUX_SLOT_BASE: u32 = 3000;
+/// The uid slots of the warm-up VMs (vmlib.sh: 31990–31999, the end of the Linux range).
+pub const WARM_SLOT_BASE: u32 = LINUX_SLOT_END - 9;
 const LINUX_SLOT_END: u32 = 31999;
 /// The Android VM's uid slot (own-qemu.sh SLOT; its helpers get 1040).
 pub const ANDROID_SLOT: u32 = 40;
@@ -1481,9 +1567,19 @@ enum JobResult {
     Failed(String),
 }
 
-fn run_linux(job: &Job, path: &Path, slot: u32, dir: &Path, opts: &VmOptions) -> JobResult {
+fn run_linux(
+    job: &Job,
+    path: &Path,
+    slot: u32,
+    dir: &Path,
+    opts: &VmOptions,
+    warm: Option<&Path>,
+) -> JobResult {
     let mut c = script_cmd(&opts.script("vm/run-one.sh"));
     c.arg(path).arg(&job.tool).arg(&job.typ);
+    if let Some(w) = warm {
+        c.env("FILIA_WARM_DIR", w);
+    }
     c.env("IMG", &opts.linux.dir)
         .env("VERSION", &opts.linux.version)
         .env("UIDSLOT", slot.to_string())
@@ -1808,8 +1904,56 @@ pub fn run_until(
         }
     };
 
+    // the warm-up: one snapshot per guest memory size the batch's Linux runs need, taken now,
+    // in parallel, in the batch's own work folder (a failed one: those runs boot as before)
+    let warm: Option<Mutex<WarmState>> = opts.warmup.enabled.then(|| {
+        let root = work.path().join("warm");
+        let mut per_mem: BTreeMap<u64, usize> = BTreeMap::new();
+        for j in jobs
+            .iter()
+            .filter(|j| j.guest == Guest::Linux && warm_capable(&j.tool))
+        {
+            *per_mem.entry(guest_mem_mib(&j.tool)).or_default() += 1;
+        }
+        // a warm-up costs ~5 s before the first run and saves ~0.6 s per run (measured): only
+        // for memory sizes with enough runs in the batch
+        let mems: Vec<u64> = per_mem
+            .into_iter()
+            .filter(|&(_, n)| n >= WARM_MIN_RUNS)
+            .map(|(m, _)| m)
+            .collect();
+        let mut st = WarmState::default();
+        if mems.is_empty() || fs::create_dir(&root).is_err() {
+            return Mutex::new(st);
+        }
+        let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700));
+        let done: Vec<(u64, Result<PathBuf, String>)> = std::thread::scope(|ws| {
+            let hs: Vec<_> = mems
+                .iter()
+                .enumerate()
+                .map(|(i, &m)| {
+                    let root = &root;
+                    (m, ws.spawn(move || warm_up(opts, root, 0, m, WARM_SLOT_BASE + i as u32)))
+                })
+                .collect();
+            hs.into_iter()
+                .map(|(m, h)| (m, h.join().unwrap_or_else(|_| Err("warm-up panicked".into()))))
+                .collect()
+        });
+        for (m, r) in done {
+            match r {
+                Ok(g) => {
+                    st.current.insert(m, g);
+                }
+                Err(e) => eprintln!("filia: warm-up of the Linux VMs ({m} MiB) failed, those runs boot as before: {}", crate::safe(&e)),
+            }
+        }
+        st.generation = 1;
+        Mutex::new(st)
+    });
+    let warm_root = work.path().join("warm");
     let mut queue: VecDeque<usize> = (0..jobs.len()).collect();
-    let mut free_slots: Vec<u32> = (LINUX_SLOT_BASE..=LINUX_SLOT_END).rev().collect();
+    let mut free_slots: Vec<u32> = (LINUX_SLOT_BASE..WARM_SLOT_BASE).rev().collect();
     let mut load = Load::default();
     let (tx, rx) = std::sync::mpsc::channel::<(usize, u32, JobResult)>();
     let mut head_skips = 0u32;
@@ -1832,6 +1976,48 @@ pub fn run_until(
                 } else {
                     0
                 };
+                // this run's warm-up (and a new one after `every` runs of its memory size)
+                let mut warm_dir = None;
+                if job.guest == Guest::Linux
+                    && warm_capable(&job.tool)
+                    && let Some(w) = &warm
+                    && let Ok(mut st) = w.lock()
+                {
+                    let mem = guest_mem_mib(&job.tool);
+                    warm_dir = st.current.get(&mem).cloned();
+                    let every = opts.warmup.every;
+                    let runs = {
+                        let r = st.runs.entry(mem).or_default();
+                        *r += 1;
+                        *r
+                    };
+                    if warm_dir.is_some()
+                        && every > 0
+                        && runs >= every
+                        && !st.warming.contains(&mem)
+                    {
+                        st.runs.insert(mem, 0);
+                        st.warming.insert(mem);
+                        let generation = st.generation;
+                        st.generation += 1;
+                        let (warm, root) = (&warm, &warm_root);
+                        s.spawn(move || {
+                            let slot = WARM_SLOT_BASE + 5 + (generation % 5) as u32;
+                            let r = warm_up(opts, root, generation, mem, slot);
+                            if let Some(w) = warm
+                                && let Ok(mut st) = w.lock()
+                            {
+                                match r {
+                                    Ok(g) => {
+                                        st.current.insert(mem, g);
+                                    }
+                                    Err(e) => eprintln!("filia: new warm-up ({mem} MiB) failed, the last one stays: {}", crate::safe(&e)),
+                                }
+                                st.warming.remove(&mem);
+                            }
+                        });
+                    }
+                }
                 let tx = tx.clone();
                 let path = std::path::absolute(&paths[job.file]).unwrap_or(paths[job.file].clone());
                 let asink = &asink;
@@ -1844,7 +2030,7 @@ pub fn run_until(
                         Ok(()) if job.guest == Guest::Android => {
                             run_android(&path, &dir, opts, asink)
                         }
-                        Ok(()) => run_linux(job, &path, slot, &dir, opts),
+                        Ok(()) => run_linux(job, &path, slot, &dir, opts, warm_dir.as_deref()),
                     };
                     let _ = fs::remove_dir_all(&dir);
                     let _ = tx.send((j, slot, r));
@@ -2061,11 +2247,11 @@ pub fn android_kept(
             let (what, state, rest) = (w.next()?, w.next()?, w.next().unwrap_or(""));
             Some(match (what, state) {
                 ("snapshot", "current") => format!(
-                    "snapshot {} kept on disk, current: a reboot restores it, its baselines stay valid",
+                    "snapshot {} current (by default a new one at every activation, performance.sandbox_phone_snapshot); the baselines belong to the image and the machine and stay valid",
                     crate::safe(rest)
                 ),
                 ("snapshot", _) => format!(
-                    "snapshot on disk not current ({}): the next activation takes a new one and learns the baselines again",
+                    "snapshot not current ({}): the next activation takes a new one",
                     crate::safe(rest)
                 ),
                 ("baselines", "current") => {

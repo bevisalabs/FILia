@@ -78,8 +78,9 @@ check_image() { check_templates "$IMG"; }
 #     1010 ..  1099  Android helpers (own-qemu.sh HSLOT = SLOT + 1000)
 #     2000 ..  2999  stego-batch.sh (UIDSLOT .. UIDSLOT+JOBS-1, locked) and
 #                    run-one.sh runs started by hand
-#     3000 .. 31999  Linux sample VMs of FILia (`filia scan`, `filia sandbox`)
+#     3000 .. 31989  Linux sample VMs of FILia (`filia scan`, `filia sandbox`)
 #                    and of scheduler.py (--slot-base 3000)
+#    31990 .. 31999  FILia's warm-up VMs (warmup.sh)
 #   s + 32768        the own sink VM of a Linux run in slot s (run-one.sh SINK=own)
 #    65000           the shared sink of Linux runs (sink-pool.sh SINK_UIDSLOT)
 #    65001           the sink of Android runs (install-android.sh --activate,
@@ -221,21 +222,26 @@ scope() {
 # whose --die-with-parent then ends QEMU), so a killed run-one.sh leaves no
 # VM behind until the time limit. DETACH=1 (the shared sink of sink-pool.sh,
 # which must outlive the script that starts it) leaves that out.
+# WARM_SNAP=FILE (a warm-up snapshot, vm/warmup.sh) is bound read-only at /vm/snap.mig like the
+# image (through the mapping's mount namespace with a slot); QEXTRA adds QEMU arguments (the
+# QMP socket of warm-up and restore, -incoming).
 launch() {
-  dir=$1; slot=$2; rsrc=$3; ksrc=$4; isrc=$5; mem=$6; limit=$7; pre=""
+  dir=$1; slot=$2; rsrc=$3; ksrc=$4; isrc=$5; mem=$6; limit=$7; pre=""; ssrc=${WARM_SNAP:-}
   # QEMU 11.1 microvm with exactly 2048 MiB breaks virtio-blk ("virtio-blk
   # missing headers", the guest hangs on its disk); 2047 and 2049 work
   if [ "$MACHINE" = microvm ] && [ "$mem" = 2048 ]; then
     echo "note: 2048 MiB breaks virtio-blk on microvm (QEMU 11.1): using 2047" >&2; mem=2047
   fi
-  case "$dir$rsrc$ksrc$isrc" in *[[:space:]]*) echo "path with spaces: $dir $rsrc $ksrc $isrc" >&2; return 2;; esac
+  case "$dir$rsrc$ksrc$isrc$ssrc" in *[[:space:]]*) echo "path with spaces: $dir $rsrc $ksrc $isrc $ssrc" >&2; return 2;; esac
+  sbind=""; [ -z "$ssrc" ] || sbind="$ssrc $dir/snap.mnt"
   if [ -n "$slot" ]; then
     pre="unshare --user --mount --propagation private --map-users=0:$U:1 --map-users=1:${SUB%:*}:${SUB#*:} \
 --map-groups=0:$G:1 --map-groups=1:${SUBG%:*}:${SUBG#*:} $GROUPMAP --setgroups allow -- \
 sh -c 'umask 077; while [ \"\$1\" != -- ]; do mount --bind -o ro \"\$1\" \"\$2\" && mount -o remount,bind,ro \"\$2\" || exit 1; shift 2; done; shift; exec \"\$@\"' filia-binds \
-$rsrc $dir/root.mnt $ksrc $dir/kernel.mnt $isrc $dir/initrd.mnt -- \
+$rsrc $dir/root.mnt $ksrc $dir/kernel.mnt $isrc $dir/initrd.mnt $sbind -- \
 setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
     rsrc=$dir/root.mnt; ksrc=$dir/kernel.mnt; isrc=$dir/initrd.mnt
+    [ -z "$ssrc" ] || ssrc=$dir/snap.mnt
   fi
   # shellcheck disable=SC2086
   eval "set -- $pre"
@@ -249,14 +255,15 @@ setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
     --unsetenv LC_ALL \
     $ROOTVIEW --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc --tmpfs /tmp \
-    --ro-bind "$rsrc" /vm/rootfs.ext4 --ro-bind "$ksrc" /vm/vmlinuz --ro-bind "$isrc" /vm/initrd $BINDS \
+    --ro-bind "$rsrc" /vm/rootfs.ext4 --ro-bind "$ksrc" /vm/vmlinuz --ro-bind "$isrc" /vm/initrd \
+    ${ssrc:+--ro-bind "$ssrc" /vm/snap.mig} $BINDS \
     --seccomp 9 \
     -- $QEMU \
       -nodefaults -no-user-config -display none -nic none -no-reboot \
       -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
       $DBG $M -cpu host,vmx=off,svm=off,pmu=off -smp "${VM_CPUS:-1}" -m "$mem" \
       -kernel /vm/vmlinuz -initrd /vm/initrd -append "$APPEND" \
-      $(disk root /vm/rootfs.ext4 on) $DEVS \
+      $(disk root /vm/rootfs.ext4 on) $DEVS ${QEXTRA:-} \
     9<"$dir/deny.bpf" 8>&- 7>&- 19>&-
 }
 
@@ -264,5 +271,34 @@ setpriv --reuid=$slot --regid=$slot $SETGROUPS --"
 prepare_dir() {
   python3 -I "$(dirname "$0")/seccomp-deny.py" "$1/deny.bpf" >/dev/null
   # opened by the caller's shell (fd 9), never by a VM uid: the caller's only
-  chmod 0400 "$1/deny.bpf"; : >"$1/root.mnt"; : >"$1/kernel.mnt"; : >"$1/initrd.mnt"
+  chmod 0400 "$1/deny.bpf"; : >"$1/root.mnt"; : >"$1/kernel.mnt"; : >"$1/initrd.mnt"; : >"$1/snap.mnt"
 }
+
+# --- warm-up snapshots (vm/warmup.sh takes them, run-one.sh restores them) --------------------
+# A warm-up VM and every run restored from it must have the same machine: these build the parts
+# both use. The device set's version is in the snapshot's META (WARM_DEVSET): a snapshot of
+# another device set, QEMU or image is not used.
+WARM_DEVSET=1
+# the largest sample a restored run takes (the sample disk has this fixed size; larger: cold boot)
+WARM_SAMPLE_MAX=68719476736
+warm_append() {
+  echo "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/opt/filia/init panic=-1 quiet loglevel=3 $HARDEN filia.warm=1"
+}
+# warm_devs NETDEV-ARGS: the sample VM's disks (sample, scratch, results, params), consoles and
+# network card; the netdev's backend may differ between warm-up and run, its id may not
+warm_devs() {
+  echo "$(disk sample /vm/sample.raw on) $(disk scratch /vm/scratch.ext4 off) $(disk results /vm/results.raw off) \
+$(disk params /vm/params.raw on) -device $SER $(console 0 control.log) $(console 1 trace.log) $(console 2 output.log) \
+-netdev $1 -object filter-dump,id=d0,netdev=n0,file=/vm/sample.pcap -device $NETDEV,netdev=n0,mac=52:54:00:12:34:56"
+}
+# the QMP socket of warm-up and restore. (No VM generation id: microvm's ACPI tables have no
+# vmgenid device, the guest never sees it; init reseeds the random generator itself.)
+WARM_QEXTRA="-qmp unix:/vm/q/qmp.sock,server=on,wait=off"
+# warm_meta: what a snapshot belongs to (compared before every restore)
+warm_meta() {
+  printf 'devset %s\nqemu %s\nimage %s\nmachine %s\nmem %s\ncpus %s\nappend %s\n' "$WARM_DEVSET" \
+    "$("$QEMU" --version | head -1)" "$(sha256sum "$IMG/SHA256SUMS" | cut -c1-64)" "$MACHINE" "$1" "$2" \
+    "$(warm_append | sha256sum | cut -c1-64)"
+}
+# the default hardening line of the sample VM (run-one.sh, warmup.sh)
+HARDEN_DEFAULT="ia32_emulation=0 vsyscall=none slab_nomerge init_on_alloc=1 randomize_kstack_offset=on oops=panic panic_on_warn=1 lockdown=integrity module.sig_enforce=1"

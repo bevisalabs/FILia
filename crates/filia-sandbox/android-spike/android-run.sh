@@ -33,7 +33,9 @@ name=$(basename "$F"); type=$(echo "${name##*.}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0
 # one baseline per way the phone opens a file: extensions it treats alike share it
 # (tools/android-analyze.sh gives them the same MIME type)
 case $type in jpeg) type=jpg ;; heif) type=heic ;; m4v) type=mp4 ;; opus) type=ogg ;; esac
-snapid=$(sha256sum "$VB/snap/SHA256SUMS" | cut -c1-16)
+# the baselines' id: VB/BASEID (install-android.sh: image, machine, QEMU, CPU; a new snapshot at
+# every activation keeps it), else the snapshot's id
+if [ -f "$VB/BASEID" ]; then snapid=$(tr -cd '0-9a-f' <"$VB/BASEID" | cut -c1-16); else snapid=$(sha256sum "$VB/snap/SHA256SUMS" | cut -c1-16); fi
 BASE="${ANDROID_BASELINE:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/android-baseline}/$snapid/$type"
 run="r$(date +%s%N | tail -c 13)"
 

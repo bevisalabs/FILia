@@ -16,6 +16,11 @@
 # instead of booting: the baselines learned for it stay valid. A new snapshot is taken, and the
 # baselines are learned again, only if the kept one is missing or belongs to another image,
 # machine, QEMU or CPU, or if its hashes or the restore fail (RENEW=1: always).
+# ANDROID_SNAPSHOT=new (the default since 2 Jan 2027, the owner's warm-up rule): a new snapshot
+# at every activation (every analyser start: after each reboot, or `filia bundle activate`), so no
+# snapshot is reused across analyser starts and none is kept on disk; the baselines stay, keyed
+# by image, RAM folder, machine, QEMU and CPU (VB/BASEID), not by the snapshot.
+# ANDROID_SNAPSHOT=kept: the kept snapshot as described above.
 # The sink comes from the Linux sub-bundle (SINK_VERSION, default: the newest one installed in
 # ~/.local/share/filia/vm). The baselines of every type are learned for a new snapshot (or if
 # they are unfinished or of another version) from ~/.local/share/filia/android-samples
@@ -32,11 +37,18 @@ status() {
   V=$(awk 'NR == 1 && $1 == "filia-sandbox-android" {print $2}' "$D/MANIFEST" 2>/dev/null)
   [ -n "$V" ] || { echo "not an installed Android sub-bundle: $D" >&2; exit 2; }
   VB=${FILIA_ANDROID_VB:-/run/filia-vb}/android-$V; export FILIA_ANDROID=$D VB
-  why=$(kept_why "$D.snapshot" "$D" "$VB")
-  id=$(snap_id "$D.snapshot/snap"); [ ! -f "$VB/snap/SHA256SUMS" ] || id=$(snap_id "$VB/snap")
-  if [ -z "$why" ] && [ "$id" != "$(snap_id "$D.snapshot/snap")" ]; then why="the active snapshot is another one"; fi
+  if [ "${ANDROID_SNAPSHOT:-new}" = new ]; then
+    # a new snapshot at every activation: current is the active one, if any
+    id=$(snap_id "$VB/snap"); why=""
+    [ -n "$id" ] || why="not activated (a new snapshot is taken at the next activation)"
+  else
+    why=$(kept_why "$D.snapshot" "$D" "$VB")
+    id=$(snap_id "$D.snapshot/snap"); [ ! -f "$VB/snap/SHA256SUMS" ] || id=$(snap_id "$VB/snap")
+    if [ -z "$why" ] && [ "$id" != "$(snap_id "$D.snapshot/snap")" ]; then why="the active snapshot is another one"; fi
+  fi
   [ -n "$why" ] && echo "snapshot not-current $why" || echo "snapshot current $id"
   [ -n "$id" ] || return 0
+  [ ! -f "$VB/BASEID" ] || id=$(baseline_id "$VB")
   why=$(baselines_why "${ANDROID_BASELINE:-$DATA/android-baseline}" "$id")
   [ -n "$why" ] && echo "baselines not-current $why" || echo "baselines current $(sed -n 's/^learned //p' "${ANDROID_BASELINE:-$DATA/android-baseline}/$id/INFO")"
 }
@@ -82,8 +94,11 @@ activate() {
   # the sink of Android runs: uid slot 65001, never the Linux runs' shared sink (65000, vmlib.sh)
   VERSION=$SV SINK_UIDSLOT=65001 SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
   export FILIA_ANDROID=$D VB NET=sink MOBILE=1 SINK_SOCK=$SD/sock/slot0.sock
-  local K=$D.snapshot why t0; t0=$(date +%s)
-  if [ "${RENEW:-0}" = 1 ]; then why="asked for (RENEW=1)"; else why=$(kept_why "$K" "$D" "$VB"); fi
+  local K=$D.snapshot why t0 mode=${ANDROID_SNAPSHOT:-new}; t0=$(date +%s)
+  case $mode in new|kept) ;; *) echo "ANDROID_SNAPSHOT: new or kept" >&2; exit 2 ;; esac
+  if [ "${RENEW:-0}" = 1 ]; then why="asked for (RENEW=1)"
+  elif [ "$mode" = new ]; then why="one at every analyser start (ANDROID_SNAPSHOT=new)"
+  else why=$(kept_why "$K" "$D" "$VB"); fi
   if [ -z "$why" ]; then
     echo "the snapshot kept on disk fits this host and image: restoring it"
     local L; L=$(mktemp "${TMPDIR:-/tmp}/filia-restore-test.XXXXXX")
@@ -98,8 +113,9 @@ activate() {
     echo "a new snapshot: $why"
     new_snapshot
     echo "activated: FILIA_ANDROID=$D (templates and a new snapshot $(snap_id "$VB/snap") in $VB)"
-    keep_snapshot "$K" "$D" "$VB" || true
+    if [ "$mode" = kept ]; then keep_snapshot "$K" "$D" "$VB" || true; else drop_kept "$K"; fi
   fi
+  base_id "$D" "$VB" >"$VB/BASEID"; chmod 0444 "$VB/BASEID"
   baselines "$D" "$SV"
 }
 
@@ -119,8 +135,12 @@ new_snapshot() {
 # the baselines of the active snapshot: learned from the researcher's benign samples, if they are
 # not there, unfinished or of another version
 baselines() {
-  local D=$1 SV=$2 id why BR=${ANDROID_BASELINE:-$DATA/android-baseline}
-  id=$(snap_id "$VB/snap"); why=$(baselines_why "$BR" "$id")
+  local D=$1 SV=$2 id why BR=${ANDROID_BASELINE:-$DATA/android-baseline} old
+  id=$(baseline_id "$VB")
+  # baselines learned before the id changed from the snapshot's to VB/BASEID: taken over once
+  old=$(snap_id "$VB/snap")
+  if [ ! -d "$BR/$id" ] && [ -n "$old" ] && [ -d "$BR/$old" ]; then cp -a "$BR/$old" "$BR/$id" && echo "baselines: those of snapshot $old taken over as $id"; fi
+  why=$(baselines_why "$BR" "$id")
   if [ -z "$why" ]; then echo "baselines: current for snapshot $id ($(sed -n 's/^learned //p' "$BR/$id/INFO")): not learned again"; return; fi
   echo "baselines: $why"
   local SM=${ANDROID_SAMPLES:-$DATA/android-samples}

@@ -775,7 +775,7 @@ fn scan(a: RunArgs, mode: Mode, reporting: &Reporting) -> Result<()> {
     // phase 5 is checked before the scan, so a missing engine is known early;
     // the static scan runs either way
     let sandbox_runner = if c.sandbox.enabled {
-        let r = sandbox::runner(&c.sandbox);
+        let r = sandbox::runner_with(&c.sandbox, &c.performance);
         if let Err(why) = &r {
             eprintln!(
                 "Warning: the sandbox (phase 5) will not run: {why}. The static scan runs; the exit status will be 1."

@@ -493,6 +493,90 @@ own-sink and Linux ranges (now 100–999, clear of the Android helpers); the pho
 | `setup-analysis-host.sh` | done (dry run or applied) | | usage, `--apply` without root | |
 | `bundle.sh` and the recipes | bundle written | a step failed | usage | |
 
+### 6.3 Warm-up: runs restored from a snapshot taken at the analyser's start
+
+Since 2 Jan 2027, the Linux runs are **restored from a snapshot instead of booted**
+(`[performance] sandbox_warmup = true`, the default).
+
+**When ("analyser start").** FILia warms up at the start of every sandbox batch: each phase 5 of
+a `filia scan`, each scan of `filia scan --serve`, each `filia sandbox`. For each guest memory
+size the batch needs (1024 MiB for archives, 2048 for audio, 2560 for `open`), `vm/warmup.sh`
+does three things:
+
+1. boots one sample VM as far as init gets without a file;
+2. lets it say `FILIA:warm`;
+3. pauses it and saves its RAM (mapped-ram, ~150–180 MiB used) into the batch's own work folder
+   (0700, removed at the end of the batch).
+
+With `sandbox_warmup_every = N`, a new warm-up is taken after N runs of one size; the runs keep
+using the last one until the new one is ready. A snapshot is never shipped, never kept past its
+batch and never shared between hosts, so nothing in it is known before the analyser starts.
+
+**Each run** gets a fresh jailed QEMU, fresh sample, scratch and results disks and a fresh params
+disk. The params disk (read-only, written by the host) carries:
+
+* the run's settings, instead of the kernel command line;
+* the current time;
+* 32 bytes of the host's entropy.
+
+run-one.sh restores the RAM and lets the VM run. init then reads the params disk, sets the clock,
+writes the entropy and **forces the kernel's random generator to reseed** (`RNDRESEEDCRNG`: the
+pool with those bytes and the CPU's RDRAND/RDSEED). It drops every block it had cached of the
+empty warm-up disks, and goes on as a booted run does. The VM is used once and discarded.
+
+microvm has no VM generation id device (its ACPI tables have none; tested), so the reseed is
+explicit. QEMU's self-announcement after a restore is limited to one round at once, while the
+card is still down. With the default rounds the guest sent a gratuitous ARP that no booted VM
+sends. (`announce-rounds 0` made QEMU 11.2 crash at the guest's power-off, exit 139.)
+
+**The same in every run of one warm-up:**
+
+* the guest kernel's address layout (KASLR);
+* its early heap and stack layout;
+* whatever init did before `warm` (the mounts of /proc, /sys, /dev).
+
+An exploit tuned on one run fits the other runs of that warm-up. It cannot carry anything from
+one run to the next: nothing a run writes survives it.
+
+**No longer done in a run:** the guest kernel does not parse the sample disk's partition table.
+It scanned only the empty warm-up disk.
+
+**Boots as before:**
+
+* `watermark` and `steganalysis` (the models disk is not in the warm-up's device set);
+* `MACHINE=q35`, `NET=0`, `DEBUG`, `TRACE=strace`, `DBG_INIT` and an own `HARDEN`;
+* samples over 64 GiB (the warm-up's sample disk has a fixed size);
+* any run whose restore fails (run-one.sh then boots it; `start cold-after-failed-restore` in
+  its status).
+
+Each run's status says `start warm` or `start cold`.
+
+**Measured** on nagini-arch (nested, loaded; 5 interleaved pairs of a bsdtar run on a small
+zip, same items):
+
+| | cold boot | restored |
+|---|---:|---:|
+| QEMU wall, median | 3.99 s | 3.39 s |
+| whole run-one.sh, median | 7.52 s | 7.28 s |
+
+In `open` runs of a JPEG (3 pairs: 49.3 vs 44.4 s median), the items were identical between a
+warm and a cold run whenever Chromium did the same. A warm-up itself takes 2.6–3.8 s (boot) plus
+1.7–2.2 s (snapshot).
+
+The restore is bound by loading the RAM file into the guest (1.4 s of the 1.8 s on this host,
+the VM's scope capped at one CPU). Mapping the snapshot's RAM file copy-on-write instead
+(`memory-backend-file,share=off,readonly=on`, `x-ignore-shared`) restored in 0.46–0.57 s in a
+test. It was not adopted: the VMs of one warm-up would then share read-only physical pages while
+they run, a cross-VM side channel the copy avoids.
+
+**Android:** `[performance] sandbox_phone_snapshot = "new"` (the default) takes a new phone
+snapshot at every activation. For the phone, "analyser start" is the activation: after each
+reboot, or `filia bundle activate`. No phone snapshot is reused across analyser starts or kept
+on disk. The baselines no longer belong to one snapshot but to what makes the phone behave: the
+image, the RAM folder, the machine, QEMU, the CPU and its flags (`VB/BASEID`). A new snapshot
+does not mean learning them again; baselines learned under the old id are taken over once.
+`"kept"` is the behaviour of PR #66: the snapshot kept on disk comes back after a reboot.
+
 ## 7. Network runs: a sink VM, both ends of the wire
 
 **The network is always on** (owner, 17 Dec 2026): every sample VM gets one network card, so

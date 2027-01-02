@@ -269,9 +269,22 @@ enum Inner {
 
 /// The runner of phase 5 for `[sandbox]`, or why the sandbox cannot run.
 pub fn runner(s: &filia_config::Sandbox) -> Result<SandboxRunner, String> {
+    runner_with(s, &filia_config::Performance::default())
+}
+
+/// [`runner`] with the setup's `[performance]` (the warm-up of the VM sandbox).
+pub fn runner_with(
+    s: &filia_config::Sandbox,
+    p: &filia_config::Performance,
+) -> Result<SandboxRunner, String> {
     let inner = if s.engine == "vm" {
-        ensure_android_active(s);
-        Inner::Vm(Box::new(vm_options(s)?))
+        ensure_android_active(s, p);
+        let mut o = vm_options(s)?;
+        o.warmup = filia_sandbox::vm::Warmup {
+            enabled: p.sandbox_warmup,
+            every: p.sandbox_warmup_every,
+        };
+        Inner::Vm(Box::new(o))
     } else {
         Inner::Containers {
             opts: options(s, &[])?,
@@ -296,7 +309,7 @@ fn ram_folder() -> PathBuf {
 /// restores the snapshot kept on disk, so its baselines stay valid (owner, 2 Jan 2027). Never silent: it says so on
 /// stderr, and the script's output goes there too. If it fails, the scan goes on without the
 /// phone and says why (as before: "not activated").
-fn ensure_android_active(s: &filia_config::Sandbox) {
+fn ensure_android_active(s: &filia_config::Sandbox, p: &filia_config::Performance) {
     if !s.guests.iter().any(|g| g == "android") || !std::path::Path::new("/dev/kvm").exists() {
         return;
     }
@@ -309,10 +322,10 @@ fn ensure_android_active(s: &filia_config::Sandbox) {
         return;
     }
     eprintln!(
-        "Android: the sub-bundle {} is installed but not activated (after a reboot): activating it now (install-android.sh --activate; about a minute from the snapshot kept on disk, else a new one and its baselines: up to an hour) …",
+        "Android: the sub-bundle {} is installed but not activated (after a reboot): activating it now (install-android.sh --activate: a new phone snapshot, a few minutes; baselines only if there are none for this image and machine: up to an hour) …",
         filia_sandbox::safe(&a.version)
     );
-    match activate_android(s, Some(&a.version), true) {
+    match activate_android(s, p, Some(&a.version), true) {
         Ok(()) => eprintln!("Android: activated."),
         Err(e) => eprintln!(
             "Android: activation failed: {}; the phone does not run in this scan (`filia bundle check` shows why)",
@@ -325,6 +338,7 @@ fn ensure_android_active(s: &filia_config::Sandbox) {
 /// newest). `to_stderr`: the script's output goes to stderr (a scan may write JSON to stdout).
 pub fn activate_android(
     s: &filia_config::Sandbox,
+    p: &filia_config::Performance,
     version: Option<&str>,
     to_stderr: bool,
 ) -> Result<()> {
@@ -344,6 +358,7 @@ pub fn activate_android(
         ("IMG", linux.dir.as_os_str()),
         ("ANDROID_BASELINE", bl.as_os_str()),
         ("ANDROID_SAMPLES", samples.as_os_str()),
+        ("ANDROID_SNAPSHOT", OsStr::new(&p.sandbox_phone_snapshot)),
     ];
     let st = if to_stderr {
         foreground_to_stderr(&script, &args, &env)?
@@ -484,6 +499,7 @@ pub fn vm_options(s: &filia_config::Sandbox) -> Result<filia_sandbox::vm::VmOpti
         analyses: resolved,
         models: models_root,
         android_short_quiet: s.android_quiet == "short",
+        warmup: filia_sandbox::vm::Warmup::default(),
     })
 }
 
@@ -1013,8 +1029,8 @@ fn newest_android(
 }
 
 fn activate(a: ActivateArgs) -> Result<()> {
-    let s = settings(&a.cfg)?.sandbox;
-    activate_android(&s, a.version.as_deref(), false)
+    let c = settings(&a.cfg)?;
+    activate_android(&c.sandbox, &c.performance, a.version.as_deref(), false)
 }
 
 fn baseline(a: BaselineArgs) -> Result<()> {

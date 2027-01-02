@@ -18,7 +18,7 @@ case $N in ''|*[!0-9]*|0) echo "N: a number of runs per file" >&2; exit 2 ;; esa
 . "$HERE/tools/android-snapshot.sh"   # items_version
 [ -f "$VB/snap/SHA256SUMS" ] || { echo "not activated: no snapshot in $VB (install-android.sh --activate $FILIA_ANDROID)" >&2; exit 2; }
 [ -d "$SAMPLES" ] || { echo "no sample folder $SAMPLES" >&2; exit 2; }
-snapid=$(sha256sum "$VB/snap/SHA256SUMS" | cut -c1-16)
+snapid=$(baseline_id "$VB")   # (the baselines' id: VB/BASEID, tools/android-snapshot.sh)
 ROOT="${ANDROID_BASELINE:-$DATA/android-baseline}"
 
 # the types the phone's analysis knows (tools/android-analyze.sh), aliases as android-run.sh
