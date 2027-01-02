@@ -2023,6 +2023,55 @@ pub fn android_baseline(
     Some((id, types))
 }
 
+/// Whether the phone's snapshot kept on disk and its baselines fit this host, image and FILia
+/// (`install-android.sh --status`): one line each, for `filia bundle check`. Without them (or
+/// with a "not current" one) the next activation takes a new snapshot or learns again.
+pub fn android_kept(
+    scripts: &Path,
+    data: &Path,
+    ram: &Path,
+    android: &Installed,
+) -> io::Result<Vec<String>> {
+    let mut c = Command::new(scripts.join("android-spike/install-android.sh"));
+    clean_env(&mut c);
+    let o = c
+        .arg("--status")
+        .arg(&android.dir)
+        .env("FILIA_ANDROID_VB", ram)
+        .env("ANDROID_BASELINE", data.join("android-baseline"))
+        .output()?;
+    if !o.status.success() {
+        return Err(io::Error::other(crate::safe(
+            String::from_utf8_lossy(&o.stderr).trim(),
+        )));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.splitn(3, ' ');
+            let (what, state, rest) = (w.next()?, w.next()?, w.next().unwrap_or(""));
+            Some(match (what, state) {
+                ("snapshot", "current") => format!(
+                    "snapshot {} kept on disk, current: a reboot restores it, its baselines stay valid",
+                    crate::safe(rest)
+                ),
+                ("snapshot", _) => format!(
+                    "snapshot on disk not current ({}): the next activation takes a new one and learns the baselines again",
+                    crate::safe(rest)
+                ),
+                ("baselines", "current") => {
+                    format!("baselines current (learned {})", crate::safe(rest))
+                }
+                ("baselines", _) => format!(
+                    "baselines not current ({}): filia bundle baseline --android",
+                    crate::safe(rest)
+                ),
+                _ => return None,
+            })
+        })
+        .collect())
+}
+
 /// The kind of a bundle file, by its name: `filia-sandbox-vm-V.tar` or
 /// `filia-sandbox-android-V.tar`, and its version.
 pub fn bundle_name(path: &Path) -> Option<(Guest, String)> {

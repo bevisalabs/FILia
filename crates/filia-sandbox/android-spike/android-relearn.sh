@@ -1,7 +1,7 @@
 #!/bin/bash
 # Learn every Android baseline again for the current snapshot: each benign file in SAMPLES is run
 # N times (android-run.sh LEARN=1) and its items become the baseline of its type. A new snapshot
-# (every activation, e.g. after a reboot) needs this: baselines are kept per snapshot.
+# needs this: baselines are kept per snapshot (which install-android.sh keeps over a reboot).
 #   android-relearn.sh [SAMPLES] [N]
 # SAMPLES: benign files only, default ~/.local/share/filia/android-samples (the researcher's own
 # set; more and more varied files make a better baseline); N runs per file, default 2.
@@ -15,6 +15,7 @@ SAMPLES=${1:-$DATA/android-samples}; N=${2:-2}
 case $N in ''|*[!0-9]*|0) echo "N: a number of runs per file" >&2; exit 2 ;; esac
 [ -n "${FILIA_ANDROID:-}" ] || { echo "set FILIA_ANDROID to the installed Android sub-bundle" >&2; exit 2; }
 . "$HERE/tools/android-env.sh"
+. "$HERE/tools/android-snapshot.sh"   # items_version
 [ -f "$VB/snap/SHA256SUMS" ] || { echo "not activated: no snapshot in $VB (install-android.sh --activate $FILIA_ANDROID)" >&2; exit 2; }
 [ -d "$SAMPLES" ] || { echo "no sample folder $SAMPLES" >&2; exit 2; }
 snapid=$(sha256sum "$VB/snap/SHA256SUMS" | cut -c1-16)
@@ -44,6 +45,10 @@ rm -rf "${ROOT:?}/$snapid"
 echo "learning ${#files[@]} files x $N runs into $ROOT/$snapid"
 t0=$(date +%s)
 "$HERE/android-baseline.sh" "$N" "${files[@]}" | grep -vE '^baseline ' || true
+# only now: without this file the baselines count as unfinished and are learned again
+n=$(find "$ROOT/$snapid" -path '*/runs/*.items' | wc -l)
+[ "$n" -gt 0 ] || { echo "no run succeeded: nothing learned" >&2; exit 1; }
+{ echo "learned $(date -u +%FT%TZ)"; echo "items $(items_version)"; echo "runs $n of $(( ${#files[@]} * N ))"; } >"$ROOT/$snapid/INFO"
 echo "learned in $(( $(date +%s) - t0 )) s:"
 for d in "$ROOT/$snapid"/*/; do
   ty=$(basename "$d")

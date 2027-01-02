@@ -10,6 +10,7 @@
 #   own-qemu.sh wifi     switch Wi-Fi on and connect to the simulated access point (NET=sink)
 #   own-qemu.sh snapshot pause the booted, idle phone and keep RAM + disks as templates ($VB/snap)
 #   own-qemu.sh stop     power off and stop the helpers
+#   own-qemu.sh machine  print what a snapshot taken now would depend on (machine, QEMU)
 # SNAP=1 start: restore the snapshot instead of booting (then fresh entropy and the current time).
 #
 # JAIL=1 (default): FILia's jail of the Linux VM sandbox (../vm/vmlib.sh), for QEMU and for every
@@ -531,6 +532,7 @@ wifi() {
 }
 
 case "${1:-}" in
+  machine) echo "machine devset=$DEVSET cpus=$CPUS mem=$MEM jail=$JAIL"; echo "qemu $QEMU $("$QEMU" --version | head -1)" ;;
   start) start ;;
   deliver) deliver ;;
   analyze) analyze ;;
@@ -538,5 +540,5 @@ case "${1:-}" in
   sh) shift; sh_ "$@" ;;
   snapshot) snapshot ;;
   stop) stop ;;
-  *) echo "usage: own-qemu.sh start | sh CMD | deliver | wifi | snapshot | stop" >&2; exit 2 ;;
+  *) echo "usage: own-qemu.sh start | sh CMD | deliver | wifi | snapshot | stop | machine" >&2; exit 2 ;;
 esac

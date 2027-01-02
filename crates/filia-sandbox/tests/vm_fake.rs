@@ -393,3 +393,205 @@ fn the_analyses_of_the_setup_run_on_the_files_they_read() {
     r3.sort();
     assert_eq!(r3, ["audio", "open", "watermark"]);
 }
+
+/// `install-android.sh --activate` over a reboot, with the real script and stand-ins for the
+/// phone (own-qemu.sh), the sink and the learning: the snapshot kept on disk comes back and the
+/// baselines are not learned again; it is taken anew, with new baselines, exactly when it is
+/// missing, damaged, does not restore, or belongs to another image, machine, QEMU or CPU.
+#[test]
+fn the_phones_snapshot_outlives_a_reboot() {
+    if !have("sha256sum") || !have("xargs") || !Path::new("/proc/cpuinfo").exists() {
+        eprintln!("no coreutils or findutils: skipped");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let spike = t.join("s/android-spike");
+    fs::create_dir_all(spike.join("tools")).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("android-spike");
+    for f in [
+        "install-android.sh",
+        "tools/android-snapshot.sh",
+        "tools/android-analyze.sh",
+        "tools/android-items-guest.sh",
+        "tools/android-items.py",
+    ] {
+        fs::copy(src.join(f), spike.join(f)).unwrap();
+    }
+    script(&spike.join("cpu-check.sh"), "exit 0\n");
+    script(
+        &t.join("bin/qemu-system-x86_64"),
+        "echo 'name \"virtio-gpu-pci\"'\n",
+    );
+    script(&t.join("s/vm/sink-pool.sh"), "exit 0\n");
+    // the phone: a snapshot has new contents each time; a restore can be made to fail
+    script(
+        &spike.join("own-qemu.sh"),
+        r#"W=$(cd "$(dirname "$0")/../.." && pwd); echo "phone ${SNAP:-0} $1" >>"$W/log"
+F="SNAP.txt vm.mig os.qcow2 persistent.qcow2 sdcard.qcow2 pflash.img pstore access-kregistry hwcomposer-pmem"
+case $1 in
+  machine) cat "$W/machine" ;;
+  start) if [ "${SNAP:-0}" = 1 ] && [ -e "$W/once" ]; then mv "$W/once" "$W/was"; echo busy; exit 1; fi
+    [ "${SNAP:-0}" = 0 ] || { [ ! -e "$W/no-restore" ] && [ -f "$VB/snap/vm.mig" ]; } || { echo "restore failed"; exit 1; }
+    echo "boot completed" ;;
+  sh) echo "MOBILE WIFI " ;;
+  deliver|wifi) echo ok ;;
+  snapshot) mkdir "$VB/snap" && cd "$VB/snap" || exit 1
+    echo x >>"$W/taken"
+    for f in $F; do echo "$f $(wc -l <"$W/taken")" >$f; done
+    sha256sum $F >SHA256SUMS; echo saved ;;
+esac
+"#,
+    );
+    script(
+        &spike.join("android-relearn.sh"),
+        r#"HERE=$(cd "$(dirname "$0")" && pwd); echo learn >>"$HERE/../../log"
+. "$HERE/tools/android-snapshot.sh"; d=$ANDROID_BASELINE/$(snap_id "$VB/snap")
+mkdir -p "$d/png/runs"; printf 'learned now\nitems %s\n' "$(items_version)" >"$d/INFO"
+"#,
+    );
+    fs::write(t.join("machine"), "machine devset=2\nqemu q 11.2.0\n").unwrap();
+    let data = t.join("data/filia");
+    let image = data.join("android/1");
+    fs::create_dir_all(image.join("vb")).unwrap();
+    for f in ["a.raw", "a.img", "bootloader.qemu", "SHA256SUMS"] {
+        fs::write(image.join("vb").join(f), f).unwrap();
+    }
+    fs::write(image.join("MANIFEST"), "filia-sandbox-android 1\n").unwrap();
+    fs::write(image.join("SHA256SUMS"), "first image\n").unwrap();
+    fs::create_dir_all(data.join("vm/1")).unwrap();
+    fs::write(data.join("vm/1/sink.ext4"), "").unwrap();
+    fs::create_dir_all(data.join("android-samples")).unwrap();
+    let ram = t.join("ram");
+    fs::create_dir_all(&ram).unwrap();
+
+    let call = |mode: &str| {
+        let path = format!(
+            "{}:{}",
+            t.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = std::process::Command::new(spike.join("install-android.sh"))
+            .arg(mode)
+            .arg(&image)
+            .env("PATH", path)
+            .env("XDG_DATA_HOME", t.join("data"))
+            .env("FILIA_ANDROID_VB", &ram)
+            .env("ANDROID_BASELINE", data.join("android-baseline"))
+            .env("TMPDIR", t)
+            .env_remove("RENEW")
+            .env_remove("RELEARN")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            o.status.success(),
+            "{out}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        out
+    };
+    // a reboot: the RAM folder is empty again; then what the activation did
+    let reboot = || {
+        fs::remove_dir_all(ram.join("android-1")).ok();
+        fs::write(t.join("log"), "").unwrap();
+        let out = call("--activate");
+        let log = fs::read_to_string(t.join("log")).unwrap();
+        let id = sha(&ram.join("android-1/snap/SHA256SUMS"));
+        (log.contains("snapshot"), log.contains("learn"), id, out)
+    };
+    let kept = data.join("android/1.snapshot");
+    let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+
+    let (taken, learned, first, out) = reboot();
+    assert!(taken && learned, "{out}");
+    assert!(out.contains("no snapshot is kept on disk"), "{out}");
+    let status = call("--status");
+    assert!(
+        status.contains(&format!("snapshot current {first}"))
+            && status.contains("baselines current now"),
+        "{status}"
+    );
+    // read-only, and no sub-bundle of its own
+    for p in [&kept, &kept.join("KEY"), &kept.join("snap/vm.mig")] {
+        let m = fs::metadata(p).unwrap().permissions().mode();
+        assert_eq!(m & 0o222, 0, "{p:?}");
+    }
+    assert_eq!(filia_sandbox::bundles::installed(&data, &ram).len(), 1);
+
+    // the reboot: the same snapshot, nothing learned
+    let (taken, learned, id, out) = reboot();
+    assert!(!taken && !learned, "{out}");
+    assert_eq!(id, first);
+
+    // a restore test that fails once (a busy host) costs nothing
+    fs::write(t.join("once"), "").unwrap();
+    let (taken, learned, id, out) = reboot();
+    assert!(!taken && !learned && t.join("was").exists(), "{out}");
+    assert_eq!(id, first);
+
+    // the learning was interrupted: only that again
+    fs::remove_file(data.join("android-baseline").join(&first).join("INFO")).unwrap();
+    assert!(call("--status").contains("baselines not-current the learning did not finish"));
+    let (taken, learned, id, out) = reboot();
+    assert!(!taken && learned, "{out}");
+    assert_eq!(id, first);
+
+    // everything that needs a new snapshot, one after the other
+    let machine = |s: &str| fs::write(t.join("machine"), s).unwrap();
+    let edit = |f: &str, change: &dyn Fn(String) -> String| {
+        let p = kept.join(f);
+        mode(&p, 0o644);
+        fs::write(&p, change(fs::read_to_string(&p).unwrap())).unwrap();
+        mode(&p, 0o444);
+    };
+    let changes: [(&str, &dyn Fn()); 7] = [
+        ("hashes do not match", &|| {
+            edit("snap/vm.mig", &|s| s + "changed")
+        }),
+        ("alone (os.qcow2)", &|| {
+            mode(&kept.join("snap/os.qcow2"), 0o666)
+        }),
+        ("another QEMU (was q 11.2.0, now q 11.3.0)", &|| {
+            machine("machine devset=2\nqemu q 11.3.0\n")
+        }),
+        ("another virtual machine", &|| {
+            machine("machine devset=3\nqemu q 11.3.0\n")
+        }),
+        ("other CPU flags: -fantasy", &|| {
+            edit("KEY", &|s| s.replace("cpuflags ", "cpuflags fantasy "))
+        }),
+        ("another Android image", &|| {
+            fs::write(image.join("SHA256SUMS"), "second image\n").unwrap()
+        }),
+        ("the restore test failed: restore failed", &|| {
+            fs::write(t.join("no-restore"), "").unwrap()
+        }),
+    ];
+    let mut before = first;
+    for (why, change) in changes {
+        change();
+        let (taken, learned, id, out) = reboot();
+        assert!(taken && learned, "{why}: {out}");
+        assert!(out.contains(why), "{why}: {out}");
+        assert_ne!(id, before, "{why}");
+        fs::remove_file(t.join("no-restore")).ok();
+        // and the new one is kept in turn
+        let (taken, learned, again, out) = reboot();
+        assert!(!taken && !learned, "after {why}: {out}");
+        assert_eq!(again, id);
+        before = id;
+    }
+    // (the temporary folder is removed by this process: its folders must be writable)
+    mode(&kept, 0o755);
+    mode(&kept.join("snap"), 0o755);
+}
+
+/// The snapshot id of a SHA256SUMS file (android-run.sh: the first 16 characters of its hash).
+fn sha(p: &Path) -> String {
+    let o = std::process::Command::new("sha256sum")
+        .arg(p)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout[..16]).into_owned()
+}

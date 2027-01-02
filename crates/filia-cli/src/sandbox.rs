@@ -292,7 +292,8 @@ fn ram_folder() -> PathBuf {
 /// Android after a reboot (owner, 26 Dec 2026): the RAM folder is gone, so the first scan that
 /// needs the phone activates the installed sub-bundle again, by the same script and with the
 /// same checks as `install-android.sh --activate` (CPU, QEMU display device, a RAM folder of the
-/// user's own, both phone links up before the snapshot is saved). Never silent: it says so on
+/// user's own, both phone links up before a snapshot is saved or a kept one is used). The script
+/// restores the snapshot kept on disk, so its baselines stay valid (owner, 2 Jan 2027). Never silent: it says so on
 /// stderr, and the script's output goes there too. If it fails, the scan goes on without the
 /// phone and says why (as before: "not activated").
 fn ensure_android_active(s: &filia_config::Sandbox) {
@@ -308,7 +309,7 @@ fn ensure_android_active(s: &filia_config::Sandbox) {
         return;
     }
     eprintln!(
-        "Android: the sub-bundle {} is installed but not activated (after a reboot): activating it now (install-android.sh --activate; a few minutes) …",
+        "Android: the sub-bundle {} is installed but not activated (after a reboot): activating it now (install-android.sh --activate; about a minute from the snapshot kept on disk, else a new one and its baselines: up to an hour) …",
         filia_sandbox::safe(&a.version)
     );
     match activate_android(s, Some(&a.version), true) {
@@ -1211,6 +1212,13 @@ pub fn check_vm(s: &filia_config::Sandbox) -> Result<bool> {
             None => println!(
                 "Android:  selected, not installed: filia bundle prepare (online), then filia bundle install BUNDLE"
             ),
+        }
+        // the kept snapshot and its baselines: notes, they never keep a scan from running
+        if let (Some(d), Some(a)) = (&scripts, inst.iter().find(|i| i.guest == "android")) {
+            match vm::android_kept(d, &data, &ram, a) {
+                Ok(lines) => lines.iter().for_each(|l| println!("  {l}")),
+                Err(e) => println!("  the kept snapshot was not checked: {e}"),
+            }
         }
     }
     match vm_options(s) {

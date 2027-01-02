@@ -459,7 +459,10 @@ Sub-bundles built before go in with `bundle prepare --sub-bundles DIR` (no rebui
 `bundle install --no-baseline` leaves the baseline for later. Android's templates and snapshot
 live in a RAM folder that is gone after a reboot: the first scan that needs the phone activates
 it again by itself (the same script and checks as `install-android.sh --activate`, said on
-stderr), and `filia bundle check` shows the state. With containers: `filia bundle check`
+stderr). The snapshot is also kept on disk (about 2.6 GB next to the image), so this takes about
+a minute and the phone's baselines stay valid; only another image, QEMU or CPU, or a snapshot that
+no longer restores, needs a new one and about 45 minutes of learning. `filia bundle check` shows
+the state of both. With containers: `filia bundle check`
 (engine, runtimes, image) and `filia bundle prepare` (builds the image on this machine; the only
 step that needs the network). If the sandbox cannot run during a scan (no
 sub-bundle, no engine, no image, no VM runtime), the static result is still written, it says that

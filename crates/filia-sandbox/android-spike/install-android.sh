@@ -2,6 +2,7 @@
 # Installs the Android sub-bundle on the analysis host (offline), and activates it.
 #   install-android.sh filia-sandbox-android-<version>.tar [DEST]   install, then activate
 #   install-android.sh --activate DEST                              activate again (after a reboot)
+#   install-android.sh --status DEST                                is the kept snapshot current?
 # Install: only the expected member names and types (regular files, folders) are extracted,
 # every file is checked against the bundle's SHA256SUMS (and nothing unlisted may be there),
 # the CPU must be x86-64-v3, and the folder is made read-only:
@@ -10,13 +11,52 @@
 # a tmpfs of the caller's, see the README; it is gone after a reboot) as android-<version>/, the
 # phone is booted once with its Wi-Fi and mobile link into a sink and saved as the snapshot every
 # run restores (it restores only into this QEMU and machine, so it is made here, not bundled).
+# The snapshot is also kept on disk (DEST.snapshot, read-only, tools/android-snapshot.sh). After a
+# reboot it is copied back, its hashes are checked and a restore is tried (phone up, both links)
+# instead of booting: the baselines learned for it stay valid. A new snapshot is taken, and the
+# baselines are learned again, only if the kept one is missing or belongs to another image,
+# machine, QEMU or CPU, or if its hashes or the restore fail (RENEW=1: always).
 # The sink comes from the Linux sub-bundle (SINK_VERSION, default: the newest one installed in
-# ~/.local/share/filia/vm). Then the baselines of every type are learned again for the new
-# snapshot from ~/.local/share/filia/android-samples (ANDROID_SAMPLES; RELEARN=0 skips it).
+# ~/.local/share/filia/vm). The baselines of every type are learned for a new snapshot (or if
+# they are unfinished or of another version) from ~/.local/share/filia/android-samples
+# (ANDROID_SAMPLES; RELEARN=0 skips it).
 # Afterwards: FILIA_ANDROID=DEST ./own-qemu.sh / android-run.sh.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/filia
+. "$HERE/tools/android-snapshot.sh"
+
+# the kept snapshot and the baselines, for "filia bundle check" (hashes are checked when activating)
+status() {
+  local D=$1 V VB why id
+  V=$(awk 'NR == 1 && $1 == "filia-sandbox-android" {print $2}' "$D/MANIFEST" 2>/dev/null)
+  [ -n "$V" ] || { echo "not an installed Android sub-bundle: $D" >&2; exit 2; }
+  VB=${FILIA_ANDROID_VB:-/run/filia-vb}/android-$V; export FILIA_ANDROID=$D VB
+  why=$(kept_why "$D.snapshot" "$D" "$VB")
+  id=$(snap_id "$D.snapshot/snap"); [ ! -f "$VB/snap/SHA256SUMS" ] || id=$(snap_id "$VB/snap")
+  if [ -z "$why" ] && [ "$id" != "$(snap_id "$D.snapshot/snap")" ]; then why="the active snapshot is another one"; fi
+  [ -n "$why" ] && echo "snapshot not-current $why" || echo "snapshot current $id"
+  [ -n "$id" ] || return 0
+  why=$(baselines_why "${ANDROID_BASELINE:-$DATA/android-baseline}" "$id")
+  [ -n "$why" ] && echo "baselines not-current $why" || echo "baselines current $(sed -n 's/^learned //p' "${ANDROID_BASELINE:-$DATA/android-baseline}/$id/INFO")"
+}
+
+# the networks the phone is on, once both links are up (or after 30 s)
+networks() {
+  "$HERE/own-qemu.sh" sh 'for i in $(seq 1 30); do n=$(dumpsys connectivity | grep -E "^  NetworkAgentInfo" | grep -oE "ni[{](WIFI|MOBILE)" | sort -u | wc -l); [ "$n" = 2 ] && break; sleep 1; done
+    dumpsys connectivity | grep -E "^  NetworkAgentInfo" | grep -oE "ni[{][A-Za-z]+" | sort -u | tr "\n" " "'
+}
+networks_ok() {
+  case $1 in *MOBILE*WIFI*|*WIFI*MOBILE*) ;; *) echo "the phone is not on Wi-Fi and mobile"; return 1 ;; esac
+  case $1 in *ETHERNET*) echo "the phone still has Ethernet"; return 1 ;; esac
+}
+# restore_test LOG: one restore as every run does it (templates and snapshot hashed by "start")
+restore_test() {
+  local nets ok=0
+  SNAP=1 "$HERE/own-qemu.sh" start >"$1" 2>&1 && nets=$(networks) && networks_ok "$nets" >>"$1" && ok=1
+  "$HERE/own-qemu.sh" stop >/dev/null 2>&1 || true
+  [ "$ok" = 1 ]
+}
 
 activate() {
   local D=$1 V
@@ -42,20 +82,47 @@ activate() {
   # the sink of Android runs: uid slot 65001, never the Linux runs' shared sink (65000, vmlib.sh)
   VERSION=$SV SINK_UIDSLOT=65001 SINK_SAMPLE_IPS=192.168.144.2 "$VMDIR/sink-pool.sh" start 1 | tail -1
   export FILIA_ANDROID=$D VB NET=sink MOBILE=1 SINK_SOCK=$SD/sock/slot0.sock
+  local K=$D.snapshot why t0; t0=$(date +%s)
+  if [ "${RENEW:-0}" = 1 ]; then why="asked for (RENEW=1)"; else why=$(kept_why "$K" "$D" "$VB"); fi
+  if [ -z "$why" ]; then
+    echo "the snapshot kept on disk fits this host and image: restoring it"
+    local L; L=$(mktemp "${TMPDIR:-/tmp}/filia-restore-test.XXXXXX")
+    if ! restore_kept "$K" "$VB"; then why="the kept snapshot could not be copied back or its hashes do not match"
+    # twice: a busy host must not cost a new snapshot and all baselines
+    elif ! restore_test "$L" && ! restore_test "$L"; then why="the restore test failed: $(tail -1 "$L" | cut -c1-200 | cat -v)"; rm -rf "$VB/snap"; fi
+    rm -f "$L"
+  fi
+  if [ -z "$why" ]; then
+    echo "activated: FILIA_ANDROID=$D (snapshot $(snap_id "$VB/snap") from disk, hashes checked, restore tried, $(( $(date +%s) - t0 )) s)"
+  else
+    echo "a new snapshot: $why"
+    new_snapshot
+    echo "activated: FILIA_ANDROID=$D (templates and a new snapshot $(snap_id "$VB/snap") in $VB)"
+    keep_snapshot "$K" "$D" "$VB" || true
+  fi
+  baselines "$D" "$SV"
+}
+
+# boot the phone once, bring up both links, save the state (the environment of activate)
+new_snapshot() {
   MEM_SLACK=4864 "$HERE/own-qemu.sh" start | grep -v warning
   "$HERE/own-qemu.sh" deliver >/dev/null
   "$HERE/own-qemu.sh" wifi | tail -1
   # first-boot work done (dexopt, package scan), and both links up, before the state is saved
-  local nets
-  nets=$("$HERE/own-qemu.sh" sh 'for i in $(seq 1 90); do [ "$(cut -d" " -f1 /proc/loadavg | cut -d. -f1)" -lt 2 ] && break; sleep 2; done
-    for i in $(seq 1 30); do n=$(dumpsys connectivity | grep -E "^  NetworkAgentInfo" | grep -oE "ni[{](WIFI|MOBILE)" | sort -u | wc -l); [ "$n" = 2 ] && break; sleep 1; done
-    dumpsys connectivity | grep -E "^  NetworkAgentInfo" | grep -oE "ni[{][A-Za-z]+" | sort -u | tr "\n" " "')
+  "$HERE/own-qemu.sh" sh 'for i in $(seq 1 90); do [ "$(cut -d" " -f1 /proc/loadavg | cut -d. -f1)" -lt 2 ] && break; sleep 2; done' >/dev/null
+  local nets; nets=$(networks)
   echo "networks: $nets"
-  case $nets in *MOBILE*WIFI*|*WIFI*MOBILE*) ;; *) echo "the phone is not on Wi-Fi and mobile: not saved" >&2; exit 1 ;; esac
-  case $nets in *ETHERNET*) echo "the phone still has Ethernet: not saved" >&2; exit 1 ;; esac
+  networks_ok "$nets" >&2 || { echo "snapshot not saved" >&2; exit 1; }
   "$HERE/own-qemu.sh" snapshot | tail -1
-  echo "activated: FILIA_ANDROID=$D (templates and snapshot in $VB)"
-  # a new snapshot needs new baselines: relearned from the researcher's benign samples, if any
+}
+
+# the baselines of the active snapshot: learned from the researcher's benign samples, if they are
+# not there, unfinished or of another version
+baselines() {
+  local D=$1 SV=$2 id why BR=${ANDROID_BASELINE:-$DATA/android-baseline}
+  id=$(snap_id "$VB/snap"); why=$(baselines_why "$BR" "$id")
+  if [ -z "$why" ]; then echo "baselines: current for snapshot $id ($(sed -n 's/^learned //p' "$BR/$id/INFO")): not learned again"; return; fi
+  echo "baselines: $why"
   local SM=${ANDROID_SAMPLES:-$DATA/android-samples}
   if [ "${RELEARN:-1}" = 1 ] && [ -d "$SM" ]; then
     "$VMDIR/sink-pool.sh" stop >/dev/null 2>&1 || true; trap - EXIT
@@ -65,6 +132,7 @@ activate() {
   fi
 }
 
+if [ "${1:-}" = --status ]; then status "${2:?DEST}"; exit 0; fi
 if [ "${1:-}" = --activate ]; then activate "${2:?DEST}"; exit 0; fi
 
 B=$1
