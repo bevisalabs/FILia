@@ -120,7 +120,10 @@ awk -F'\t' -v type="$TYPE" '
   $1 == "L" { p = rel($2); t = made_up($3); if ($2 ~ /\/SingletonLock$/) sub(/-[0-9]+$/, "-#", t); gsub(/[0-9]{4,}/, "#", t); gsub(/\+[0-9]+/, "+#", t); if ($2 !~ /^\/upper\/sandbox\/out\//) print "fs-link " p " -> " t }
   $1 == "O" { p = rel($2); if (p != "" && p !~ /^sandbox\/out/) print "fs-opaque " p }
   END { if (type != "" && !seen) print "scratch-unreadable no-control-file" }
-' "$T/raw" | sort -u >"$OUT"
+' "$T/raw" >"$T/items"
+# (not piped into sort: a failing awk, e.g. none in the jail where it is a link through /etc, must
+# end this report as unreadable, never as "nothing written")
+sort -u "$T/items" >"$OUT"
 [ "$RC" = 0 ] || echo "scratch-unreadable walk-rc-$RC" >>"$OUT"
 n_out=$(awk -F'\t' '$1 == "E" && $5 ~ /^\/upper\/sandbox\/out\// && $2 !~ /^4[0-7][0-7][0-7][0-7]$/' "$T/raw" | wc -l)
 echo "extraction folder: $n_out entries"

@@ -147,16 +147,17 @@ fn both_reports_know_the_same_random_names() {
 
 #[test]
 fn the_scratch_disk_report_names_them_alike() {
-    if !awk_ok()
-        || !sh_ok(
-            "PATH=$PATH:/usr/sbin:/sbin; command -v mkfs.ext4 && command -v debugfs && command -v python3",
-        )
-        || !sh_ok(
-            "bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin --dev /dev --proc /proc /bin/true",
-        )
+    const JAIL: &str = "bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin --symlink usr/bin /sbin --dev /dev --proc /proc --clearenv --setenv PATH /usr/bin";
+    if !sh_ok("PATH=$PATH:/usr/sbin:/sbin; command -v mkfs.ext4 && command -v python3")
+        || !sh_ok(&format!("{JAIL} /bin/true"))
     {
         return;
     }
+    // what the report needs, seen from inside the jail (/usr only: on Debian and Ubuntu awk is a
+    // link through /etc and debugfs is in /usr/sbin, so neither is there)
+    let tools = sh_ok(&format!(
+        "{JAIL} /bin/sh -c 'command -v debugfs && echo aaa | awk \"/^a{{3}}/ {{f = 1}} END {{exit !f}}\"'"
+    ));
     let items = |link: &str, firefox: &str, fd: &str, pid: &str| {
         let dir = tempfile::tempdir().unwrap();
         let u = dir.path().join("root/upper");
@@ -198,6 +199,11 @@ fn the_scratch_disk_report_names_them_alike() {
         fs::read_to_string(out).unwrap()
     };
     let a = items("TmvAV9", "_8OuFd6h", "22", "303");
+    if !tools {
+        // without them nothing was inspected: that must be said, never an empty list
+        assert!(a.contains("scratch-unreadable"), "{a:?}");
+        return;
+    }
     assert_eq!(a, items("a12345", "deadbeef", "104", "7"));
     assert!(!a.contains("scratch-unreadable"), "{a}");
     assert!(
