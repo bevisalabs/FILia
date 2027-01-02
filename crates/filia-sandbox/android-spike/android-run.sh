@@ -18,6 +18,9 @@
 # Env as own-qemu.sh (VB, NET, MOBILE, SINK_SOCK, CF_HOST, ...), plus FILIA_SINK_DIR (the sink
 # pool, slot 0: reset per run, its logs cut to the run) and FILIA_IMG_CHECKED.
 set -uo pipefail
+# FILIA_PHASES=FILE: append "name epoch-seconds" per step (timing study, 2 Jan 2027)
+ph() { [ -z "${FILIA_PHASES:-}" ] || echo "$1 $(date +%s.%N)" >>"$FILIA_PHASES"; }
+ph start
 HERE="$(cd "$(dirname "$0")" && pwd)"; VMDIR="$(cd "$HERE/../vm" && pwd)"
 F=$1; OUT=${2:-}; AUTO=0
 [ -n "$OUT" ] || { OUT=$(mktemp -d "${TMPDIR:-/tmp}/filia-android-run.XXXXXX"); AUTO=1; }
@@ -35,17 +38,27 @@ BASE="${ANDROID_BASELINE:-${XDG_DATA_HOME:-$HOME/.local/share}/filia/android-bas
 run="r$(date +%s%N | tail -c 13)"
 
 # a clean sink slot for this run; its log lines then carry this run id
-[ -n "${FILIA_SINK_DIR:-}" ] && "$VMDIR/sink-pool.sh" send reset 0 "$run" >/dev/null 2>&1
+# SINK_SLOT (default 0): the sink slot of this run, for phones in parallel (with SINK_SOCK of
+# that slot, and RUN/SLOT of their own for own-qemu.sh; timing study, 2 Jan 2027)
+SINK_SLOT=${SINK_SLOT:-0}; case $SINK_SLOT in ''|*[!0-9]*) echo "SINK_SLOT: a number" >&2; exit 2 ;; esac
+[ -n "${FILIA_SINK_DIR:-}" ] && "$VMDIR/sink-pool.sh" send reset "$SINK_SLOT" "$run" >/dev/null 2>&1
+ph sink_reset
 
 SNAP=1 SAMPLE="$F" "$HERE/own-qemu.sh" start > "$OUT/start.txt" 2>&1 || { cat -v "$OUT/start.txt" >&2; exit 1; }
+ph restore
 # the marker before the sample arrives: processes, time, files are compared against it
 "$HERE/own-qemu.sh" sh 'T=/data/local/tmp; date +%s > $T/filia-t0; ps -A -o NAME | sed -E "s/[0-9]+/N/g" | sort -u > $T/filia-ps0; touch $T/filia-mark' >/dev/null
+ph marker
 "$HERE/own-qemu.sh" analyze > "$OUT/analysis.txt" 2>&1
+ph analyze
 # the delivered file's name in the guest, as own-qemu.sh start makes it: "sample" and the extension
 ext=$(printf '%s' "$name" | tr -d '\n' | sed -n 's/.*\.\([A-Za-z0-9]\{1,8\}\)$/\1/p' | tr 'A-Z' 'a-z')
 "$HERE/own-qemu.sh" sh "N='sample${ext:+.$ext}'; $(cat "$HERE/tools/android-items-guest.sh")" > "$OUT/guest.txt" 2>&1
+ph guest_items
 "$HERE/own-qemu.sh" stop
+ph stop
 sleep 1   # the sink flushes its last log lines
+ph flush
 
 # the items, parsed in FILia's parser jail (every input was written by the guest or the sink)
 . "$VMDIR/jail.sh"
@@ -54,9 +67,11 @@ S="${FILIA_SINK_DIR:-/nonexistent}/io"
 b=(); for f in dns.log tcp.log; do [ -f "$S/$f" ] && b+=(--ro-bind "$S/$f" "/in/$f") || b+=(--ro-bind /dev/null "/in/$f"); done
 parse_jail --ro-bind "$HERE/tools/android-items.py" /items.py --ro-bind "$OUT/analysis.txt" /in/a.txt \
   --ro-bind "$OUT/guest.txt" /in/g.txt "${b[@]}" --bind "$OUT/items" /out \
-  -- /usr/bin/python3 -I /items.py /in/a.txt /in/g.txt /in/dns.log /in/tcp.log "$run" /out \
+  -- /usr/bin/python3 -I /items.py /in/a.txt /in/g.txt /in/dns.log /in/tcp.log "$run" /out "$SINK_SLOT" \
   || echo "items-unreadable parse-rc-$?" >> "$OUT/items"
+ph parse
 
+ph end
 if [ "${LEARN:-0}" = 1 ]; then
   mkdir -p "$BASE/runs"; cp "$OUT/items" "$BASE/runs/$run.items"; chmod 0444 "$BASE/runs/$run.items"
   n=$(ls "$BASE/runs" | wc -l)

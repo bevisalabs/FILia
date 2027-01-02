@@ -20,6 +20,8 @@ import re
 import sys
 
 ana, guest, dnslog, tcplog, run, out = sys.argv[1:7]
+# the sink slot of the run (android-run.sh SINK_SLOT; default 0)
+slot = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7].isdigit() else "0"
 items = set()
 
 
@@ -85,7 +87,7 @@ def sni(b):
     return None
 
 
-tag = re.compile(rf"(^|\s)s0 {re.escape(run)} ")   # sink lines carry slot and run
+tag = re.compile(rf"(^|\s)s{slot} {re.escape(run)} ")   # sink lines carry slot and run
 for l in lines(dnslog):
     if tag.search(l):
         m = re.search(r"query\[[A-Z0-9]+\] (\S+)", l)

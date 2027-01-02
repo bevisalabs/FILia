@@ -26,12 +26,17 @@ case $ext in
   pdf) mime=application/pdf; kind= ;; zip) mime=application/zip; kind= ;; *) mime=application/octet-stream; kind= ;;
 esac
 
-settle() {   # until the trace line count is unchanged for two checks (max 20 s)
-  last=-1; same=0; i=0
-  while [ $i -lt 20 ]; do
+# SETTLE_STEP (s, default 1) and SETTLE_SAME (default 2): a phase is quiet after SETTLE_SAME
+# unchanged checks SETTLE_STEP apart, at most 20 s (timing study, 2 Jan 2027: own-qemu.sh passes them)
+STEP=${SETTLE_STEP:-1}; SAME=${SETTLE_SAME:-2}
+case $STEP in ''|*[!0-9.]*) STEP=1 ;; esac; case $SAME in ''|*[!0-9]*) SAME=2 ;; esac
+up() { cut -d' ' -f1 /proc/uptime; }
+settle() {   # until the trace line count is unchanged for SAME checks (max 20 s)
+  last=-1; same=0; s0=$(up)
+  while [ "$(awk -v a="$s0" -v b="$(up)" 'BEGIN{print (b - a < 20)}')" = 1 ]; do
     c=$(wc -l < $T/trace)
-    if [ "$c" = "$last" ]; then same=$((same + 1)); [ $same -ge 2 ] && return; else same=0; last=$c; fi
-    sleep 1; i=$((i + 1))
+    if [ "$c" = "$last" ]; then same=$((same + 1)); [ $same -ge $SAME ] && return; else same=0; last=$c; fi
+    sleep $STEP
   done
 }
 # Only events with a file name count: do_mmap is also called for memory without a file, the name
@@ -49,9 +54,12 @@ readers() {  # tgid -> process name (cmdline, else comm), with event counts
 phase() {    # NAME CMD...
   name=$1; shift
   echo > $T/trace; echo 1 > $T/events/fsp/enable
+  t0=$(up)
   out=$("$@" 2>&1 | tr '\n' ' ' | head -c 300)
+  t1=$(up)
   settle; echo 0 > $T/events/fsp/enable
   echo "PHASE $name | $out | readers: $(readers)"
+  echo "TIMING $name command $(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b - a}') settle $(awk -v a="$t1" -v b="$(up)" 'BEGIN{printf "%.2f", b - a}')"
 }
 
 phase scan content call --uri content://media/external/file --method scan_file --arg "$P"
