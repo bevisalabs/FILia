@@ -74,6 +74,9 @@ pub struct VmOptions {
     pub warmup: Warmup,
     /// Phones at a time (`[performance] sandbox_phones`); 0 = as RAM and CPUs allow, at most 3.
     pub phones: usize,
+    /// Only the phone's runs (the background Android phase of a scan, after the rest has
+    /// written its result): no Linux program or analysis runs, no Linux sink is started.
+    pub android_only: bool,
 }
 
 /// The warm-up (vm/warmup.sh): at the start of every batch ("analyser start": each call of
@@ -155,9 +158,6 @@ fn warm_up(
         )),
         Err(e) => Err(format!("cannot run warmup.sh: {e}")),
     }
-    /// Only the phone's runs (the background Android phase of a scan, after the rest has
-    /// written its result): no Linux program or analysis runs, no Linux sink is started.
-    pub android_only: bool,
 }
 
 impl VmOptions {
